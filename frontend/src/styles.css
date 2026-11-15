@@ -300,6 +300,7 @@ button, input, select, textarea { font: inherit; }
   color: #fff;
   letter-spacing: 0.5px;
   line-height: 1.15;
+  direction: ltr; /* الاسم لاتيني — يثبت من اليسار لليمين حتى داخل صفحة RTL */
 }
 /* حروف MOZAD المتحركة: دخول مرتّب + موجة طفو مستمرة + لمعان يمر عبر الاسم */
 .brand-name span {
