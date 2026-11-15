@@ -2968,3 +2968,39 @@ class CrmActivity(TenantOwned, Base):
     done_at = Column(DateTime(timezone=True), nullable=True)
 
     lead = relationship("CrmLead", back_populates="activities")
+
+
+class SavedReport(TenantOwned, Base):
+    """تقرير مخصص منشئ من المستخدم (منشئ التقارير): مصدر + تجميع + فلاتر محفوظة.
+
+    يُشغَّل في أي وقت ويعيد توليد الصفوف من البيانات الحالية — يُصدَّر Excel/PDF
+    مثل التقارير الجاهزة. فريد بالاسم لكل شركة."""
+
+    __tablename__ = "saved_reports"
+    __table_args__ = (UniqueConstraint("company_id", "name", name="uq_saved_report_company_name"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(120), nullable=False)
+    source = Column(String(20), nullable=False)   # sales | purchases | stock | journal
+    group_by = Column(String(20), nullable=False)  # day | month | customer | product | rep | supplier | warehouse | account
+    config = Column(JSON, nullable=False, default=dict, server_default="{}")  # date_from/date_to/limit/filters
+    created_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class AlertRule(TenantOwned, Base):
+    """قاعدة تنبيه آلي: تُقيَّم عند التشغيل وتحفظ نتيجة آخر تشغيل.
+
+    الأنواع: credit_limit تجاوز حد ائتماني · low_stock مخزون تحت الحد ·
+    overdue_invoice ديون متأخرة · stale_lead قائد راكد بلا متابعة."""
+
+    __tablename__ = "alert_rules"
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(120), nullable=False)
+    kind = Column(String(30), nullable=False, index=True)
+    config = Column(JSON, nullable=False, default=dict, server_default="{}")  # days/min_amount/warehouse_id
+    active = Column(Boolean, nullable=False, default=True, server_default="true", index=True)
+    last_fired_at = Column(DateTime(timezone=True), nullable=True)
+    last_result = Column(JSON, nullable=True)  # آخر تقييم: عدد الإطلاقات وأبرز البنود
+    created_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)

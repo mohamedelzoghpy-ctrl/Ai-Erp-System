@@ -631,6 +631,12 @@ CATALOG: Dict[str, dict] = {
                 ("profit", "تقرير الأرباح", False, False),
                 ("profit_export", "تصدير تقرير الأرباح", False, False),
             ]),
+            "analytics": ("التحليلات التنفيذية", [
+                ("exec", "اللوحة التنفيذية ومقارنة الفترات", False, False),
+                ("builder", "تشغيل ومعاينة التقارير المخصصة", False, False),
+                ("builder_manage", "حفظ وتعديل وحذف التقارير المخصصة", False, False),
+                ("alerts", "التنبيهات الآلية (قواعد وتشغيل)", False, False),
+            ]),
         },
     },
     "platform": {

@@ -10,6 +10,7 @@ import Eta from "./pages/Eta";
 import PriceLists from "./pages/PriceLists";
 import LowStock from "./pages/LowStock";
 import { ReportsInventory, ReportsPayables, ReportsProfit, ReportsPurchases, ReportsReceivables, ReportsSales, ReportsStockAnalytics } from "./pages/Reports";
+import { ReportsAnalytics } from "./pages/ReportsAnalytics";
 import { Taxes } from "./pages/Taxes";
 import Lots from "./pages/Lots";
 import Quality from "./pages/Quality";
@@ -170,6 +171,7 @@ export default function App() {
   <Route path="chart-of-accounts" element={<Navigate to="/accounting" replace />} />
         <Route path="reports" element={<Navigate to="/reports/sales" replace />} />
         <Route path="reports/sales" element={<Guard perm="reports.sales.summary"><ReportsSales /></Guard>} />
+        <Route path="reports/exec" element={<Guard perm="reports.analytics.exec"><ReportsAnalytics /></Guard>} />
         <Route path="reports/profit" element={<Guard perm="reports.sales.profit"><ReportsProfit /></Guard>} />
         <Route path="reports/purchases" element={<Guard perm="reports.purchasing.summary"><ReportsPurchases /></Guard>} />
         <Route path="reports/inventory" element={<Guard perm="reports.inventory.valuation"><ReportsInventory /></Guard>} />
