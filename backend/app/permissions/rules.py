@@ -106,6 +106,14 @@ ROUTE_RULES: List[RouteRule] = [
     _rule("PATCH", "/recurring-journals/{template_id}", "accounting.recurring.update"),
     _rule("DELETE", "/recurring-journals/{template_id}", "accounting.recurring.delete"),
     _rule("POST", "/recurring-journals/run", "accounting.recurring.run"),
+    # ---------- الموازنات: موازنة سنوية مقابل الفعلي من القيود ----------
+    _rule("GET", "/budgets", "accounting.budget.view"),
+    _rule("POST", "/budgets", "accounting.budget.manage"),
+    _rule("GET", "/budgets/{budget_id}", "accounting.budget.view"),
+    _rule("PUT", "/budgets/{budget_id}", "accounting.budget.manage"),
+    _rule("DELETE", "/budgets/{budget_id}", "accounting.budget.manage"),
+    _rule("GET", "/budgets/{budget_id}/report", "accounting.budget.view"),
+    _rule("GET", "/budgets/{budget_id}/report/xlsx", "accounting.budget.view"),
     # ---------- المرفقات ----------
     _rule("GET", "/attachments/{entity_type}/{entity_id}", "accounting.attachment.view"),
     _rule("POST", "/attachments/{entity_type}/{entity_id}", "accounting.attachment.create"),

@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { api } from "../api";
+import { api, ApiError } from "../api";
 import { useAuth } from "../auth";
 import { useI18n } from "../i18n";
 import { dateTime, discountedUnitPrice, METHOD_LABEL, methodLabel, money, num } from "../format";
 import { useAction, useFetch, usePagedList } from "../hooks";
+import { cacheProducts, cachedProducts, discardOfflineSale, offlineQueue, queueOfflineSale, syncOfflineQueue, type OfflineSale } from "../offline";
 import type { Order, Party, PaymentMethod, Product, SalesRep, Warehouse } from "../types";
 import { Alert, Empty, Field, Loading, Lookup, Modal, PageHeader, Pager, PaymentBadge } from "../ui";
 import { printThermal, type ThermalLine } from "../escpos";
@@ -99,6 +100,29 @@ export default function Pos() {
   const thermal = useAction();
   const box = useRef<HTMLInputElement>(null);
 
+  // ==== وضع الكاشير الأوفلاين: كاش منتجات + قائمة انتظار فواتير + مزامنة تلقائية ====
+  const [offlineProducts, setOfflineProducts] = useState<{ at: string } | null>(null); // نستخدم الكاش عند الانقطاع
+  const [pending, setPending] = useState<OfflineSale[]>(() => offlineQueue());
+  const [syncMsg, setSyncMsg] = useState<string | null>(null);
+  const sync = useAction();
+  const doSync = (silent = false) => void sync.run(async () => {
+    const r = await syncOfflineQueue();
+    setPending(offlineQueue());
+    setSyncMsg(r.synced === 0 && r.failed === 0 ? null
+      : `${t("تمت مزامنة")}: ${num(r.synced)}${r.failed ? ` · ${t("مرفوضة")}: ${num(r.failed)}` : ""}${r.stillQueued ? ` · ${t("ما زالت معلقة")}: ${num(r.stillQueued)}` : ""}`);
+    if (r.synced > 0) invoices.reload();
+    if (!silent && r.stillQueued === 0 && r.failed === 0) setOfflineProducts(null);
+  });
+  const pendingCount = pending.filter((s) => s.order_id === undefined).length;
+  // مزامنة تلقائية: عند فتح الشاشة + عند عودة الاتصال
+  useEffect(() => {
+    if (pendingCount > 0) void doSync(true);
+    const onOnline = () => { if (pendingCount > 0) void doSync(true); };
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // ==== شبكة المنتجات اللمسية: أصناف المخزن المختار — بحث فوري محلي + ترقيم ====
   const [grid, setGrid] = useState<Product[]>([]);
   const [gridFilter, setGridFilter] = useState("");
@@ -108,8 +132,19 @@ export default function Pos() {
     if (!warehouse) { setGrid([]); return; }
     let alive = true;
     api.get<Product[]>(`/products?is_active=true&limit=500&stock_warehouse_id=${warehouse}`)
-      .then((r) => { if (alive) setGrid(r); })
-      .catch(() => { if (alive) setGrid([]); });
+      .then((r) => {
+        if (!alive) return;
+        setGrid(r);
+        setOfflineProducts(null);
+        cacheProducts(warehouse, r);
+      })
+      .catch(() => {
+        if (!alive) return;
+        // أوفلاين: أصناف مخزنة محليًا من آخر جلب ناجح — كاشير يكمل البيع بأحدث معلومة متاحة
+        const cached = cachedProducts<Product>(warehouse);
+        setGrid(cached?.products ?? []);
+        setOfflineProducts(cached ? { at: cached.cachedAt } : null);
+      });
     return () => { alive = false; };
   }, [warehouse]);
   const gridFiltered = grid.filter((p) => {
@@ -161,7 +196,7 @@ export default function Pos() {
         // بصمة الباركود: ≥6 محارف كُتبت بسرعة — تطابق SKU تام → إضافة مباشرة
         if (code.length >= 6) {
           void search.run(async () => {
-            const r = await api.get<Product[]>(`/products?search=${encodeURIComponent(code)}&is_active=true&limit=5${warehouse ? `&stock_warehouse_id=${warehouse}` : ""}`);
+            const r = await fetchProductsSearch(code, 5);
             const exact = r.find((p) => p.sku.toLowerCase() === code.toLowerCase());
             if (exact) add(exact);
           });
@@ -239,12 +274,31 @@ export default function Pos() {
     box.current?.focus();
   };
 
+  /** بحث المنتجات مع احتياطي أوفلاين: عند انقطاع الشبكة يبحث في الكاش المحلي للمخزن. */
+  const fetchProductsSearch = async (term: string, limit: number): Promise<Product[]> => {
+    try {
+      return await api.get<Product[]>(`/products?search=${encodeURIComponent(term)}&is_active=true&limit=${limit}${warehouse ? `&stock_warehouse_id=${warehouse}` : ""}`);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 0) {
+        const cached = cachedProducts<Product>(warehouse);
+        if (cached) {
+          setOfflineProducts({ at: cached.cachedAt });
+          const f = term.toLowerCase();
+          return cached.products
+            .filter((p) => p.sku.toLowerCase().includes(f) || p.name.toLowerCase().includes(f))
+            .slice(0, limit);
+        }
+      }
+      throw e;
+    }
+  };
+
   const find = (e: FormEvent) => {
     e.preventDefault();
     const term = q.trim();
     if (!term) return;
     void search.run(async () => {
-      const r = await api.get<Product[]>(`/products?search=${encodeURIComponent(term)}&is_active=true&limit=10${warehouse ? `&stock_warehouse_id=${warehouse}` : ""}`);
+      const r = await fetchProductsSearch(term, 10);
       const exact = r.filter((p) => p.sku.toLowerCase() === term.toLowerCase());
       if (exact.length === 1 || r.length === 1) add(exact[0] ?? r[0]);
       else {
@@ -272,7 +326,7 @@ export default function Pos() {
         { method: "cash" as const, amount: String(Math.min(splitCashAmount, grandDue)), safe_id: safeId === "" ? null : Number(safeId) },
         { method: "bank" as const, amount: String(splitBankAmount), bank_id: bankId === "" ? null : Number(bankId) },
       ].filter((l) => Number(l.amount) > 0) : undefined;
-      const r = await api.post<Receipt>("/pos/checkout", {
+      const payload = {
         warehouse_id: Number(warehouse),
         customer_id: customer?.id ?? null,
         rep_id: repId === "" ? null : Number(repId),
@@ -282,7 +336,26 @@ export default function Pos() {
         method,
         ...(splitPayments ? { payments: splitPayments } : {}),
         notes: metadata,
-      });
+      };
+      let r: Receipt;
+      try {
+        r = await api.post<Receipt>("/pos/checkout", payload);
+      } catch (e) {
+        // وضع الكاشير الأوفلاين: انقطاع الشبكة فقط (أخطاء الخادم الحقيقية لا تُؤجَّل)
+        if (e instanceof ApiError && e.status === 0) {
+          const queued = queueOfflineSale(payload,
+            `${customer?.name ?? t("عميل نقدي")} · ${money(grandDue)} · ${cart.length} ${t("بند")}`);
+          setCart([]);
+          setCustomer(null);
+          setPaidInput("");
+          setTendered("");
+          setPending(offlineQueue());
+          setNotice(`📴 ${t("انقطع الاتصال — حُفظت الفاتورة في قائمة الانتظار وستُرسل تلقائيًا عند عودة الاتصال")} (${queued.id})`);
+          void doSync(true);
+          return;
+        }
+        throw e;
+      }
       setReceipt({ ...r, document_type: documentType, created_at: new Date().toISOString(), discount_amount: String(discountAmount) });
       invoices.reload();
     });
@@ -342,6 +415,56 @@ export default function Pos() {
       )}
 
       <Alert>{search.error || sale.error || warehouses.error || safes.error || (screen === "history" ? invoices.error : null) || dl.error}</Alert>
+
+      {/* ==== شريط وضع الكاشير الأوفلاين: بيانات محلية + فواتير معلقة + مزامنة ==== */}
+      {(offlineProducts || pendingCount > 0 || sync.error || syncMsg) && (
+        <div className="card card-pad" style={{ marginBottom: 12, borderColor: "var(--warn, #d97706)", borderWidth: 1 }}>
+          {offlineProducts && (
+            <Alert kind="info">📴 {t("أوفلاين: تُعرض أصناف مخزنة محليًا من")} {dateTime(offlineProducts.at)} — {t("البيع يُسجل تلقائيًا عند عودة الاتصال")}</Alert>
+          )}
+          {syncMsg && <Alert kind="info">🔄 {syncMsg}</Alert>}
+          {sync.error && <Alert>⚠️ {t("تعذر بدء المزامنة")}: {sync.error}</Alert>}
+          {pendingCount > 0 && (
+            <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+              <b>⏳ {t("فواتير بانتظار المزامنة")}: {num(pendingCount)}</b>
+              <button className="btn btn-primary btn-sm" disabled={sync.busy} onClick={() => void doSync()}>🔄 {t("مزامنة الآن")}</button>
+            </div>
+          )}
+          {pending.length > 0 && (
+            <div className="table-wrap" style={{ marginTop: 8 }}>
+              <table>
+                <thead><tr><th>{t("المرجع")}</th><th>{t("التاريخ")}</th><th>{t("الفاتورة")}</th><th>{t("الحالة")}</th><th></th></tr></thead>
+                <tbody>
+                  {pending.slice().reverse().map((s) => (
+                    <tr key={s.id}>
+                      <td dir="ltr">{s.id}</td>
+                      <td>{dateTime(s.queuedAt)}</td>
+                      <td>{s.summary}</td>
+                      <td>
+                        {s.order_id ? <>✅ {t("متزامنة")} — SO-{s.order_id}</>
+                          : s.error ? <span style={{ color: "var(--danger, #b91c1c)" }}>⚠️ {s.error}</span>
+                          : `⏳ ${t("بانتظار الاتصال")}`}
+                      </td>
+                      <td className="actions">
+                        {!s.order_id && s.error && (
+                          <>
+                            <button className="btn btn-sm" disabled={sync.busy} onClick={() => void doSync()}>🔄</button>{" "}
+                            <button className="btn btn-sm btn-danger" onClick={() => {
+                              if (!confirm(t("حذف الفاتورة المعلقة نهائيًا؟ لن تُسجل في النظام."))) return;
+                              discardOfflineSale(s.id);
+                              setPending(offlineQueue());
+                            }}>🗑</button>
+                          </>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
       {screen === "history" ? (
         <>
           <div className="card table-wrap">

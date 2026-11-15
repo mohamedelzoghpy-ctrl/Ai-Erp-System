@@ -3004,3 +3004,34 @@ class AlertRule(TenantOwned, Base):
     last_result = Column(JSON, nullable=True)  # آخر تقييم: عدد الإطلاقات وأبرز البنود
     created_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class Budget(TenantOwned, Base):
+    """موازنة سنوية لشركة: بنود مخططة لكل (حساب إيراد/مصروف، شهر).
+
+    تُقارن بالفعلي المحسوب من القيود المُرحّلة في تقرير الموازنة — موازنة واحدة لكل سنة."""
+
+    __tablename__ = "budgets"
+    __table_args__ = (UniqueConstraint("company_id", "year", name="uq_budget_company_year"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    year = Column(Integer, nullable=False, index=True)
+    name = Column(String(150), nullable=False)
+    created_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class BudgetLine(TenantOwned, Base):
+    """بند موازنة: المبلغ المخطط لحساب (إيراد أو مصروف) في شهر محدد من سنة الموازنة."""
+
+    __tablename__ = "budget_lines"
+    __table_args__ = (
+        UniqueConstraint("company_id", "budget_id", "account_id", "month", name="uq_budget_line_company_budget_account_month"),
+        CheckConstraint("month BETWEEN 1 AND 12", name="ck_budget_line_month"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    budget_id = Column(Integer, ForeignKey("budgets.id", ondelete="CASCADE"), nullable=False, index=True)
+    account_id = Column(Integer, ForeignKey("chart_accounts.id", ondelete="CASCADE"), nullable=False, index=True)
+    month = Column(Integer, nullable=False)
+    amount = Column(Numeric(14, 2), nullable=False, default=0, server_default="0")

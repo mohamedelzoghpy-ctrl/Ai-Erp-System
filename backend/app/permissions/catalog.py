@@ -253,6 +253,10 @@ CATALOG: Dict[str, dict] = {
                 ("delete", "حذف قالب", False, False),
                 ("run", "ترحيل القيود المستحقة", False, False),
             ]),
+            "budget": ("الموازنات", [
+                ("view", "عرض الموازنات وتقاريرها", False, False),
+                ("manage", "إنشاء وتعديل وحذف الموازنات", False, False),
+            ]),
             "attachment": ("مرفقات السندات والقيود", [
                 ("view", "عرض/تنزيل المرفقات", False, False),
                 ("create", "إضافة مرفق", False, False),

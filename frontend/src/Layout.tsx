@@ -89,6 +89,7 @@ export default function Layout() {
       items: [
         { to: "/payments", label: t("nav.payments"), perm: "accounting.payment.view" },
         { to: "/accounting", label: t("nav.accounting"), perm: "accounting.account.view" },
+        { to: "/budgets", label: t("الموازنات"), perm: "accounting.budget.view" },
       ],
     },
     {

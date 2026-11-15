@@ -15,7 +15,7 @@ from . import models  # noqa: F401  (importing registers the tables on Base.meta
 from .database import Base, engine, get_db
 from .deps import get_current_user
 from .permissions import permission_gate, seed_all
-from .routers import access, attachments, backups, currencies, price_lists, audit as audit_router, auth, bank_statements, eta as eta_router, cheques, coa, cost_centers, crm, data_io, departments, fixed_assets, fiscal_years, general_ledger, hr, journal_entries, lots, manufacturing, pos, qc, recurring_journals, reports, reports_analytics, reports_fin, returns, reps, shifts, stocktakes, taxes, transfers, masterdata, orders, payments, products, tenancy, safes_banks, sync
+from .routers import access, attachments, backups, currencies, price_lists, audit as audit_router, auth, bank_statements, eta as eta_router, cheques, coa, cost_centers, crm, data_io, departments, fixed_assets, fiscal_years, general_ledger, hr, journal_entries, lots, manufacturing, pos, qc, recurring_journals, reports, reports_analytics, reports_fin, returns, reps, shifts, stocktakes, taxes, transfers, budgets, masterdata, orders, payments, products, tenancy, safes_banks, sync
 
 
 @asynccontextmanager
@@ -33,6 +33,9 @@ async def lifespan(_: FastAPI):
     import threading as _threading
     from .routers.backups import _auto_json_backup_loop
     _threading.Thread(target=_auto_json_backup_loop, daemon=True, name="auto-json-backup").start()
+    # تقييم قواعد التنبيه النشطة تلقائيًا (كل 6 ساعات — ALERTS_INTERVAL_SECONDS).
+    from .scheduler import _alerts_scheduler_loop
+    _threading.Thread(target=_alerts_scheduler_loop, daemon=True, name="alerts-scheduler").start()
     yield
 
 
@@ -106,6 +109,7 @@ app.include_router(safes_banks.safes, dependencies=_protected)
 app.include_router(safes_banks.banks, dependencies=_protected)
 app.include_router(reports.router)
 app.include_router(reports_analytics.router, dependencies=_protected)
+app.include_router(budgets.router, dependencies=_protected)
 app.include_router(reports_fin.router, dependencies=_protected)
 app.include_router(cost_centers.router, dependencies=_protected)
 app.include_router(fiscal_years.router, dependencies=_protected)
