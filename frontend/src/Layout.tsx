@@ -196,7 +196,13 @@ export default function Layout() {
         <div className="brand">
           <div className="brand-mark" aria-hidden="true">MZ</div>
           <div className="brand-text">
-            <div className="brand-name">MO<span className="brand-z">Z</span>AD</div>
+            <div className="brand-name" aria-label="MOZAD">
+              <span style={{ "--i": 0 } as React.CSSProperties}>M</span>
+              <span style={{ "--i": 1 } as React.CSSProperties}>O</span>
+              <span className="brand-z" style={{ "--i": 2 } as React.CSSProperties}>Z</span>
+              <span style={{ "--i": 3 } as React.CSSProperties}>A</span>
+              <span style={{ "--i": 4 } as React.CSSProperties}>D</span>
+            </div>
             <span className="brand-erp">ERP</span>
           </div>
         </div>
