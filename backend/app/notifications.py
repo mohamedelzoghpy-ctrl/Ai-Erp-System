@@ -4,16 +4,16 @@ from sqlalchemy.orm import Session
 from . import models
 
 
-def notify_user(db: Session, user_id: int, *, kind: str, title: str, body: str, ref: str | None = None) -> None:
+def notify_user(db: Session, user_id: int, *, kind: str, title: str, body: str, ref: str | None = None, link: str | None = None) -> None:
     """إشعار واحد لمستخدم واحد — لا يفشل الطلب أبدًا لو فشل الإشعار."""
     try:
-        db.add(models.UserNotification(user_id=user_id, kind=kind, title=title, body=body[:500], ref=ref))
+        db.add(models.UserNotification(user_id=user_id, kind=kind, title=title, body=body[:500], ref=ref, link=link))
         db.flush()
     except Exception:  # noqa: BLE001 — الإشعار لا يُسقط العمل
         db.rollback()
 
 
-def notify_managers(db: Session, *, kind: str, title: str, body: str, ref: str | None = None) -> int:
+def notify_managers(db: Session, *, kind: str, title: str, body: str, ref: str | None = None, link: str | None = None) -> int:
     """إشعار كل مستخدمي الإدارة النشطين (admin/manager) في الشركة الحالية — يعيد عددهم."""
     company_id = db.info.get("company_id")
     if company_id is None:
@@ -25,5 +25,5 @@ def notify_managers(db: Session, *, kind: str, title: str, body: str, ref: str |
         .all()
     )
     for user in managers:
-        notify_user(db, user.id, kind=kind, title=title, body=body, ref=ref)
+        notify_user(db, user.id, kind=kind, title=title, body=body, ref=ref, link=link)
     return len(managers)

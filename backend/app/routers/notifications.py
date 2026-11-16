@@ -27,7 +27,7 @@ def list_notifications(unread: Optional[int] = None, db: Session = Depends(get_d
     return {
         "unread": unread_count,
         "items": [
-            {"id": n.id, "kind": n.kind, "title": n.title, "body": n.body, "ref": n.ref,
+            {"id": n.id, "kind": n.kind, "title": n.title, "body": n.body, "ref": n.ref, "link": n.link,
              "read_at": n.read_at.isoformat() if n.read_at else None,
              "created_at": n.created_at.isoformat() if n.created_at else None}
             for n in rows

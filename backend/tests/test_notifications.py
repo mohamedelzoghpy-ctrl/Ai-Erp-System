@@ -62,6 +62,7 @@ def test_notifications_box_and_manual_run_notifies():
         assert box["unread"] == 1
         item = box["items"][0]
         assert item["kind"] == "alert" and "ائتمان إشعارات" in item["title"]
+        assert item["link"] == "/reports/exec?tab=alerts"  # ربط الإشعار بصفحه
         assert "عميل إشعار" in item["body"]
 
         # تشغيل ثانٍ بنفس البنود → لا إشعار مكرر
@@ -137,6 +138,84 @@ def test_exec_budget_snapshot_indicator():
         assert Decimal(str(snap["month_actual"])) == Decimal("600")  # إيراد 600 + مصروف صفر
         assert snap["utilization_pct"] is not None
         assert 0 < snap["utilization_pct"] < 200
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        engine.dispose()
+
+
+def test_ops_digest_daily_with_items_and_links(monkeypatch):
+    """الملخص التشغيلي اليومي: أوامر شراء مسودة + قيود معلقة + رخصة قريبة —
+    يُرسل مرة واحدة يوميًا (بلا تكرار) ويرتبط بصفحة أول بند."""
+    c, engine, factory = _client()
+    import app.scheduler as _scheduler_mod
+    monkeypatch.setattr(_scheduler_mod, "_get_session_factory", lambda: factory)
+    import app.scheduler as scheduler
+    from app import models as _models
+    try:
+        # بند 1: أمر شراء مسودة (لا استلام تلقائي)
+        sup = ok(c.post("/suppliers", json={"name": "مورد الملخص"}), 201)
+        wh = ok(c.post("/warehouses", json={"name": "مخزن الملخص", "branch_id": 1}), 201)
+        p = ok(c.post("/products", json={"sku": "OPS1", "name": "صنف ملخص", "sale_price": "50",
+                                         "cost_price": "20", "quantity": 0}), 201)
+        po = ok(c.post("/purchase-orders", json={
+            "supplier_id": sup["id"], "warehouse_id": wh["id"], "auto_receive": False,
+            "items": [{"product_id": p["id"], "quantity": 5, "unit_cost": "20"}],
+        }), 201)
+
+        # بند 2: قيد محاسبي بانتظار الاعتماد
+        from app.accounting import AccountingEngine
+        db = factory()
+        company_id = db.query(_models.Company.id).first()[0]  # type: ignore[attr-defined]
+        cash = db.query(_models.ChartAccount).filter(_models.ChartAccount.code == "1111").first()
+        AccountingEngine.create_entry(
+            db=db, company_id=company_id, user_id=1, description="قيد بانتظار الاعتماد",
+            status="pending_approval",
+            items=[{"account_id": cash.id, "debit": "100", "credit": "0"},
+                   {"account_id": cash.id, "debit": "0", "credit": "100"}],
+        )
+        # بند 3: رخصة تنتهي خلال 10 أيام
+        from datetime import date, timedelta
+        comp = db.query(_models.Company).first()  # type: ignore[attr-defined]
+        comp.license_until = date.today() + timedelta(days=10)  # type: ignore[union-attr]
+        db.commit()
+        db.close()
+
+        # بلا قواعد تنبيه نشطة — الملخص يعمل وحده
+        result = scheduler.run_scheduled_alerts()
+        assert result.get("ops_digests") == 1
+        box = ok(c.get("/notifications"))
+        digest = next(n for n in box["items"] if n["kind"] == "ops_digest")
+        assert "أوامر شراء بانتظار الاستلام: 1" in digest["body"]
+        assert "بانتظار الاعتماد: 1" in digest["body"]
+        assert "تنتهي خلال 10 يوم" in digest["body"]
+        assert digest["link"] == "/purchase-orders"  # أول بند يحدد الرابط
+
+        # مضاد للسبام: الدورة الثانية بنفس اليوم لا تكرر
+        scheduler.run_scheduled_alerts()
+        digests = [n for n in ok(c.get("/notifications"))["items"] if n["kind"] == "ops_digest"]
+        assert len(digests) == 1
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        engine.dispose()
+
+
+def test_ops_digest_silent_when_nothing_pending(monkeypatch):
+    """بلا بنود مستحقة (لا مسودات · لا قيود معلقة · رخصة بعيدة) → لا ملخص أصلًا."""
+    c, engine, factory = _client()
+    import app.scheduler as _scheduler_mod
+    monkeypatch.setattr(_scheduler_mod, "_get_session_factory", lambda: factory)
+    import app.scheduler as scheduler
+    from app import models as _models
+    try:
+        from datetime import date, timedelta
+        db = factory()
+        comp = db.query(_models.Company).first()  # type: ignore[attr-defined]
+        comp.license_until = date.today() + timedelta(days=365)  # type: ignore[union-attr]
+        db.commit()
+        db.close()
+        result = scheduler.run_scheduled_alerts()
+        assert "ops_digests" not in result
+        assert all(n["kind"] != "ops_digest" for n in ok(c.get("/notifications"))["items"])
     finally:
         app.dependency_overrides.pop(get_db, None)
         engine.dispose()

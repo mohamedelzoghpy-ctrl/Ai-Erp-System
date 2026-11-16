@@ -34,7 +34,73 @@ def _notify_alert_firing(db, rule, items: list, prev_result) -> None:
         title=f"🔔 تنبيه: {rule.name}",
         body=f"أُطلق {len(items)} بندًا — {top}",
         ref=str(rule.id),
+        link="/reports/exec?tab=alerts",
     )
+
+
+def _run_ops_digest(db, company_id: int) -> bool:
+    """الملخص التشغيلي اليومي للإدارة: عدّادات بانتظار إجراء (مرة واحدة في اليوم).
+
+    يُراجع: أوامر شراء مسودة بانتظار الاستلام · قيود محاسبية بانتظار الاعتماد ·
+    رخصة الشركة المنتهية أو القريبة من الانتهاء (≤30 يومًا). يُشعِر فقط إن وُجد
+    بند واحد على الأقل، ومرة يوميًا (يُفحص إشعار اليوم لنفس الشركة) — مضاد للسبام.
+    """
+    from datetime import date as _date
+
+    from . import models
+    from .notifications import notify_managers
+    from sqlalchemy import func as _func
+
+    today = _date.today()
+    # مضاد للسبام: ملخص اليوم أُرسل بالفعل لهذه الشركة؟
+    sent_today = (
+        db.query(models.UserNotification.id)
+        .filter(models.UserNotification.kind == "ops_digest", _func.date(models.UserNotification.created_at) == today)
+        .first()
+    )
+    if sent_today:
+        return False
+
+    lines: list[str] = []
+    link: str | None = None
+
+    po_count = (
+        db.query(_func.count(models.PurchaseOrder.id))
+        .filter(models.PurchaseOrder.status == "draft")
+        .scalar()
+    )
+    if po_count:
+        lines.append(f"• أوامر شراء بانتظار الاستلام: {po_count}")
+        link = link or "/purchase-orders"
+
+    je_count = (
+        db.query(_func.count(models.JournalEntry.id))
+        .filter(models.JournalEntry.status == "pending_approval")
+        .scalar()
+    )
+    if je_count:
+        lines.append(f"• قيود محاسبية بانتظار الاعتماد: {je_count}")
+        link = link or "/accounting"
+
+    comp = db.get(models.Company, company_id)
+    if comp is not None and comp.license_until is not None:
+        days = (comp.license_until - today).days
+        if days < 0:
+            lines.append(f"⚠️ رخصة الشركة منتهية منذ {abs(days)} يومًا (حتى {comp.license_until})")
+            link = link or "/company"
+        elif days <= 30:
+            lines.append(f"🔑 رخصة الشركة تنتهي خلال {days} يومًا (حتى {comp.license_until})")
+            link = link or "/company"
+
+    if not lines:
+        return False
+    notify_managers(
+        db, kind="ops_digest",
+        title="📋 الملخص التشغيلي اليومي",
+        body="\n".join(lines),
+        link=link,
+    )
+    return True
 
 
 def run_scheduled_alerts() -> dict:
@@ -49,11 +115,11 @@ def run_scheduled_alerts() -> dict:
         company_ids = [row[0] for row in db.query(Company.id).all()]
         for company_id in company_ids:
             db.info["company_id"] = company_id
-            rules = db.query(AlertRule).filter(AlertRule.active.is_(True)).all()
-            if not rules:
-                continue
             summary["companies"] += 1
             now = datetime.now(timezone.utc)
+            if _run_ops_digest(db, company_id):
+                summary["ops_digests"] = summary.get("ops_digests", 0) + 1
+            rules = db.query(AlertRule).filter(AlertRule.active.is_(True)).all()
             for rule in rules:
                 try:
                     items = _evaluate_alert(db, rule)

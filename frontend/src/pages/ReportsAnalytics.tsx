@@ -1,5 +1,6 @@
 /** التحليلات التنفيذية — لوحة القرار · تقاريري (منشئ مخصص) · التنبيهات الآلية. */
 import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { money, num } from "../format";
 import { useAction, useFetch } from "../hooks";
@@ -449,7 +450,9 @@ export function ReportsAnalytics() {
     { key: "builder", label: t("تقاريري"), perm: "reports.analytics.builder", render: () => <BuilderTab /> },
     { key: "alerts", label: t("التنبيهات الآلية"), perm: "reports.analytics.alerts", render: () => <AlertsTab /> },
   ];
-  const [active, setActive] = useState("exec");
+  // التبويب الابتدائي من رابط الإشعار (?tab=alerts) — ربط الإشعار بصفحه
+  const [sp] = useSearchParams();
+  const [active, setActive] = useState(sp.get("tab") || "exec");
   const current = tabs.find((x) => x.key === active) || tabs[0];
   return (
     <>

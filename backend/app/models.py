@@ -3050,5 +3050,6 @@ class UserNotification(TenantOwned, Base):
     title = Column(String(150), nullable=False)
     body = Column(String(500), nullable=False)
     ref = Column(String(100), nullable=True)  # مرجع نصي اختياري (اسم القاعدة/العميل…)
+    link = Column(String(200), nullable=True)  # مسار واجهة يُفتح عند نقر الإشعار (ربط الإشعار بصفحه)
     read_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)

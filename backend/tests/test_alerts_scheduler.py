@@ -78,7 +78,8 @@ def test_scheduled_alerts_marks_rules(monkeypatch):
         # قاعدة موقوفة لا تُقيَّم
         c.patch(f"/reports/alerts/rules/{rules[0]['id']}", json={"active": False})
         result2 = scheduler.run_scheduled_alerts()
-        assert result2["companies"] == 0 and result2["rules_evaluated"] == 0
+        assert result2["companies"] == 1 and result2["rules_evaluated"] == 0
+        assert "ops_digests" not in result2  # لا بنود تشغيلية → لا ملخص
     finally:
         app.dependency_overrides.pop(get_db, None)
         engine.dispose()

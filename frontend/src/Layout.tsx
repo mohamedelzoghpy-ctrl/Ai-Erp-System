@@ -336,6 +336,7 @@ interface NotifItem {
   title: string;
   body: string;
   ref: string | null;
+  link: string | null;
   read_at: string | null;
   created_at: string | null;
 }
@@ -346,6 +347,7 @@ interface NotifBox {
 
 function NotifBell() {
   const { t } = useI18n();
+  const navigate = useNavigate();
   const notifs = useFetch(() => api.get<NotifBox>("/notifications"), "my-notifs");
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -370,6 +372,14 @@ function NotifBell() {
   const markRead = (n: NotifItem) => {
     if (n.read_at) return;
     void api.post(`/notifications/${n.id}/read`).then(() => notifs.reload());
+  };
+  /** فتح الإشعار: تعليمه مقروءًا والانتقال إلى صفحته إن كان له رابط. */
+  const openNotif = (n: NotifItem) => {
+    markRead(n);
+    if (n.link) {
+      setOpen(false);
+      navigate(n.link);
+    }
   };
   const markAll = () => void api.post("/notifications/read-all").then(() => notifs.reload());
 
@@ -440,19 +450,19 @@ function NotifBell() {
               items.map((n) => (
                 <div
                   key={n.id}
-                  onClick={() => markRead(n)}
+                  onClick={() => openNotif(n)}
                   style={{
                     padding: "10px 12px",
                     borderBottom: "1px solid var(--border, #e2e8f0)",
-                    cursor: n.read_at ? "default" : "pointer",
+                    cursor: n.read_at && !n.link ? "default" : "pointer",
                     background: n.read_at ? "transparent" : "var(--primary-bg, #eef3ff)",
                     display: "flex",
                     gap: 8,
                   }}
                 >
-                  <span style={{ fontSize: 14 }}>{n.kind === "alert" ? "🔔" : "ℹ️"}</span>
+                  <span style={{ fontSize: 14 }}>{n.kind === "alert" ? "🔔" : n.kind === "ops_digest" ? "📋" : "ℹ️"}</span>
                   <div style={{ minWidth: 0 }}>
-                    <div style={{ fontSize: 13, fontWeight: n.read_at ? 400 : 700 }}>{n.title}</div>
+                    <div style={{ fontSize: 13, fontWeight: n.read_at ? 400 : 700 }}>{n.title}{n.link && <span className="muted" style={{ fontSize: 11 }}> ← {t("فتح")}</span>}</div>
                     <div style={{ fontSize: 12, color: "var(--muted, #64748b)", whiteSpace: "pre-wrap" }}>{n.body}</div>
                     <div style={{ fontSize: 11, color: "var(--muted, #94a3b8)", marginTop: 2 }}>{n.created_at ? dateTime(n.created_at) : ""}</div>
                   </div>
