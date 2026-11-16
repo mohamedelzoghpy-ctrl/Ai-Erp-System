@@ -219,3 +219,166 @@ def test_ops_digest_silent_when_nothing_pending(monkeypatch):
     finally:
         app.dependency_overrides.pop(get_db, None)
         engine.dispose()
+
+
+def test_delete_notification_and_clear_read():
+    """حذف إشعار فردي · مسح المقروءة فقط · عزل الحذف (إشعار مستخدم آخر 404)."""
+    c, engine, _ = _client()
+    try:
+        # إشعاران من تشغيلين ببنود مختلفة
+        cust = ok(c.post("/customers", json={"name": "عميل حذف", "credit_limit": "100"}), 201)
+        wh = ok(c.post("/warehouses", json={"name": "مخزن حذف", "branch_id": 1}), 201)
+        p = ok(c.post("/products", json={"sku": "DEL1", "name": "صنف حذف", "sale_price": "100",
+                                         "cost_price": "40", "quantity": 100}), 201)
+        so = ok(c.post("/sales-orders", json={
+            "customer_id": cust["id"], "warehouse_id": wh["id"],
+            "items": [{"product_id": p["id"], "quantity": 5, "unit_price": "100"}],
+        }), 201)
+        ok(c.post(f"/sales-orders/{so['id']}/confirm"))
+        ok(c.post("/reports/alerts/rules", json={"name": "قاعدة الحذف", "kind": "credit_limit", "config": {}}), 201)
+        ok(c.post("/reports/alerts/run"))
+        items = ok(c.get("/notifications"))["items"]
+        nid = items[0]["id"]
+
+        # حذف فردي
+        ok(c.delete(f"/notifications/{nid}"))
+        assert all(n["id"] != nid for n in ok(c.get("/notifications"))["items"])
+        assert c.delete(f"/notifications/{nid}").status_code == 404  # محذوف مسبقًا
+
+        # حذف إشعار مستخدم آخر → 404 (عزل) — بند جديد أولًا (مضاد التكرار يمنع نفس البنود)
+        cust2 = ok(c.post("/customers", json={"name": "عميل حذف 2", "credit_limit": "60"}), 201)
+        so2 = ok(c.post("/sales-orders", json={
+            "customer_id": cust2["id"], "warehouse_id": wh["id"],
+            "items": [{"product_id": p["id"], "quantity": 2, "unit_price": "100"}],
+        }), 201)
+        ok(c.post(f"/sales-orders/{so2['id']}/confirm"))
+        ok(c.post("/auth/users", json={"username": "mgr3", "password": "other-pass99",
+                                       "full_name": "مدير ثالث", "role": "manager"}), 201)
+        ok(c.post("/reports/alerts/run"))  # إشعار جديد للمستخدم الحالي
+        others = ok(c.get("/notifications"))["items"]
+        assert others  # لديه إشعارات
+        token2 = c.post("/auth/login", data={"username": "mgr3", "password": "other-pass99"}).json()["access_token"]
+        c.headers["Authorization"] = f"Bearer {token2}"
+        # حذف إشعار غيره → 404 — ولكل مستخدم نسخته الخاصة بمعرف مستقل (نفس البند للإدارة كلها)
+        assert c.delete(f"/notifications/{others[0]['id']}").status_code == 404
+        assert ok(c.get("/notifications"))["unread"] == 1  # نسخته الخاصة وصلت
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        engine.dispose()
+
+
+def test_mute_prefs_stop_notifications():
+    """تفضيلات الإسكات: نوع مُسكت لا يصل منه إشعار — والبقية تعمل."""
+    c, engine, _ = _client()
+    try:
+        assert ok(c.get("/notifications/prefs"))["muted_kinds"] == []
+
+        ok(c.put("/notifications/prefs", json={"muted_kinds": ["alert"]}))
+        assert ok(c.get("/notifications/prefs"))["muted_kinds"] == ["alert"]
+
+        # تجاوز حد ائتماني → تنبيه alert مُسكت لا يُنشأ
+        cust = ok(c.post("/customers", json={"name": "عميل مُسكت", "credit_limit": "100"}), 201)
+        wh = ok(c.post("/warehouses", json={"name": "مخزن مُسكت", "branch_id": 1}), 201)
+        p = ok(c.post("/products", json={"sku": "MUT1", "name": "صنف مُسكت", "sale_price": "100",
+                                         "cost_price": "40", "quantity": 100}), 201)
+        so = ok(c.post("/sales-orders", json={
+            "customer_id": cust["id"], "warehouse_id": wh["id"],
+            "items": [{"product_id": p["id"], "quantity": 5, "unit_price": "100"}],
+        }), 201)
+        ok(c.post(f"/sales-orders/{so['id']}/confirm"))
+        ok(c.post("/reports/alerts/rules", json={"name": "قاعدة مُسكَتة", "kind": "credit_limit", "config": {}}), 201)
+        ok(c.post("/reports/alerts/run"))
+        assert all(n["kind"] != "alert" for n in ok(c.get("/notifications"))["items"])
+
+        # رفض قيمة خاطئة → 422
+        assert c.put("/notifications/prefs", json={"muted_kinds": ["bogus"]}).status_code == 422
+
+        # إلغاء الإسكات → بند جديد = إشعار جديد
+        ok(c.put("/notifications/prefs", json={"muted_kinds": []}))
+        cust2 = ok(c.post("/customers", json={"name": "عميل مُسكت 2", "credit_limit": "50"}), 201)
+        so2 = ok(c.post("/sales-orders", json={
+            "customer_id": cust2["id"], "warehouse_id": wh["id"],
+            "items": [{"product_id": p["id"], "quantity": 3, "unit_price": "100"}],
+        }), 201)
+        ok(c.post(f"/sales-orders/{so2['id']}/confirm"))
+        ok(c.post("/reports/alerts/run"))
+        assert any(n["kind"] == "alert" for n in ok(c.get("/notifications"))["items"])
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        engine.dispose()
+
+
+def test_event_notifications_journal_and_po_receive():
+    """إشعارات فورية وقت الحدث: اعتماد/رفض قيد → للمنشئ · استلام أمر شراء → للإدارة."""
+    c, engine, factory = _client()
+    from app import models as _models
+    try:
+        # مستخدم منشئ (مدير ثانٍ) ليصل إشعار الاعتماد له دون للمعتمد نفسه
+        ok(c.post("/auth/users", json={"username": "maker", "password": "maker-pass99",
+                                       "full_name": "صانع القيود", "role": "manager"}), 201)
+        from app.accounting import AccountingEngine
+        db = factory()
+        company_id = db.query(_models.Company.id).first()[0]  # type: ignore[attr-defined]
+        cash = db.query(_models.ChartAccount).filter(_models.ChartAccount.code == "1111").first()
+        maker_id = db.query(_models.User.id).filter(_models.User.username == "maker").scalar()  # type: ignore[attr-defined]
+        AccountingEngine.create_entry(
+            db=db, company_id=company_id, user_id=maker_id, description="قيد يجري اعتماده",
+            status="pending_approval",
+            items=[{"account_id": cash.id, "debit": "50", "credit": "0"},
+                   {"account_id": cash.id, "debit": "0", "credit": "50"}],
+        )
+        je = db.query(_models.JournalEntry).filter(_models.JournalEntry.status == "pending_approval").first()  # type: ignore[attr-defined]
+        assert je is not None and je.created_by == maker_id
+        je_id = je.id
+        db.commit()
+        db.close()
+
+        # اعتماد من boss (لا يساوي المنشئ) → إشعار فوري للمنشئ
+        ok(c.post(f"/journal-entries/{je_id}/approve"))
+        token2 = c.post("/auth/login", data={"username": "maker", "password": "maker-pass99"}).json()["access_token"]
+        c.headers["Authorization"] = f"Bearer {token2}"
+        box = ok(c.get("/notifications"))
+        ev = next((n for n in box["items"] if n["kind"] == "event"), None)
+        assert ev is not None and "اعتُمد قيدك" in ev["title"] and ev["link"] == "/accounting"
+
+        # رفض قيد آخر → إشعار رفض للمنشئ
+        _boss = c.post("/auth/login", data={"username": "boss", "password": "long-password2"}).json()["access_token"]
+        c.headers["Authorization"] = f"Bearer {_boss}"
+        db = factory()
+        company_id = db.query(_models.Company.id).first()[0]  # type: ignore[attr-defined]
+        cash = db.query(_models.ChartAccount).filter(_models.ChartAccount.code == "1111").first()
+        AccountingEngine.create_entry(
+            db=db, company_id=company_id, user_id=maker_id, description="قيد يجري رفضه",
+            status="pending_approval",
+            items=[{"account_id": cash.id, "debit": "30", "credit": "0"},
+                   {"account_id": cash.id, "debit": "0", "credit": "30"}],
+        )
+        je2 = db.query(_models.JournalEntry).filter(_models.JournalEntry.status == "pending_approval").first()  # type: ignore[attr-defined]
+        je2_id = je2.id
+        db.commit()
+        db.close()
+        _r1 = c.post(f"/journal-entries/{je2_id}/reject")
+        ok(_r1)
+
+        # استلام أمر شراء كلي → إشعار event للإدارة (المستخدم الحالي مدير)
+        sup = ok(c.post("/suppliers", json={"name": "مورد الأحداث"}), 201)
+        wh = ok(c.post("/warehouses", json={"name": "مخزن الأحداث", "branch_id": 1}), 201)
+        p = ok(c.post("/products", json={"sku": "EVT1", "name": "صنف أحداث", "sale_price": "60",
+                                         "cost_price": "25", "quantity": 0}), 201)
+        po = ok(c.post("/purchase-orders", json={
+            "supplier_id": sup["id"], "warehouse_id": wh["id"], "auto_receive": False,
+            "items": [{"product_id": p["id"], "quantity": 4, "unit_cost": "25"}],
+        }), 201)
+        ok(c.post(f"/purchase-orders/{po['id']}/receive"))
+        box = ok(c.get("/notifications"))
+        po_ev = next(n for n in box["items"] if n["kind"] == "event" and "PO-" in n["title"])
+        assert "استلام" in po_ev["title"] and po_ev["link"] == "/purchase-orders"
+        assert "مورد الأحداث" in po_ev["body"]
+
+        # إشعار رفض القيد وصل للمنشئ (maker) وليس لمعتمد boss
+        token2 = c.post("/auth/login", data={"username": "maker", "password": "maker-pass99"}).json()["access_token"]
+        c.headers["Authorization"] = f"Bearer {token2}"
+        assert any("رُفض قيدك" in n["title"] for n in ok(c.get("/notifications"))["items"])
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        engine.dispose()

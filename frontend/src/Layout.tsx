@@ -345,6 +345,13 @@ interface NotifBox {
   items: NotifItem[];
 }
 
+/** تسميات أنواع الإشعارات لعرضها في تفضيلات الإسكات. */
+const NOTIF_KINDS: { key: string; label: string; icon: string }[] = [
+  { key: "alert", label: "التنبيهات الآلية", icon: "🔔" },
+  { key: "ops_digest", label: "الملخص التشغيلي", icon: "📋" },
+  { key: "event", label: "أحداث النظام", icon: "⚡" },
+];
+
 function NotifBell() {
   const { t } = useI18n();
   const navigate = useNavigate();
@@ -368,6 +375,9 @@ function NotifBell() {
 
   const unread = notifs.data?.unread ?? 0;
   const items = notifs.data?.items ?? [];
+  const [prefsOpen, setPrefsOpen] = useState(false);
+  const muted = useFetch(() => api.get<{ muted_kinds: string[] }>("/notifications/prefs"), "notif-prefs");
+  const readCount = items.filter((n) => n.read_at).length;
 
   const markRead = (n: NotifItem) => {
     if (n.read_at) return;
@@ -382,6 +392,14 @@ function NotifBell() {
     }
   };
   const markAll = () => void api.post("/notifications/read-all").then(() => notifs.reload());
+  const deleteNotif = (n: NotifItem) => void api.del(`/notifications/${n.id}`).then(() => notifs.reload());
+  const clearRead = () => void api.post("/notifications/delete-read").then(() => notifs.reload());
+  /** تبديل إسكات نوع: يحفظ التفضيل على الخادم — الأنواع المُسكَتة لا تصل أصلًا. */
+  const toggleMute = (kind: string) => {
+    const cur = muted.data?.muted_kinds ?? [];
+    const next = cur.includes(kind) ? cur.filter((k) => k !== kind) : [...cur, kind];
+    void api.put("/notifications/prefs", { muted_kinds: next }).then(() => muted.reload());
+  };
 
   return (
     <div ref={box} style={{ position: "relative" }}>
@@ -435,12 +453,35 @@ function NotifBell() {
         >
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "10px 12px", borderBottom: "1px solid var(--border, #e2e8f0)" }}>
             <b style={{ fontSize: 13 }}>🛎️ {t("الإشعارات")}{unread > 0 ? ` (${unread})` : ""}</b>
-            {unread > 0 && (
-              <button className="linklike" style={{ fontSize: 12 }} onClick={markAll}>
-                {t("تعليم الكل كمقروء")}
+            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              {readCount > 0 && (
+                <button className="linklike" style={{ fontSize: 12 }} onClick={clearRead} title={t("مسح الإشعارات المقروءة")}>
+                  🗑 {t("المقروءة")}
+                </button>
+              )}
+              <button className="linklike" style={{ fontSize: 12 }} onClick={() => setPrefsOpen((v) => !v)} title={t("تفضيلات الإشعارات")}>
+                ⚙️
               </button>
-            )}
+              {unread > 0 && (
+                <button className="linklike" style={{ fontSize: 12 }} onClick={markAll}>
+                  {t("تعليم الكل كمقروء")}
+                </button>
+              )}
+            </div>
           </div>
+          {prefsOpen && (
+            <div style={{ padding: "8px 12px", borderBottom: "1px solid var(--border, #e2e8f0)", background: "var(--muted-bg, #f8fafc)" }}>
+              <div style={{ fontSize: 12, color: "var(--muted, #64748b)", marginBottom: 6 }}>{t("إسكات نوع يوقف إشعاراته لهذا الحساب:")}</div>
+              <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
+                {NOTIF_KINDS.map((k) => (
+                  <label key={k.key} style={{ display: "flex", gap: 5, alignItems: "center", fontSize: 12, cursor: "pointer" }}>
+                    <input type="checkbox" checked={muted.data?.muted_kinds?.includes(k.key) ?? false} onChange={() => toggleMute(k.key)} />
+                    {k.icon} {t(k.label)}
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
           <div style={{ maxHeight: 380, overflowY: "auto" }}>
             {items.length === 0 ? (
               <div style={{ padding: 24, textAlign: "center", color: "var(--muted, #64748b)", fontSize: 13 }}>
@@ -460,9 +501,19 @@ function NotifBell() {
                     gap: 8,
                   }}
                 >
-                  <span style={{ fontSize: 14 }}>{n.kind === "alert" ? "🔔" : n.kind === "ops_digest" ? "📋" : "ℹ️"}</span>
+                  <span style={{ fontSize: 14 }}>{n.kind === "alert" ? "🔔" : n.kind === "ops_digest" ? "📋" : "⚡"}</span>
                   <div style={{ minWidth: 0 }}>
-                    <div style={{ fontSize: 13, fontWeight: n.read_at ? 400 : 700 }}>{n.title}{n.link && <span className="muted" style={{ fontSize: 11 }}> ← {t("فتح")}</span>}</div>
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                      <span style={{ fontSize: 13, fontWeight: n.read_at ? 400 : 700 }}>{n.title}{n.link && <span className="muted" style={{ fontSize: 11 }}> ← {t("فتح")}</span>}</span>
+                      <button
+                        className="linklike"
+                        style={{ fontSize: 11, opacity: 0.6, flexShrink: 0 }}
+                        title={t("حذف الإشعار")}
+                        onClick={(e) => { e.stopPropagation(); deleteNotif(n); }}
+                      >
+                        🗑
+                      </button>
+                    </div>
                     <div style={{ fontSize: 12, color: "var(--muted, #64748b)", whiteSpace: "pre-wrap" }}>{n.body}</div>
                     <div style={{ fontSize: 11, color: "var(--muted, #94a3b8)", marginTop: 2 }}>{n.created_at ? dateTime(n.created_at) : ""}</div>
                   </div>

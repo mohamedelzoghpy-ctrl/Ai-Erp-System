@@ -4,9 +4,22 @@ from sqlalchemy.orm import Session
 from . import models
 
 
+def _is_muted(db: Session, user_id: int, kind: str) -> bool:
+    """النوع مُسكت لهذا المستخدم؟ (وجود صف التفضيل = مُسكت)."""
+    return (
+        db.query(models.UserNotificationPref.id)
+        .filter(models.UserNotificationPref.user_id == user_id, models.UserNotificationPref.kind == kind)
+        .first()
+        is not None
+    )
+
+
 def notify_user(db: Session, user_id: int, *, kind: str, title: str, body: str, ref: str | None = None, link: str | None = None) -> None:
-    """إشعار واحد لمستخدم واحد — لا يفشل الطلب أبدًا لو فشل الإشعار."""
+    """إشعار واحد لمستخدم واحد — لا يفشل الطلب أبدًا لو فشل الإشعار،
+    ويحترم تفضيلات الإسكات (نوع مُسكت لا يُنشئ إشعارًا)."""
     try:
+        if _is_muted(db, user_id, kind):
+            return
         db.add(models.UserNotification(user_id=user_id, kind=kind, title=title, body=body[:500], ref=ref, link=link))
         db.flush()
     except Exception:  # noqa: BLE001 — الإشعار لا يُسقط العمل

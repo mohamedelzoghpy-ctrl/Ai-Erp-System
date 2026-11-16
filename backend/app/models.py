@@ -3053,3 +3053,15 @@ class UserNotification(TenantOwned, Base):
     link = Column(String(200), nullable=True)  # مسار واجهة يُفتح عند نقر الإشعار (ربط الإشعار بصفحه)
     read_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class UserNotificationPref(TenantOwned, Base):
+    """تفضيل إشعارات المستخدم: وجود الصف يعني النوع مُسكت (لن يصل له إشعار من هذا النوع)."""
+
+    __tablename__ = "user_notification_prefs"
+    __table_args__ = (UniqueConstraint("company_id", "user_id", "kind", name="uq_notif_pref_user_kind"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    kind = Column(String(30), nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)

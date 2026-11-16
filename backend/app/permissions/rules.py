@@ -34,6 +34,10 @@ SELF_ENDPOINTS: Set[Tuple[str, str]] = {
     ("GET", "/notifications"),
     ("POST", "/notifications/{notification_id}/read"),
     ("POST", "/notifications/read-all"),
+    ("DELETE", "/notifications/{notification_id}"),
+    ("POST", "/notifications/delete-read"),
+    ("GET", "/notifications/prefs"),
+    ("PUT", "/notifications/prefs"),
 }
 
 

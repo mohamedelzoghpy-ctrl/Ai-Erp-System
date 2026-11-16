@@ -177,6 +177,23 @@ def _upsert_po_lot(db: Session, order, product: models.Product, qty: Decimal) ->
         lot.qty_remaining = Decimal(str(lot.qty_remaining)) + qty  # type: ignore
 
 
+def _notify_po_received(db, order, *, partial: bool) -> None:
+    """إشعار فوري للإدارة عند وصول أمر شراء (كليًا أو جزئيًا) — الصامت لا يُسقط الاستلام."""
+    try:
+        from ..notifications import notify_managers
+        supplier = db.get(models.Supplier, order.supplier_id)
+        name = supplier.name if supplier else f"#{order.supplier_id}"
+        notify_managers(
+            db, kind="event",
+            title=f"📦 {'استلام جزئي' if partial else 'استلام'} أمر شراء PO-{order.id}",
+            body=f"{'استُلم جزء من' if partial else 'استُلم'} أمر الشراء من «{name}» بإجمالي {order.total_amount}",
+            ref=f"PO-{order.id}",
+            link="/purchase-orders",
+        )
+    except Exception:  # noqa: BLE001 — الإشعار لا يُسقط الاستلام
+        db.rollback()
+
+
 def _apply_po_receipt(db: Session, order, received: dict, products: dict) -> Decimal:
     """يطبق كميات الاستلام (كليًا أو جزئيًا) بلا commit: متوسط مرجّح + حركة مخزون + لوط + received_quantity.
 
@@ -452,6 +469,8 @@ def receive_purchase_order(order_id: int, request: Request, payload: Optional[sc
     _apply_po_receipt(db, order, dict(received_qty), products)
     _register_serials(db, order, received_qty, payload.serials if payload is not None else None, f"PO-{order.id}")
     order.status = "received"  # type: ignore
+    # إشعار فوري للإدارة: وصل أمر الشراء (بيان فوري — ليس بانتظار دورة المجدول)
+    _notify_po_received(db, order, partial=False)
 
     # Accounting: Debit Inventory, Credit Supplier
     from ..accounting import VAT_INPUT_CODE, seed_default_coa, link_party_coa
@@ -583,6 +602,7 @@ def receive_purchase_order_partial(
         for it in order.items
     )
     order.status = "received" if fully else "partial"  # type: ignore
+    _notify_po_received(db, order, partial=not fully)
     audit(db, user, "receive", "purchase_order", order, f"استلام جزئي بقيمة {gross} — الحالة {order.status}")
     db.commit()
     db.refresh(order)

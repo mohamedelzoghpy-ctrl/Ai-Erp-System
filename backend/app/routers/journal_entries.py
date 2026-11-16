@@ -128,6 +128,12 @@ def approve_journal_entry(
     if je is None or je.company_id != db.info["company_id"]:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Journal entry not found")
     AccountingEngine.approve_entry(db, db.info["company_id"], je, user.id)
+    # إشعار فوري للمنشئ: قيدُك اعتُمد ورُحّل (بلا إشعار لنفسه)
+    if je.created_by and je.created_by != user.id:
+        from ..notifications import notify_user
+        notify_user(db, je.created_by, kind="event", title=f"✅ اعتُمد قيدك #{je.id}",
+                    body=f"رُحّل القيد «{je.description}» بعد اعتماد {user.full_name or user.username}",
+                    link="/accounting")
     audit(db, user, "approve", "journal_entry", je, f"اعتماد قيد {je.id} — {je.description}")
     db.commit()
     db.refresh(je)
@@ -146,6 +152,12 @@ def reject_journal_entry(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Journal entry not found")
     if je.status != "pending_approval":
         raise HTTPException(status.HTTP_409_CONFLICT, "القيد ليس في حالة انتظار اعتماد")
+    # إشعار فوري للمنشئ قبل حذف القيد (بلا إشعار لنفسه)
+    if je.created_by and je.created_by != user.id:
+        from ..notifications import notify_user
+        notify_user(db, je.created_by, kind="event", title=f"❌ رُفض قيدك #{je.id}",
+                    body=f"رُفض القيد «{je.description}» وحُذف بلا ترحيل — راجع الإدارة إن كان خطأ",
+                    link="/accounting")
     audit(db, user, "reject", "journal_entry", je.id, f"رفض قيد {je.id} — {je.description}")
     db.delete(je)
     db.commit()

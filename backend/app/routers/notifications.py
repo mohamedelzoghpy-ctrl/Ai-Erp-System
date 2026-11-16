@@ -52,3 +52,43 @@ def mark_all_read(db: Session = Depends(get_db), user: models.User = Depends(get
     count = _mine(db, user).filter(models.UserNotification.read_at.is_(None)).update({"read_at": now}, synchronize_session=False)
     db.commit()
     return {"marked": int(count or 0)}
+
+
+@router.delete("/{notification_id}")
+def delete_notification(notification_id: int, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
+    """حذف إشعار من صندوقي — إشعار مستخدم آخر غير مرئي (404)."""
+    row = db.get(models.UserNotification, notification_id)
+    if row is None or row.user_id != user.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "الإشعار غير موجود")
+    db.delete(row)
+    db.commit()
+    return {"deleted": notification_id}
+
+
+@router.post("/delete-read")
+def delete_read(db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
+    """مسح كل الإشعارات المقروءة من صندوقي."""
+    count = _mine(db, user).filter(models.UserNotification.read_at.isnot(None)).delete(synchronize_session=False)
+    db.commit()
+    return {"deleted": int(count or 0)}
+
+
+@router.get("/prefs")
+def get_prefs(db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
+    """الأنواع المُسكَتة لي (وجود النوع في القائمة = لا إشعارات منه)."""
+    rows = db.query(models.UserNotificationPref.kind).filter(models.UserNotificationPref.user_id == user.id).all()
+    return {"muted_kinds": sorted(r[0] for r in rows)}
+
+
+@router.put("/prefs")
+def set_prefs(payload: dict, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
+    """استبدال قائمة الأنواع المُسكَتة — الأنواع المسموحة فقط: alert · ops_digest · event."""
+    allowed = {"alert", "ops_digest", "event"}
+    kinds = payload.get("muted_kinds")
+    if not isinstance(kinds, list) or any(k not in allowed for k in kinds):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"muted_kinds يجب أن تكون قائمة من {sorted(allowed)}")
+    db.query(models.UserNotificationPref).filter(models.UserNotificationPref.user_id == user.id).delete(synchronize_session=False)
+    for k in sorted(set(kinds)):
+        db.add(models.UserNotificationPref(user_id=user.id, kind=k))
+    db.commit()
+    return {"muted_kinds": sorted(set(kinds))}
