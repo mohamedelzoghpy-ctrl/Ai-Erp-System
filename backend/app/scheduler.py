@@ -18,6 +18,25 @@ def _get_session_factory():
     return SessionLocal
 
 
+def _notify_alert_firing(db, rule, items: list, prev_result) -> None:
+    """إشعار الإدارة عند إطلاق تنبيه — بلا تكرار مزعج: يُرسل فقط عند «إطلاق جديد»
+    (أول مرة، أو بعد صفر إطلاقات، أو تغيّرت أسماء البنود المُطلقة)."""
+    from .notifications import notify_managers
+
+    prev = prev_result if isinstance(prev_result, dict) else None
+    prev_labels = {i.get("label") for i in (prev or {}).get("items", [])} if prev and prev.get("count", 0) > 0 else set()
+    new_labels = {i.get("label") for i in items}
+    if prev_labels and prev_labels == new_labels:
+        return  # نفس البنود المعلقة من الدورة السابقة — لا إشعار مكرر
+    top = "، ".join(str(i.get("label")) for i in items[:3]) + ("…" if len(items) > 3 else "")
+    notify_managers(
+        db, kind="alert",
+        title=f"🔔 تنبيه: {rule.name}",
+        body=f"أُطلق {len(items)} بندًا — {top}",
+        ref=str(rule.id),
+    )
+
+
 def run_scheduled_alerts() -> dict:
     """دورة تقييم واحدة لكل الشركات — تُستدعى من حلقة الخلفية ومن الاختبارات."""
     from .models import AlertRule, Company
@@ -41,10 +60,13 @@ def run_scheduled_alerts() -> dict:
                 except Exception as exc:  # noqa: BLE001 — قاعدة معطوبة لا توقف البقية
                     rule.last_result = {"at": now.isoformat(), "count": 0, "items": [], "scheduled": True, "error": str(exc)[:200]}  # type: ignore
                     continue
+                prev_result = rule.last_result  # قبل الكتابة فوقها — لتقرير التكرار
                 rule.last_fired_at = now if items else rule.last_fired_at  # type: ignore
                 rule.last_result = {"at": now.isoformat(), "count": len(items), "items": items[:20], "scheduled": True}  # type: ignore
                 summary["rules_evaluated"] += 1
                 summary["total_triggered"] += len(items)
+                if items:
+                    _notify_alert_firing(db, rule, items, prev_result)
             db.commit()
     finally:
         db.close()

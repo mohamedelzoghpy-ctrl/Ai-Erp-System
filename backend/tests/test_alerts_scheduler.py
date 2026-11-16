@@ -62,6 +62,19 @@ def test_scheduled_alerts_marks_rules(monkeypatch):
         assert rules[0]["last_result"]["items"][0]["label"] == "عميل مجدول"
         assert rules[0]["last_fired_at"] is not None
 
+        # إشعار الإدارة: أول إطلاق يُشعِر، والدورة الثانية بنفس البنود لا تُكرر
+        from app import models as _models
+        db = factory()
+        notifs = db.query(_models.UserNotification).all()
+        db.close()
+        assert len(notifs) == 1
+        assert "عميل مجدول" in notifs[0].body
+
+        result2 = scheduler.run_scheduled_alerts()
+        db = factory()
+        assert db.query(_models.UserNotification).count() == 1  # بلا تكرار
+        db.close()
+
         # قاعدة موقوفة لا تُقيَّم
         c.patch(f"/reports/alerts/rules/{rules[0]['id']}", json={"active": False})
         result2 = scheduler.run_scheduled_alerts()

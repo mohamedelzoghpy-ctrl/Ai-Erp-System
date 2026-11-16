@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useAuth } from "./auth";
 import { useI18n } from "./i18n";
-import { roleLabel } from "./format";
+import { dateTime, roleLabel } from "./format";
 import CompanyAdmin from "./pages/CompanyAdmin";
 import { Modal } from "./ui";
 import { api } from "./api";
@@ -277,6 +277,7 @@ export default function Layout() {
               )}
             </a>
           )}
+          <NotifBell />
           {showCompanySwitch && (
             <button type="button" className="btn-company" onClick={() => navigate("/switch-company")} title={t("nav.switchCompany")}>
               <span className="co-swap" aria-hidden="true">⇄</span>
@@ -323,6 +324,143 @@ export default function Layout() {
             }}
           />
         </Modal>
+      )}
+    </div>
+  );
+}
+
+// ==== جرس الإشعارات: صندوق المستخدم الشخصي (unread badge + قائمة + تعليم مقروء) ====
+interface NotifItem {
+  id: number;
+  kind: string;
+  title: string;
+  body: string;
+  ref: string | null;
+  read_at: string | null;
+  created_at: string | null;
+}
+interface NotifBox {
+  unread: number;
+  items: NotifItem[];
+}
+
+function NotifBell() {
+  const { t } = useI18n();
+  const notifs = useFetch(() => api.get<NotifBox>("/notifications"), "my-notifs");
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+
+  // تحديث دوري خفيف كل 90 ثانية + إغلاق بالنقر خارجه
+  useEffect(() => {
+    const timer = window.setInterval(() => notifs.reload(), 90_000);
+    const onDoc = (e: MouseEvent) => {
+      if (box.current && !box.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", onDoc);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("mousedown", onDoc);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const unread = notifs.data?.unread ?? 0;
+  const items = notifs.data?.items ?? [];
+
+  const markRead = (n: NotifItem) => {
+    if (n.read_at) return;
+    void api.post(`/notifications/${n.id}/read`).then(() => notifs.reload());
+  };
+  const markAll = () => void api.post("/notifications/read-all").then(() => notifs.reload());
+
+  return (
+    <div ref={box} style={{ position: "relative" }}>
+      <button
+        type="button"
+        className="btn-company"
+        onClick={() => {
+          setOpen((v) => !v);
+          if (!open) notifs.reload();
+        }}
+        title={t("الإشعارات")}
+        aria-label={t("الإشعارات")}
+      >
+        <span style={{ position: "relative", fontSize: 15 }} aria-hidden="true">
+          🛎️
+          {unread > 0 && (
+            <span
+              style={{
+                position: "absolute",
+                top: -7,
+                insetInlineEnd: -9,
+                background: "var(--danger, #dc2626)",
+                color: "#fff",
+                borderRadius: 999,
+                fontSize: 10,
+                padding: "1px 5px",
+                lineHeight: 1.2,
+                fontWeight: 700,
+              }}
+            >
+              {unread > 99 ? "99+" : unread}
+            </span>
+          )}
+        </span>
+      </button>
+      {open && (
+        <div
+          style={{
+            position: "absolute",
+            top: "calc(100% + 8px)",
+            insetInlineEnd: 0,
+            width: 340,
+            maxWidth: "90vw",
+            background: "var(--card, #fff)",
+            border: "1px solid var(--border, #e2e8f0)",
+            borderRadius: 10,
+            boxShadow: "0 12px 32px rgba(0,0,0,.18)",
+            zIndex: 60,
+            overflow: "hidden",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "10px 12px", borderBottom: "1px solid var(--border, #e2e8f0)" }}>
+            <b style={{ fontSize: 13 }}>🛎️ {t("الإشعارات")}{unread > 0 ? ` (${unread})` : ""}</b>
+            {unread > 0 && (
+              <button className="linklike" style={{ fontSize: 12 }} onClick={markAll}>
+                {t("تعليم الكل كمقروء")}
+              </button>
+            )}
+          </div>
+          <div style={{ maxHeight: 380, overflowY: "auto" }}>
+            {items.length === 0 ? (
+              <div style={{ padding: 24, textAlign: "center", color: "var(--muted, #64748b)", fontSize: 13 }}>
+                {notifs.loading ? "…" : t("لا إشعارات جديدة")}
+              </div>
+            ) : (
+              items.map((n) => (
+                <div
+                  key={n.id}
+                  onClick={() => markRead(n)}
+                  style={{
+                    padding: "10px 12px",
+                    borderBottom: "1px solid var(--border, #e2e8f0)",
+                    cursor: n.read_at ? "default" : "pointer",
+                    background: n.read_at ? "transparent" : "var(--primary-bg, #eef3ff)",
+                    display: "flex",
+                    gap: 8,
+                  }}
+                >
+                  <span style={{ fontSize: 14 }}>{n.kind === "alert" ? "🔔" : "ℹ️"}</span>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: 13, fontWeight: n.read_at ? 400 : 700 }}>{n.title}</div>
+                    <div style={{ fontSize: 12, color: "var(--muted, #64748b)", whiteSpace: "pre-wrap" }}>{n.body}</div>
+                    <div style={{ fontSize: 11, color: "var(--muted, #94a3b8)", marginTop: 2 }}>{n.created_at ? dateTime(n.created_at) : ""}</div>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
       )}
     </div>
   );

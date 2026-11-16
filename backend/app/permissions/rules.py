@@ -30,6 +30,10 @@ SELF_ENDPOINTS: Set[Tuple[str, str]] = {
     ("POST", "/auth/logout"),
     ("POST", "/auth/logout-all"),
     ("POST", "/auth/change-password"),
+    # صندوق الإشعارات الشخصي (جرس الواجهة) — خاص بالمستخدم: مصادقة فقط
+    ("GET", "/notifications"),
+    ("POST", "/notifications/{notification_id}/read"),
+    ("POST", "/notifications/read-all"),
 }
 
 
@@ -52,6 +56,18 @@ class RouteRule:
 def _pattern_to_regex(pattern: str):
     """يحوّل /products/{product_id} إلى regex يطابق المسار الفعلي."""
     return re.compile(re.sub(r"\{[^}]+\}", r"[^/]+", pattern) + r"/?")
+
+
+_SELF_REGEXES = [(m, _pattern_to_regex(p)) for m, p in SELF_ENDPOINTS]
+
+
+def is_self_route(method: str, path: str) -> bool:
+    """مسار ذات؟ (مصادقة فقط بلا صلاحية) — مطابقة حرفية أو بنمط {param}."""
+    method = method.upper()
+    for m, rx in _SELF_REGEXES:
+        if m == method and rx.fullmatch(path):
+            return True
+    return False
 
 
 def _rule(method: str, pattern: str, *perms: str) -> RouteRule:

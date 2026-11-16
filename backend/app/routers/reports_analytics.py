@@ -75,6 +75,25 @@ def _sales_total(db: Session, start: datetime, end: datetime) -> Decimal:
     return _q(total)
 
 
+def _budget_snapshot(db: Session) -> Optional[dict]:
+    """مؤشر تحقق الموازنة لهذا الشهر: إجمالي موازنة الشهر مقابل فعليه من القيود المُرحّلة."""
+    from .budgets import _budget_report
+
+    today = datetime.now(timezone.utc).date()
+    budget = db.query(models.Budget).filter(models.Budget.year == today.year).first()
+    if budget is None:
+        return None
+    rep = _budget_report(db, budget)
+    idx = today.month - 1
+    month_budget = sum((a["months"][idx]["budget"] for a in rep["accounts"] if a["months"][idx] is not None), ZERO)
+    month_actual = sum((a["months"][idx]["actual"] for a in rep["accounts"] if a["months"][idx] is not None), ZERO)
+    utilization = None
+    if month_budget > 0:
+        utilization = round(float(month_actual / month_budget * 100), 1)
+    return {"year": today.year, "month_budget": _q(month_budget), "month_actual": _q(month_actual),
+            "utilization_pct": utilization}
+
+
 def _exec_alerts(db: Session) -> dict:
     """عدد التنبيهات الحية من القواعد النشطة — يلخص لبطاقة الحالة الحمراء."""
     counts: dict = {}
@@ -144,6 +163,7 @@ def executive_dashboard(
         "top_customers": [
             {"name": n, "orders": int(o), "total": _q(t)} for n, o, t in top_customers
         ],
+        "budget": _budget_snapshot(db),
         "top_products": [
             {"sku": s, "name": n, "quantity": _q(q), "revenue": _q(r)} for s, n, q, r in top_products
         ],
@@ -559,13 +579,18 @@ def delete_alert_rule(rule_id: int, db: Session = Depends(get_db), _: models.Use
 
 @router.post("/alerts/run")
 def run_alerts(db: Session = Depends(get_db), _: models.User = Depends(require_manager)):
-    """تقييم كل القواعد النشطة → بنود الإطلاق + تحديث آخر نتيجة لكل قاعدة."""
+    """تقييم كل القواعد النشطة → بنود الإطلاق + تحديث آخر نتيجة لكل قاعدة + إشعار الإدارة بالإطلاقات الجديدة."""
+    from ..scheduler import _notify_alert_firing
+
     now = datetime.now(timezone.utc)
     results = []
     for rule in db.query(models.AlertRule).filter(models.AlertRule.active.is_(True)).order_by(models.AlertRule.id).all():
+        prev_result = rule.last_result
         items = _evaluate_alert(db, rule)
         rule.last_fired_at = now if items else rule.last_fired_at  # type: ignore
         rule.last_result = {"at": now.isoformat(), "count": len(items), "items": items[:20]}  # type: ignore
+        if items:
+            _notify_alert_firing(db, rule, items, prev_result)
         results.append({"rule_id": rule.id, "rule_name": rule.name, "kind": rule.kind, "count": len(items), "items": items})
     db.commit()
     triggered = sum(r["count"] for r in results)

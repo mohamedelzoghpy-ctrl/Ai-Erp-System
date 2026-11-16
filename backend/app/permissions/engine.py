@@ -15,7 +15,7 @@ from .. import models
 from .catalog import BASELINE_PERMISSIONS
 from ..database import get_db
 from ..deps import get_current_user, user_role
-from .rules import PUBLIC_ENDPOINTS, SELF_ENDPOINTS, match_rule
+from .rules import PUBLIC_ENDPOINTS, SELF_ENDPOINTS, is_self_route, match_rule
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login", auto_error=False)
 
@@ -145,6 +145,8 @@ async def permission_gate(
     user = get_current_user(request, token_header=token, db=db)  # يرفع 401/403 ويضبط db.info ويخزن في request.state
 
     if (method, path) in SELF_ENDPOINTS:
+        return
+    if is_self_route(method, path):
         return
 
     if not user.is_platform_admin:

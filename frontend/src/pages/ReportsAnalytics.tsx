@@ -16,6 +16,7 @@ interface ExecDashboard {
   top_customers: { name: string; orders: number; total: number }[];
   top_products: { sku: string; name: string; quantity: number; revenue: number }[];
   alerts: Record<string, number>;
+  budget: { year: number; month_budget: number; month_actual: number; utilization_pct: number | null } | null;
 }
 
 interface ComparisonRow { item: string; current: number; previous: number; prev_delta_pct: number | null; same_month_last_year: number; yoy_delta_pct: number | null }
@@ -96,6 +97,14 @@ function ExecTab() {
         <Kpi label={t("مبيعات الشهر")} value={money(d.sales.month)} sub={<span>{t("الشهر السابق")}: {money(d.sales.prev_month)} {d.sales.month_delta_pct !== null && <Delta pct={d.sales.month_delta_pct} />}</span>} />
         <Kpi label={t("صافي ربح الشهر")} value={money(d.profit.month)} sub={<span>{t("الشهر السابق")}: {money(d.profit.prev_month)} {d.profit.delta_pct !== null && <Delta pct={d.profit.delta_pct} />}</span>} tone={d.profit.month >= 0 ? "ok" : "warn"} />
         <Kpi label={t("ديون متأخرة (+30 يوم)")} value={money(d.receivables.overdue_amount)} sub={`${t("عملاء")}: ${num(d.receivables.overdue_customers)}`} tone={d.receivables.overdue_amount > 0 ? "warn" : undefined} />
+        {d.budget && (
+          <Kpi
+            label={`${t("تحقق الموازنة")} — ${d.budget.year}`}
+            value={d.budget.utilization_pct === null ? "—" : `${d.budget.utilization_pct}%`}
+            sub={`${t("موازنة الشهر")}: ${money(d.budget.month_budget)} · ${t("الفعلي")}: ${money(d.budget.month_actual)}`}
+            tone={d.budget.utilization_pct !== null && d.budget.utilization_pct > 100 ? "warn" : "ok"}
+          />
+        )}
       </div>
 
       {Object.keys(d.alerts).length > 0 && (

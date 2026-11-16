@@ -3035,3 +3035,20 @@ class BudgetLine(TenantOwned, Base):
     account_id = Column(Integer, ForeignKey("chart_accounts.id", ondelete="CASCADE"), nullable=False, index=True)
     month = Column(Integer, nullable=False)
     amount = Column(Numeric(14, 2), nullable=False, default=0, server_default="0")
+
+
+class UserNotification(TenantOwned, Base):
+    """صندوق إشعارات مستخدم داخل النظام (جرس الواجهة) — يُملأ من التنبيهات الآلية المجدولة
+    واليدوية وغيرها من الأحداث. خاص بالمستخدم: يُقرأ ويُعلَّم مقروءًا من مسارات الذات."""
+
+    __tablename__ = "user_notifications"
+    __table_args__ = (Index("ix_user_notif_user_read", "company_id", "user_id", "read_at"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    kind = Column(String(30), nullable=False, default="alert", server_default="alert")  # alert | general
+    title = Column(String(150), nullable=False)
+    body = Column(String(500), nullable=False)
+    ref = Column(String(100), nullable=True)  # مرجع نصي اختياري (اسم القاعدة/العميل…)
+    read_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)

@@ -73,6 +73,7 @@ export default function Pos() {
   const [splitMode, setSplitMode] = useState(false);
   const [splitCash, setSplitCash] = useState("");
   const HELD_KEY = "pos-held-carts";
+  const DRAFT_KEY = "pos-draft-cart";
   const heldCarts: { id: string; savedAt: string; cart: CartLine[]; customer: Party | null; notes: string }[] =
     JSON.parse(localStorage.getItem(HELD_KEY) || "[]");
   const holdCart = () => {
@@ -122,6 +123,33 @@ export default function Pos() {
     return () => window.removeEventListener("online", onOnline);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // ==== مسودة السلة: حفظ تلقائي لكل تغيير + استرجاع عند العودة للشاشة ====
+  const [draftRestore, setDraftRestore] = useState<{ cart: CartLine[]; customer: Party | null; savedAt: string } | null>(() => {
+    try {
+      const raw = localStorage.getItem(DRAFT_KEY);
+      if (!raw) return null;
+      const d = JSON.parse(raw) as { cart: CartLine[]; customer: Party | null; savedAt: string };
+      return d?.cart?.length ? d : null;
+    } catch { return null; }
+  });
+  useEffect(() => {
+    try {
+      if (cart.length) {
+        localStorage.setItem(DRAFT_KEY, JSON.stringify({ cart, customer, savedAt: new Date().toISOString() }));
+      }
+    } catch { /* storage unavailable */ }
+  }, [cart, customer]);
+  const clearDraft = () => {
+    try { localStorage.removeItem(DRAFT_KEY); } catch { /* storage unavailable */ }
+    setDraftRestore(null);
+  };
+  const restoreDraft = () => {
+    if (!draftRestore) return;
+    setCart(draftRestore.cart);
+    setCustomer(draftRestore.customer);
+    setDraftRestore(null);
+  };
 
   // ==== شبكة المنتجات اللمسية: أصناف المخزن المختار — بحث فوري محلي + ترقيم ====
   const [grid, setGrid] = useState<Product[]>([]);
@@ -345,6 +373,7 @@ export default function Pos() {
         if (e instanceof ApiError && e.status === 0) {
           const queued = queueOfflineSale(payload,
             `${customer?.name ?? t("عميل نقدي")} · ${money(grandDue)} · ${cart.length} ${t("بند")}`);
+          clearDraft();
           setCart([]);
           setCustomer(null);
           setPaidInput("");
@@ -357,12 +386,14 @@ export default function Pos() {
         throw e;
       }
       setReceipt({ ...r, document_type: documentType, created_at: new Date().toISOString(), discount_amount: String(discountAmount) });
+      clearDraft();
       invoices.reload();
     });
   };
   submitRef.current = submitDocument;
 
   const reset = () => {
+    clearDraft();
     setCart([]);
     setCustomer(null);
     setPaidInput("");
@@ -415,6 +446,15 @@ export default function Pos() {
       )}
 
       <Alert>{search.error || sale.error || warehouses.error || safes.error || (screen === "history" ? invoices.error : null) || dl.error}</Alert>
+
+      {/* ==== بانر مسودة السلة: سلة غير مكتملة من جلسة سابقة ==== */}
+      {screen === "new" && draftRestore && cart.length === 0 && (
+        <div className="card card-pad" style={{ marginBottom: 12, borderColor: "var(--info, #2563eb)", borderWidth: 1, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+          <span>🛒 <b>{t("لديك مسودة سلة غير مكتملة")}</b> — {draftRestore.cart.length} {t("بند")} · {draftRestore.customer?.name ?? t("عميل نقدي")} · {t("حُفظت")}: {dateTime(draftRestore.savedAt)}</span>
+          <button className="btn btn-primary btn-sm" onClick={restoreDraft}>↩ {t("استرجاع المسودة")}</button>
+          <button className="btn btn-sm" onClick={clearDraft}>{t("تجاهل")}</button>
+        </div>
+      )}
 
       {/* ==== شريط وضع الكاشير الأوفلاين: بيانات محلية + فواتير معلقة + مزامنة ==== */}
       {(offlineProducts || pendingCount > 0 || sync.error || syncMsg) && (
