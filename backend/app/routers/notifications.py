@@ -17,15 +17,36 @@ def _mine(db: Session, user: models.User):
 
 
 @router.get("")
-def list_notifications(unread: Optional[int] = None, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
-    """صندوقي: آخر 50 إشعارًا + عدد غير المقروء — فِلتر unread=1 للمقروءة/غير المقروءة."""
-    q = _mine(db, user)
+def list_notifications(
+    unread: Optional[int] = None,
+    kind: Optional[str] = None,
+    q: Optional[str] = None,
+    limit: int = 50,
+    offset: int = 0,
+    db: Session = Depends(get_db),
+    user: models.User = Depends(get_current_user),
+):
+    """صندوقي: إشعارات بفلاتر اختيارية (unread=1/0 · kind · بحث في العنوان/التفاصيل)
+    + ترقيم (limit حتى 200 · offset) + عدد غير المقروء + إجمالي المطابق للفلاتر."""
+    q_base = _mine(db, user)
     if unread is not None:
-        q = q.filter(models.UserNotification.read_at.is_(None) if unread else models.UserNotification.read_at.isnot(None))
-    rows = q.order_by(models.UserNotification.id.desc()).limit(50).all()
+        q_base = q_base.filter(models.UserNotification.read_at.is_(None) if unread else models.UserNotification.read_at.isnot(None))
+    if kind:
+        q_base = q_base.filter(models.UserNotification.kind == kind)
+    if q and q.strip():
+        like = f"%{q.strip()}%"
+        q_base = q_base.filter(models.UserNotification.title.ilike(like) | models.UserNotification.body.ilike(like))
+    total = q_base.count()
+    rows = (
+        q_base.order_by(models.UserNotification.id.desc())
+        .limit(max(1, min(int(limit), 200)))
+        .offset(max(0, int(offset)))
+        .all()
+    )
     unread_count = _mine(db, user).filter(models.UserNotification.read_at.is_(None)).count()
     return {
         "unread": unread_count,
+        "total": total,
         "items": [
             {"id": n.id, "kind": n.kind, "title": n.title, "body": n.body, "ref": n.ref, "link": n.link,
              "read_at": n.read_at.isoformat() if n.read_at else None,

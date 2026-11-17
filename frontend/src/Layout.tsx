@@ -121,6 +121,7 @@ export default function Layout() {
       key: "usr",
       title: t("nav.users"),
       items: [
+        { to: "/notifications", label: t("صندوق الإشعارات"), perm: "hr.me.use" },
         { to: "/users", label: t("nav.userList"), perm: "admin.user.view" },
         { to: "/permissions", label: t("nav.permissions"), perm: "admin.user.permissions_manage" },
       ],
@@ -521,6 +522,15 @@ function NotifBell() {
                 </div>
               ))
             )}
+          </div>
+          <div style={{ padding: "8px 12px", borderTop: "1px solid var(--border, #e2e8f0)", textAlign: "center" }}>
+            <button
+              className="linklike"
+              style={{ fontSize: 12 }}
+              onClick={() => { setOpen(false); navigate("/notifications"); }}
+            >
+              {t("عرض كل الإشعارات")} ←
+            </button>
           </div>
         </div>
       )}

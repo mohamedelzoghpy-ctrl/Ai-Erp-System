@@ -12,6 +12,7 @@ import LowStock from "./pages/LowStock";
 import { ReportsInventory, ReportsPayables, ReportsProfit, ReportsPurchases, ReportsReceivables, ReportsSales, ReportsStockAnalytics } from "./pages/Reports";
 import { ReportsAnalytics } from "./pages/ReportsAnalytics";
 import PendingActions from "./pages/PendingActions";
+import Notifications from "./pages/Notifications";
 import { Taxes } from "./pages/Taxes";
 import Budgets from "./pages/Budgets";
 import Lots from "./pages/Lots";
@@ -175,6 +176,7 @@ export default function App() {
         <Route path="reports/sales" element={<Guard perm="reports.sales.summary"><ReportsSales /></Guard>} />
         <Route path="reports/exec" element={<Guard perm="reports.analytics.exec"><ReportsAnalytics /></Guard>} />
         <Route path="pending-actions" element={<Guard perm="reports.analytics.exec"><PendingActions /></Guard>} />
+        <Route path="notifications" element={<Notifications />} />
         <Route path="reports/profit" element={<Guard perm="reports.sales.profit"><ReportsProfit /></Guard>} />
         <Route path="reports/purchases" element={<Guard perm="reports.purchasing.summary"><ReportsPurchases /></Guard>} />
         <Route path="reports/inventory" element={<Guard perm="reports.inventory.valuation"><ReportsInventory /></Guard>} />

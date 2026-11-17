@@ -533,3 +533,70 @@ def test_pending_actions_page():
     finally:
         app.dependency_overrides.pop(get_db, None)
         engine.dispose()
+
+
+def test_notifications_list_filters_pagination():
+    """فلاتر الصندوق الكامل: kind · بحث · unread · ترقيم مع إجمالي مطابق للفلاتر."""
+    c, engine, _ = _client()
+    try:
+        # إشعاران من أنواع مختلفة: تنبيه ائتمان + ملخص تشغيلي
+        cust = ok(c.post("/customers", json={"name": "عميل الفلاتر", "credit_limit": "100"}), 201)
+        wh = ok(c.post("/warehouses", json={"name": "مخزن الفلاتر", "branch_id": 1}), 201)
+        p = ok(c.post("/products", json={"sku": "FLT1", "name": "صنف فلاتر", "sale_price": "100",
+                                         "cost_price": "40", "quantity": 100}), 201)
+        so = ok(c.post("/sales-orders", json={
+            "customer_id": cust["id"], "warehouse_id": wh["id"],
+            "items": [{"product_id": p["id"], "quantity": 5, "unit_price": "100"}],
+        }), 201)
+        ok(c.post(f"/sales-orders/{so['id']}/confirm"))
+        ok(c.post("/reports/alerts/rules", json={"name": "قاعدة فلاتر", "kind": "credit_limit", "config": {}}), 201)
+        ok(c.post("/reports/alerts/run"))
+        # ملخص تشغيلي — يحتاج مسودة PO أو قيد معلق أو رخصة
+        sup = ok(c.post("/suppliers", json={"name": "مورد الفلاتر"}), 201)
+        ok(c.post("/purchase-orders", json={
+            "supplier_id": sup["id"], "warehouse_id": wh["id"], "auto_receive": False,
+            "items": [{"product_id": p["id"], "quantity": 1, "unit_cost": "20"}],
+        }), 201)
+        from app import scheduler
+        _orig = scheduler._get_session_factory
+        scheduler._get_session_factory = lambda: _client_factory(engine)
+        try:
+            assert scheduler.run_scheduled_alerts().get("ops_digests", 0) >= 1
+        finally:
+            scheduler._get_session_factory = _orig
+
+        base = ok(c.get("/notifications"))
+        assert base["unread"] >= 2 and "total" in base
+
+        # فلتر النوع
+        alerts = ok(c.get("/notifications?kind=alert"))
+        assert alerts["total"] >= 1 and all(n["kind"] == "alert" for n in alerts["items"])
+        digests = ok(c.get("/notifications?kind=ops_digest"))
+        assert digests["total"] >= 1 and all(n["kind"] == "ops_digest" for n in digests["items"])
+
+        # البحث في العنوان/التفاصيل
+        hit = ok(c.get("/notifications?q=الفلاتر"))
+        assert hit["total"] >= 1
+        miss = ok(c.get("/notifications?q=لا-يوجد-xyz"))
+        assert miss["total"] == 0 and miss["items"] == []
+
+        # unread=0 فارغ الآن — ثم تعليم الكل → unread=1 يعود بالكل
+        assert ok(c.get("/notifications?unread=0"))["total"] == 0
+        ok(c.post("/notifications/read-all"))
+        read_all = ok(c.get("/notifications?unread=0"))
+        assert read_all["total"] >= 2
+
+        # ترقيم: limit=1&offset=1 يعيد صفًّا مختلفًا عن الأول والإجمالي ثابت
+        p1 = ok(c.get("/notifications?limit=1&offset=0"))
+        p2 = ok(c.get("/notifications?limit=1&offset=1"))
+        assert p1["items"][0]["id"] != p2["items"][0]["id"]
+        assert p1["total"] == p2["total"]
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        engine.dispose()
+
+
+def _client_factory(engine):
+    """مصنع جلسة من محرك الاختبار نفسه (لافتتاح المجدول في اختبارات الفلاتر)."""
+    from sqlalchemy.orm import sessionmaker
+    return sessionmaker(bind=engine, autoflush=False, autocommit=False)

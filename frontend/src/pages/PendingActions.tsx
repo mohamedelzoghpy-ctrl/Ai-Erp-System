@@ -2,8 +2,9 @@ import { Link } from "react-router-dom";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import { money, num } from "../format";
-import { useFetch } from "../hooks";
+import { useAction, useFetch } from "../hooks";
 import { Alert, Empty, Loading, PageHeader } from "../ui";
+import { useAuth } from "../auth";
 
 /** صفحة «بانتظار إجراء» الموحدة — تجمع كل ما ينتظر قرار الإدارة في مكان واحد:
  *  أوامر شراء مسودة بانتظار الاستلام · قيود محاسبية بانتظار الاعتماد · حالة الرخصة.
@@ -41,7 +42,15 @@ function Kpi({ label, value, sub, tone, to }: { label: string; value: string; su
 
 export default function PendingActions() {
   const { t } = useI18n();
+  const { can } = useAuth();
+  const act = useAction();
   const q = useFetch(() => api.get<PendingActions>("/reports/pending-actions"), "pending-actions");
+
+  /** إجراء مباشر من اللوحة: استلام أمر شراء / اعتماد قيد — بدون فتح صفحته. */
+  const receivePo = (id: number) =>
+    void act.run(() => api.post(`/purchase-orders/${id}/receive`)).then(() => q.reload());
+  const approveJe = (id: number) =>
+    void act.run(() => api.post(`/journal-entries/${id}/approve`)).then(() => q.reload());
 
   if (q.loading) return <Loading />;
   const d = q.data;
@@ -52,6 +61,7 @@ export default function PendingActions() {
   return (
     <>
       <PageHeader title={t("بانتظار إجراء")}>{null}</PageHeader>
+      <Alert>{act.error}</Alert>
       <Alert kind={allClear ? "info" : "error"}>
         {allClear
           ? t("✅ لا يوجد شيء بانتظار إجراء — كل شيء سليم.")
@@ -100,7 +110,7 @@ export default function PendingActions() {
             <div className="table-wrap">
               <table>
                 <thead>
-                  <tr><th>#</th><th>{t("المورد")}</th><th>{t("الإجمالي")}</th><th>{t("التاريخ")}</th></tr>
+                  <tr><th>#</th><th>{t("المورد")}</th><th>{t("الإجمالي")}</th><th>{t("التاريخ")}</th><th></th></tr>
                 </thead>
                 <tbody>
                   {d.pos.items.map((p) => (
@@ -109,6 +119,13 @@ export default function PendingActions() {
                       <td>{String(p.supplier)}</td>
                       <td>{money(p.total as number)}</td>
                       <td>{String(p.date ?? "—")}</td>
+                      <td>
+                        {can("purchasing.order.receive") && (
+                          <button className="btn btn-sm" onClick={() => receivePo(p.id as number)} title={t("استلام كامل")}>
+                            📦 {t("استلام")}
+                          </button>
+                        )}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -128,7 +145,7 @@ export default function PendingActions() {
             <div className="table-wrap">
               <table>
                 <thead>
-                  <tr><th>#</th><th>{t("البيان")}</th><th>{t("الإجمالي")}</th><th>{t("المنشئ")}</th></tr>
+                  <tr><th>#</th><th>{t("البيان")}</th><th>{t("الإجمالي")}</th><th>{t("المنشئ")}</th><th></th></tr>
                 </thead>
                 <tbody>
                   {d.jes.items.map((j) => (
@@ -137,6 +154,13 @@ export default function PendingActions() {
                       <td>{String(j.description).slice(0, 40)}</td>
                       <td>{money(j.total as number)}</td>
                       <td>{String(j.created_by ?? "—")}</td>
+                      <td>
+                        {can("accounting.journal.approve") && (
+                          <button className="btn btn-sm btn-primary" onClick={() => approveJe(j.id as number)} title={t("اعتماد وترحيل")}>
+                            ✅ {t("اعتماد")}
+                          </button>
+                        )}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
