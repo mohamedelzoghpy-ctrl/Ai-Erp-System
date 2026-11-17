@@ -9,7 +9,7 @@
 """
 import os
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 
 def _get_session_factory():
@@ -62,7 +62,6 @@ def _run_ops_digest(db, company_id: int) -> bool:
         return False
 
     lines: list[str] = []
-    link: str | None = None
 
     po_count = (
         db.query(_func.count(models.PurchaseOrder.id))
@@ -71,7 +70,6 @@ def _run_ops_digest(db, company_id: int) -> bool:
     )
     if po_count:
         lines.append(f"• أوامر شراء بانتظار الاستلام: {po_count}")
-        link = link or "/purchase-orders"
 
     je_count = (
         db.query(_func.count(models.JournalEntry.id))
@@ -80,17 +78,14 @@ def _run_ops_digest(db, company_id: int) -> bool:
     )
     if je_count:
         lines.append(f"• قيود محاسبية بانتظار الاعتماد: {je_count}")
-        link = link or "/accounting"
 
     comp = db.get(models.Company, company_id)
     if comp is not None and comp.license_until is not None:
         days = (comp.license_until - today).days
         if days < 0:
             lines.append(f"⚠️ رخصة الشركة منتهية منذ {abs(days)} يومًا (حتى {comp.license_until})")
-            link = link or "/company"
         elif days <= 30:
             lines.append(f"🔑 رخصة الشركة تنتهي خلال {days} يومًا (حتى {comp.license_until})")
-            link = link or "/company"
 
     if not lines:
         return False
@@ -98,9 +93,25 @@ def _run_ops_digest(db, company_id: int) -> bool:
         db, kind="ops_digest",
         title="📋 الملخص التشغيلي اليومي",
         body="\n".join(lines),
-        link=link,
+        link="/pending-actions",  # صفحة موحدة «بانتظار إجراء» تجمع كل العدّادات
     )
     return True
+
+
+def _cleanup_notifications(db) -> int:
+    """تنظيف آلي للصندوق: حذف الإشعارات المقروءة الأقدم من مدة الاحتفاظ
+    (NOTIF_RETENTION_DAYS — افتراضي 30 يومًا). غير المقروءة تبقى أصلًا
+    حتى يقرأها المستخدم، وحذفها يدويًا متاح من الواجهة."""
+    from . import models
+
+    days = int(os.getenv("NOTIF_RETENTION_DAYS", "30"))
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    deleted = (
+        db.query(models.UserNotification)
+        .filter(models.UserNotification.read_at.isnot(None), models.UserNotification.created_at < cutoff)
+        .delete(synchronize_session=False)
+    )
+    return int(deleted or 0)
 
 
 def run_scheduled_alerts() -> dict:
@@ -133,6 +144,9 @@ def run_scheduled_alerts() -> dict:
                 summary["total_triggered"] += len(items)
                 if items:
                     _notify_alert_firing(db, rule, items, prev_result)
+            cleaned = _cleanup_notifications(db)
+            if cleaned:
+                summary["notifications_cleaned"] = summary.get("notifications_cleaned", 0) + cleaned
             db.commit()
     finally:
         db.close()

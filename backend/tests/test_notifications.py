@@ -188,7 +188,7 @@ def test_ops_digest_daily_with_items_and_links(monkeypatch):
         assert "أوامر شراء بانتظار الاستلام: 1" in digest["body"]
         assert "بانتظار الاعتماد: 1" in digest["body"]
         assert "تنتهي خلال 10 يوم" in digest["body"]
-        assert digest["link"] == "/purchase-orders"  # أول بند يحدد الرابط
+        assert digest["link"] == "/pending-actions"  # صفحة بانتظار إجراء الموحدة
 
         # مضاد للسبام: الدورة الثانية بنفس اليوم لا تكرر
         scheduler.run_scheduled_alerts()
@@ -379,6 +379,157 @@ def test_event_notifications_journal_and_po_receive():
         token2 = c.post("/auth/login", data={"username": "maker", "password": "maker-pass99"}).json()["access_token"]
         c.headers["Authorization"] = f"Bearer {token2}"
         assert any("رُفض قيدك" in n["title"] for n in ok(c.get("/notifications"))["items"])
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        engine.dispose()
+
+
+def test_notifications_export_xlsx():
+    """تصدير سجل الإشعارات إلى Excel — ملف ثنائي سليم (PK) وبنود الصندوق داخله."""
+    c, engine, _ = _client()
+    try:
+        # توليد إشعارين: تنبيه ائتمان + ملخص تشغيلي
+        cust = ok(c.post("/customers", json={"name": "عميل التصدير", "credit_limit": "100"}), 201)
+        wh = ok(c.post("/warehouses", json={"name": "مخزن التصدير", "branch_id": 1}), 201)
+        p = ok(c.post("/products", json={"sku": "EXP1", "name": "صنف تصدير", "sale_price": "100",
+                                         "cost_price": "40", "quantity": 100}), 201)
+        so = ok(c.post("/sales-orders", json={
+            "customer_id": cust["id"], "warehouse_id": wh["id"],
+            "items": [{"product_id": p["id"], "quantity": 5, "unit_price": "100"}],
+        }), 201)
+        ok(c.post(f"/sales-orders/{so['id']}/confirm"))
+        ok(c.post("/reports/alerts/rules", json={"name": "قاعدة تصدير", "kind": "credit_limit", "config": {}}), 201)
+        ok(c.post("/reports/alerts/run"))
+        box = ok(c.get("/notifications"))
+        assert len(box["items"]) >= 1
+
+        r = c.get("/notifications/export")
+        assert r.status_code == 200, r.text
+        assert r.headers["content-type"] == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        assert r.content[:2] == b"PK"  # ملف xlsx ثنائي سليم
+        from openpyxl import load_workbook
+        import io
+        wb = load_workbook(io.BytesIO(r.content))
+        ws = wb.active
+        rows = list(ws.iter_rows(values_only=True))
+        text = " | ".join(str(c) for row in rows for c in row if c is not None)
+        assert "سجل الإشعارات" in text and "عميل التصدير" in text
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        engine.dispose()
+
+
+def test_scheduler_cleans_old_read_notifications():
+    """تنظيف الاحتفاظ: المقروءة الأقدم من 30 يومًا تُحذف — غير المقروءة والجديدة تبقى."""
+    c, engine, factory = _client()
+    from app import models as _models
+    from datetime import datetime, timedelta, timezone as _tz
+    try:
+        # إشعار فعلي أولًا: تجاوز حد ائتمان → تنبيه للإدارة
+        cust = ok(c.post("/customers", json={"name": "عميل التنظيف", "credit_limit": "100"}), 201)
+        wh = ok(c.post("/warehouses", json={"name": "مخزن التنظيف", "branch_id": 1}), 201)
+        p = ok(c.post("/products", json={"sku": "CLN1", "name": "صنف تنظيف", "sale_price": "100",
+                                         "cost_price": "40", "quantity": 100}), 201)
+        so = ok(c.post("/sales-orders", json={
+            "customer_id": cust["id"], "warehouse_id": wh["id"],
+            "items": [{"product_id": p["id"], "quantity": 5, "unit_price": "100"}],
+        }), 201)
+        ok(c.post(f"/sales-orders/{so['id']}/confirm"))
+        ok(c.post("/reports/alerts/rules", json={"name": "قاعدة التنظيف", "kind": "credit_limit", "config": {}}), 201)
+        ok(c.post("/reports/alerts/run"))
+        assert ok(c.get("/notifications"))["items"]
+
+        factory_session = factory()
+        rows = factory_session.query(_models.UserNotification).all()
+        assert rows
+        # تقسيم: نصف مقروء قديم · نصف مقروء حديث
+        now = datetime.now(_tz.utc)
+        cutoff = now - timedelta(days=31)
+        for i, row in enumerate(rows):
+            row.read_at = now
+            row.created_at = cutoff if i % 2 == 0 else now
+        factory_session.commit()
+        factory_session.close()
+
+        from app import scheduler
+        # اختبارات المجدول تستبدل مصنع الجلسة بمصنع قاعدة الاختبار
+        _orig_factory = scheduler._get_session_factory
+        scheduler._get_session_factory = lambda: factory
+        try:
+            summary = scheduler.run_scheduled_alerts()
+        finally:
+            scheduler._get_session_factory = _orig_factory
+        assert summary.get("notifications_cleaned", 0) >= 1
+
+        factory_session = factory()
+        left = factory_session.query(_models.UserNotification).all()
+        factory_session.close()
+        # القديمة المقروءة حُذفت — والحديثة (المقروءة) وغير المقروءة بقي أثرها إن وُجدت
+        assert all(n.created_at >= datetime.now(_tz.utc) - timedelta(days=30) for n in left)
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        engine.dispose()
+
+
+def test_pending_actions_page():
+    """صفحة بانتظار إجراء: مسودة PO + قيد معلق + رخصة — عدّادات صحيحة وبنود حديثة أولًا."""
+    c, engine, factory = _client()
+    from app import models as _models
+    from app.accounting import AccountingEngine
+    try:
+        d = ok(c.get("/reports/pending-actions"))
+        assert d["pos"]["count"] == 0 and d["jes"]["count"] == 0 and d["license"] is None
+        assert d["total"] == 0
+
+        # مسودة أمر شراء ×2 (الأحدث يجب أن يأتي أولًا)
+        sup = ok(c.post("/suppliers", json={"name": "مورد الانتظار"}), 201)
+        wh = ok(c.post("/warehouses", json={"name": "مخزن الانتظار", "branch_id": 1}), 201)
+        p = ok(c.post("/products", json={"sku": "PND1", "name": "صنف انتظار", "sale_price": "50",
+                                         "cost_price": "20", "quantity": 0}), 201)
+        for q in (3, 2):
+            ok(c.post("/purchase-orders", json={
+                "supplier_id": sup["id"], "warehouse_id": wh["id"], "auto_receive": False, "tax_rate": "0",
+                "items": [{"product_id": p["id"], "quantity": q, "unit_cost": "20"}],
+            }), 201)
+
+        # قيدان معلقان للمنشئ
+        db = factory()
+        company_id = db.query(_models.Company.id).first()[0]  # type: ignore[attr-defined]
+        cash = db.query(_models.ChartAccount).filter(_models.ChartAccount.code == "1111").first()
+        boss_id = db.query(_models.User.id).filter(_models.User.username == "boss").scalar()  # type: ignore[attr-defined]
+        for amt in ("70", "40"):
+            AccountingEngine.create_entry(
+                db=db, company_id=company_id, user_id=boss_id, description=f"قيد انتظار {amt}",
+                status="pending_approval",
+                items=[{"account_id": cash.id, "debit": amt, "credit": "0"},
+                       {"account_id": cash.id, "debit": "0", "credit": amt}],
+            )
+        db.commit()
+        db.close()
+
+        d = ok(c.get("/reports/pending-actions"))
+        assert d["pos"]["count"] == 2 and len(d["pos"]["items"]) == 2
+        assert d["pos"]["items"][0]["supplier"] == "مورد الانتظار"
+        assert d["pos"]["items"][0]["total"] == 40.0  # الأحدث (كمية 2 × 20) أولًا
+        assert d["jes"]["count"] == 2 and d["jes"]["items"][0]["total"] == 40.0
+        assert d["jes"]["items"][0]["created_by"] == "boss"
+        assert d["total"] == 4
+
+        # استلام مسودة → تنقص عدّاد أوامر الشراء
+        ok(c.post(f"/purchase-orders/{d['pos']['items'][0]['id']}/receive"))
+        assert ok(c.get("/reports/pending-actions"))["pos"]["count"] == 1
+
+        # رخصة قريبة من الانتهاء → بند ثالث في الإجمالي
+        db = factory()
+        comp = db.get(_models.Company, company_id)
+        from datetime import date, timedelta
+        comp.license_until = date.today() + timedelta(days=10)  # type: ignore[union-attr]
+        db.commit()
+        db.close()
+        d = ok(c.get("/reports/pending-actions"))
+        assert d["license"]["expiring"] is True and d["license"]["expired"] is False
+        assert d["license"]["days_left"] == 10
+        assert d["total"] == 4  # 1 PO + 2 JE + رخصة
     finally:
         app.dependency_overrides.pop(get_db, None)
         engine.dispose()

@@ -136,6 +136,7 @@ export default function Layout() {
     title: t("nav.reports"),
     items: [
       { to: "/reports/exec", label: t("nav.reports.exec"), perm: "reports.analytics.exec" },
+      { to: "/pending-actions", label: t("بانتظار إجراء"), perm: "reports.analytics.exec" },
       { to: "/reports/sales", label: t("nav.reports.sales"), perm: "reports.sales.summary" },
       { to: "/reports/profit", label: t("nav.reports.profit"), perm: "reports.sales.profit" },
       { to: "/reports/purchases", label: t("nav.reports.purchases"), perm: "reports.purchasing.summary" },

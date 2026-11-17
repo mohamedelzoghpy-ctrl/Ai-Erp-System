@@ -32,6 +32,7 @@ SELF_ENDPOINTS: Set[Tuple[str, str]] = {
     ("POST", "/auth/change-password"),
     # صندوق الإشعارات الشخصي (جرس الواجهة) — خاص بالمستخدم: مصادقة فقط
     ("GET", "/notifications"),
+    ("GET", "/notifications/export"),
     ("POST", "/notifications/{notification_id}/read"),
     ("POST", "/notifications/read-all"),
     ("DELETE", "/notifications/{notification_id}"),
@@ -550,6 +551,7 @@ ROUTE_RULES: List[RouteRule] = [
     _rule("GET", "/reports/sales-summary/xlsx", "reports.sales.summary_export"),
     # ---------- التحليلات التنفيذية (لوحة قرار · مقارنات · منشئ تقارير · تنبيهات) ----------
     _rule("GET", "/reports/exec", "reports.analytics.exec"),
+    _rule("GET", "/reports/pending-actions", "reports.analytics.exec"),
     _rule("GET", "/reports/exec/xlsx", "reports.analytics.exec"),
     _rule("GET", "/reports/comparison", "reports.analytics.exec"),
     _rule("GET", "/reports/comparison/xlsx", "reports.analytics.exec"),

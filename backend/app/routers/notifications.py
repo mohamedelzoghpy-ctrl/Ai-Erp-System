@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy.orm import Session
 
 from .. import models
@@ -33,6 +33,35 @@ def list_notifications(unread: Optional[int] = None, db: Session = Depends(get_d
             for n in rows
         ],
     }
+
+
+@router.get("/export")
+def export_box(db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
+    """تصدير سجل إشعاراتي (آخر 200) إلى Excel — مسار ذات بلا صلاحية إضافية."""
+    from .. import exports
+
+    rows = _mine(db, user).order_by(models.UserNotification.id.desc()).limit(200).all()
+    tables = [(
+        "الإشعارات",
+        ["#", "النوع", "العنوان", "التفاصيل", "الحالة", "التاريخ"],
+        [
+            [
+                ("text", n.id),
+                ("text", n.kind),
+                ("text", n.title),
+                ("text", n.body),
+                ("text", "مقروء" if n.read_at else "غير مقروء"),
+                ("text", n.created_at.strftime("%Y-%m-%d %H:%M") if n.created_at else ""),
+            ]
+            for n in rows
+        ],
+    )]
+    data = exports.build_tables_xlsx("سجل الإشعارات", f"المستخدم: {user.full_name or user.username}", tables)
+    return Response(
+        content=data,
+        media_type=exports.XLSX_MIME,
+        headers={"Content-Disposition": 'attachment; filename="notifications.xlsx"'},
+    )
 
 
 @router.post("/{notification_id}/read")

@@ -203,6 +203,90 @@ def executive_dashboard_xlsx(
                         headers={"Content-Disposition": 'attachment; filename="executive-dashboard.xlsx"'})
 
 
+@router.get("/pending-actions")
+def pending_actions(
+    db: Session = Depends(get_db),
+    _: models.User = Depends(require_manager),
+):
+    """صفحة «بانتظار إجراء» الموحدة: أوامر شراء مسودة بانتظار الاستلام ·
+    قيود محاسبية بانتظار الاعتماد · حالة رخصة الشركة — عدّادات كاملة
+    + أحدث 5 بنود لكل قسم بروابط الانتقال."""
+    from datetime import date as _date
+
+    company_id = db.info["company_id"]
+
+    po_total = int(
+        db.query(func.count(models.PurchaseOrder.id))
+        .filter(models.PurchaseOrder.company_id == company_id, models.PurchaseOrder.status == "draft")
+        .scalar()
+        or 0
+    )
+    pos = (
+        db.query(models.PurchaseOrder)
+        .filter(models.PurchaseOrder.company_id == company_id, models.PurchaseOrder.status == "draft")
+        .order_by(models.PurchaseOrder.id.desc())
+        .limit(5)
+        .all()
+    )
+    po_items = [
+        {
+            "id": po.id,
+            "supplier": po.supplier.name if po.supplier is not None else f"#{po.supplier_id}",
+            "total": _q(po.total_amount),
+            "date": po.created_at.date().isoformat() if po.created_at else None,
+        }
+        for po in pos
+    ]
+
+    je_total = int(
+        db.query(func.count(models.JournalEntry.id))
+        .filter(models.JournalEntry.company_id == company_id, models.JournalEntry.status == "pending_approval")
+        .scalar()
+        or 0
+    )
+    jes = (
+        db.query(models.JournalEntry)
+        .filter(models.JournalEntry.company_id == company_id, models.JournalEntry.status == "pending_approval")
+        .order_by(models.JournalEntry.id.desc())
+        .limit(5)
+        .all()
+    )
+    # أسماء المنشئين (لا توجد علاقة creator على JournalEntry — نجمعها يدويًا)
+    creator_ids = {je.created_by for je in jes if je.created_by}
+    creator_names = {
+        u.id: (u.full_name or u.username)
+        for u in db.query(models.User).filter(models.User.id.in_(creator_ids)).all()
+    } if creator_ids else {}
+    je_items = [
+        {
+            "id": je.id,
+            "description": je.description,
+            "total": _q(sum(Decimal(str(it.debit or 0)) for it in je.items)),
+            "date": je.date.isoformat() if je.date else None,
+            "created_by": creator_names.get(je.created_by) if je.created_by else None,
+        }
+        for je in jes
+    ]
+
+    comp = db.get(models.Company, company_id)
+    license_info: dict | None = None
+    if comp is not None and comp.license_until is not None:
+        days = (comp.license_until - _date.today()).days
+        license_info = {
+            "until": comp.license_until.isoformat(),
+            "days_left": days,
+            "expired": days < 0,
+            "expiring": 0 <= days <= 30,
+        }
+
+    return {
+        "pos": {"count": po_total, "items": po_items, "link": "/purchase-orders"},
+        "jes": {"count": je_total, "items": je_items, "link": "/accounting"},
+        "license": license_info,
+        "total": po_total + je_total + (1 if license_info and (license_info["expired"] or license_info["expiring"]) else 0),
+    }
+
+
 # ================================================================ 2) مقارنة الفترات
 @router.get("/comparison")
 def period_comparison(
