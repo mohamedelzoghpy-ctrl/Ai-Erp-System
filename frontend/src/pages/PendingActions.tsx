@@ -15,6 +15,20 @@ interface PendingBucket {
   items: Record<string, unknown>[];
   link: string;
 }
+interface LeadBucket {
+  count: number;
+  items: LeadItem[];
+  link: string;
+}
+interface LeadItem {
+  id: number;
+  code: string;
+  name: string;
+  status: string;
+  expected: number;
+  due: string | null;
+  rep: string | null;
+}
 interface LicenseInfo {
   until: string;
   days_left: number;
@@ -24,6 +38,7 @@ interface LicenseInfo {
 interface PendingActions {
   pos: PendingBucket;
   jes: PendingBucket;
+  leads: LeadBucket;
   license: LicenseInfo | null;
   total: number;
 }
@@ -96,6 +111,13 @@ export default function PendingActions() {
             to="/company"
           />
         )}
+        <Kpi
+          label={t("متابعات CRM متأخرة")}
+          value={num(d.leads.count)}
+          sub={t("تواصل مع العميل المحتمل — موعدها تجاوز")}
+          tone={d.leads.count > 0 ? "warn" : "ok"}
+          to="/crm"
+        />
       </div>
 
       <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(340px,1fr))", gap: 12 }}>
@@ -161,6 +183,34 @@ export default function PendingActions() {
                           </button>
                         )}
                       </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+
+        <div className="card">
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+            <b>📞 {t("متابعات CRM متأخرة")}</b>
+            <Link to="/crm" className="muted" style={{ fontSize: 12 }}>{t("فتح إدارة العلاقات")} ←</Link>
+          </div>
+          {d.leads.items.length === 0 ? (
+            <Empty>{t("لا متابعات متأخرة — كل المواعيد حديثة.")}</Empty>
+          ) : (
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>{t("العميل المحتمل")}</th><th>{t("القيمة المتوقعة")}</th><th>{t("الموعد")}</th><th>{t("المندوب")}</th></tr>
+                </thead>
+                <tbody>
+                  {d.leads.items.map((l) => (
+                    <tr key={l.id}>
+                      <td><Link to="/crm">{l.code} — {l.name}</Link><div className="muted" style={{ fontSize: 11 }}>{t(l.status)}</div></td>
+                      <td>{money(l.expected)}</td>
+                      <td style={{ color: "var(--danger, #b91c1c)" }}>{String(l.due ?? "—")}</td>
+                      <td>{l.rep ?? "—"}</td>
                     </tr>
                   ))}
                 </tbody>

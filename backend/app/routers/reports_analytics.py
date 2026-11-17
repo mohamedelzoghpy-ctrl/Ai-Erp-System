@@ -279,11 +279,56 @@ def pending_actions(
             "expiring": 0 <= days <= 30,
         }
 
+    # متابعات CRM متأخرة: موعد المتابعة تجاوز والقائد ما زال مفتوحًا
+    open_statuses = ("new", "contacted", "qualified")
+    now = datetime.now(timezone.utc)
+    leads_total = int(
+        db.query(func.count(models.CrmLead.id))
+        .filter(
+            models.CrmLead.company_id == company_id,
+            models.CrmLead.status.in_(open_statuses),
+            models.CrmLead.next_follow_up_at.isnot(None),
+            models.CrmLead.next_follow_up_at < now,
+        )
+        .scalar()
+        or 0
+    )
+    leads = (
+        db.query(models.CrmLead)
+        .filter(
+            models.CrmLead.company_id == company_id,
+            models.CrmLead.status.in_(open_statuses),
+            models.CrmLead.next_follow_up_at.isnot(None),
+            models.CrmLead.next_follow_up_at < now,
+        )
+        .order_by(models.CrmLead.next_follow_up_at)
+        .limit(5)
+        .all()
+    )
+    rep_names = {
+        r.id: r.name
+        for r in db.query(models.SalesRep).filter(models.SalesRep.company_id == company_id).all()
+    } if leads else {}
+    lead_items = [
+        {
+            "id": l.id,
+            "code": l.code,
+            "name": l.company_name or l.name,
+            "status": l.status,
+            "expected": _q(l.expected_value or 0),
+            "due": l.next_follow_up_at.strftime("%Y-%m-%d") if l.next_follow_up_at else None,
+            "rep": rep_names.get(l.assigned_rep_id),
+        }
+        for l in leads
+    ]
+
     return {
         "pos": {"count": po_total, "items": po_items, "link": "/purchase-orders"},
         "jes": {"count": je_total, "items": je_items, "link": "/accounting"},
+        "leads": {"count": leads_total, "items": lead_items, "link": "/crm"},
         "license": license_info,
-        "total": po_total + je_total + (1 if license_info and (license_info["expired"] or license_info["expiring"]) else 0),
+        "total": po_total + je_total + leads_total
+        + (1 if license_info and (license_info["expired"] or license_info["expiring"]) else 0),
     }
 
 
@@ -564,7 +609,7 @@ def run_saved_report_xlsx(report_id: int, db: Session = Depends(get_db), _: mode
 # ================================================================ 4) التنبيهات الآلية
 class AlertRuleIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
-    kind: str = Field(pattern="^(credit_limit|low_stock|overdue_invoice|stale_lead)$")
+    kind: str = Field(pattern="^(credit_limit|low_stock|overdue_invoice|stale_lead|followup_due)$")
     config: dict = {}
 
 
@@ -604,6 +649,25 @@ def _evaluate_alert(db: Session, rule: models.AlertRule) -> list[dict]:
         ).order_by(models.CrmLead.updated_at).limit(50).all()
         return [{"label": l.company_name or l.name, "value": float(l.expected_value or 0),
                  "detail": f"بلا متابعة منذ {days} يوم — الحالة {l.status}"} for l in leads]
+    if rule.kind == "followup_due":
+        # متابعة CRM متأخرة: موعد المتابعة القادم تجاوز تاريخه والقائد ما زال مفتوحًا
+        now = datetime.now(timezone.utc)
+        leads = (
+            db.query(models.CrmLead)
+            .filter(
+                models.CrmLead.status.in_(("new", "contacted", "qualified")),
+                models.CrmLead.next_follow_up_at.isnot(None),
+                models.CrmLead.next_follow_up_at < now,
+            )
+            .order_by(models.CrmLead.next_follow_up_at)
+            .limit(50)
+            .all()
+        )
+        return [
+            {"label": l.company_name or l.name, "value": float(l.expected_value or 0),
+             "detail": f"متابعة متأخرة — موعدها {l.next_follow_up_at:%Y-%m-%d} (الحالة {l.status})"}
+            for l in leads
+        ]
     return []
 
 

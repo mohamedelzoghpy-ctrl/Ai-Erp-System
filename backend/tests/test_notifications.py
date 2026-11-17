@@ -600,3 +600,59 @@ def _client_factory(engine):
     """مصنع جلسة من محرك الاختبار نفسه (لافتتاح المجدول في اختبارات الفلاتر)."""
     from sqlalchemy.orm import sessionmaker
     return sessionmaker(bind=engine, autoflush=False, autocommit=False)
+
+
+def test_followup_due_alert_digest_and_pending_actions():
+    """متابعات CRM: تنبيه followup_due · بند في الملخص التشغيلي · قسم في لوحة الانتظار."""
+    c, engine, factory = _client()
+    from app import models as _models
+    from datetime import datetime, timedelta, timezone as _tz
+    try:
+        # عميل محتمل بموعد متابعة تجاوز (منذ 3 أيام) — وآخر بموعد قادم (سليم)
+        overdue = ok(c.post("/crm/leads", json={
+            "code": "L-OD", "name": "مسؤول متأخر", "company_name": "شركة متأخرة",
+            "status": "contacted", "expected_value": "5000",
+            "next_follow_up_at": (datetime.now(_tz.utc) - timedelta(days=3)).isoformat(),
+        }), 201)
+        ok(c.post("/crm/leads", json={
+            "code": "L-OK", "name": "مسؤول قادم",
+            "status": "new",
+            "next_follow_up_at": (datetime.now(_tz.utc) + timedelta(days=2)).isoformat(),
+        }), 201)
+
+        # 1) تنبيه followup_due يعمل: القاعدة تلتقط المتأخر وحده
+        ok(c.post("/reports/alerts/rules", json={
+            "name": "قاعدة المتابعات", "kind": "followup_due", "config": {},
+        }), 201)
+        resp = ok(c.post("/reports/alerts/run"))
+        assert next(r for r in resp["results"] if r["kind"] == "followup_due")["count"] == 1
+        box = ok(c.get("/notifications"))
+        fu = next(n for n in box["items"] if n["kind"] == "alert" and "شركة متأخرة" in n["body"])
+        assert "قاعدة المتابعات" in fu["title"]
+
+        # 2) الملخص التشغيلي يتضمن بند المتابعات
+        from app import scheduler
+        _orig = scheduler._get_session_factory
+        scheduler._get_session_factory = lambda: _client_factory(engine)
+        try:
+            assert scheduler.run_scheduled_alerts().get("ops_digests", 0) >= 1
+        finally:
+            scheduler._get_session_factory = _orig
+        digest = next(n for n in ok(c.get("/notifications"))["items"] if n["kind"] == "ops_digest")
+        assert "متابعات عملاء محتملين متأخرة: 1" in digest["body"]
+        assert digest["link"] == "/pending-actions"
+
+        # 3) لوحة الانتظار: قسم leads بعدّاد وبنود — القادم لا يظهر
+        d = ok(c.get("/reports/pending-actions"))
+        assert d["leads"]["count"] == 1
+        item = d["leads"]["items"][0]
+        assert item["code"] == "L-OD" and item["name"] == "شركة متأخرة"
+        assert item["expected"] == 5000.0 and item["due"] is not None
+        assert "L-OK" not in [l["code"] for l in d["leads"]["items"]]
+
+        # 4) الفقد يخرج القائد من العدّاد
+        ok(c.patch(f"/crm/leads/{overdue['id']}", json={"status": "lost", "lost_reason": "رفض"}))
+        assert ok(c.get("/reports/pending-actions"))["leads"]["count"] == 0
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        engine.dispose()

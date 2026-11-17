@@ -52,6 +52,7 @@ def _run_ops_digest(db, company_id: int) -> bool:
     from sqlalchemy import func as _func
 
     today = _date.today()
+    _now = datetime.now(timezone.utc)
     # مضاد للسبام: ملخص اليوم أُرسل بالفعل لهذه الشركة؟
     sent_today = (
         db.query(models.UserNotification.id)
@@ -78,6 +79,19 @@ def _run_ops_digest(db, company_id: int) -> bool:
     )
     if je_count:
         lines.append(f"• قيود محاسبية بانتظار الاعتماد: {je_count}")
+
+    # متابعات CRM متأخرة: موعد المتابعة تجاوز والقائد مفتوح
+    fu_count = (
+        db.query(_func.count(models.CrmLead.id))
+        .filter(
+            models.CrmLead.status.in_(("new", "contacted", "qualified")),
+            models.CrmLead.next_follow_up_at.isnot(None),
+            models.CrmLead.next_follow_up_at < _now,
+        )
+        .scalar()
+    )
+    if fu_count:
+        lines.append(f"• متابعات عملاء محتملين متأخرة: {fu_count}")
 
     comp = db.get(models.Company, company_id)
     if comp is not None and comp.license_until is not None:

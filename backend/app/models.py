@@ -2992,7 +2992,8 @@ class AlertRule(TenantOwned, Base):
     """قاعدة تنبيه آلي: تُقيَّم عند التشغيل وتحفظ نتيجة آخر تشغيل.
 
     الأنواع: credit_limit تجاوز حد ائتماني · low_stock مخزون تحت الحد ·
-    overdue_invoice ديون متأخرة · stale_lead قائد راكد بلا متابعة."""
+    overdue_invoice ديون متأخرة · stale_lead قائد راكد بلا متابعة ·
+    followup_due متابعة CRM تجاوز موعدها."""
 
     __tablename__ = "alert_rules"
     id = Column(Integer, primary_key=True, index=True)
