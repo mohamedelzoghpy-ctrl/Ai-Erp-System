@@ -47,6 +47,35 @@ def _account_id_by_code(db: Session, company_id: int, code: str) -> int:
     return acc.id
 
 
+def _mfg_accounts(db: Session, company_id: int) -> tuple[int, int, int, int]:
+    """معرفات حسابات التصنيع للشركة (تدقيق 2026-11-18): قابلة للضبط عبر
+    companies.mfg_wip_code / mfg_scrap_code / mfg_variance_code — الافتراضي 1130/1101/5600/5600.
+    يعيد (wip, inventory, scrap, variance)."""
+    codes = (
+        db.query(
+            models.Company.mfg_wip_code,
+            models.Company.mfg_scrap_code,
+            models.Company.mfg_variance_code,
+        )
+        .filter(models.Company.id == company_id)
+        .first()
+    )
+    wip_c, scrap_c, var_c = codes if codes else (WIP_CODE, SCRAP_CODE, VARIANCE_CODE)
+    return (
+        _account_id_by_code(db, company_id, wip_c or WIP_CODE),
+        _account_id_by_code(db, company_id, INVENTORY_CODE),
+        _account_id_by_code(db, company_id, scrap_c or SCRAP_CODE),
+        _account_id_by_code(db, company_id, var_c or VARIANCE_CODE),
+    )
+
+
+def _stamped(items: list, po: models.ProductionOrder) -> list:
+    """ختم مركز تكلفة الأمر على سطور القيد إن ضُبط — تحليل محاسبي لكل أمر/خط (تدقيق 2026-11-18)."""
+    if not po.cost_center_id:
+        return items
+    return [{**it, "cost_center_id": po.cost_center_id} for it in items]
+
+
 def _locked_po_or_404(db: Session, order_id: int) -> models.ProductionOrder:
     """أمر التصنيع مع قفل صفه (SELECT FOR UPDATE) — على Postgres يمنع سباق الصرف/الإنتاج المزدوج؛ يُتجاهل على SQLite."""
     po = (
@@ -207,7 +236,12 @@ def _wip_residual(db: Session, order: models.ProductionOrder) -> Decimal:
     # قيمة المنتجات الثانوية خُصمت من WIP بقيد مستقل — تُحسب هنا حتى لا يرحّلها الانحراف مرتين
     # (بالمجموع في بايثون: SQLite يخزن Numeric كنص وحاصل ضرب SQL بين نصين غير موثوق)
     bp_rows = db.query(models.ProductionByProduct).filter(models.ProductionByProduct.order_id == order.id).all()
-    bp_total = sum((dec(r.qty) * dec(r.unit_value) for r in bp_rows), Decimal("0"))
+    # القيمة المخصومة فعلاً من WIP: value_applied إن سُجلت (الجديد) وإلا qty×unit_value (القديم) —
+    # تطابق قيد الائتمان min(bp_value, batch_cost) بدل طرح القيمة الكاملة (تدقيق 2026-11-18)
+    bp_total = sum(
+        (dec(r.value_applied) if r.value_applied is not None else dec(r.qty) * dec(r.unit_value) for r in bp_rows),
+        Decimal("0"),
+    )
     return (_total_cost(order) - dec(batches_total) - dec(order.scrap_cost) - bp_total).quantize(Decimal("0.01"))
 
 
@@ -216,22 +250,24 @@ def _post_variance(db: Session, po: models.ProductionOrder, user: models.User, a
     if amount == 0:
         return
     company_id = db.info["company_id"]
-    variance_acc = _account_id_by_code(db, company_id, VARIANCE_CODE)
-    wip_acc = _account_id_by_code(db, company_id, WIP_CODE)
+    wip_acc, _inventory_acc, _scrap_acc, variance_acc = _mfg_accounts(db, company_id)
     AccountingEngine.create_entry(
         db=db,
         company_id=company_id,
         user_id=user.id,
         description=description,
-        items=(
-            [
-                {"account_id": variance_acc, "debit": amount, "credit": 0},
-                {"account_id": wip_acc, "debit": 0, "credit": amount},
-            ] if amount > 0 else
-            [
-                {"account_id": wip_acc, "debit": -amount, "credit": 0},
-                {"account_id": variance_acc, "debit": 0, "credit": -amount},
-            ]
+        items=_stamped(
+            (
+                [
+                    {"account_id": variance_acc, "debit": amount, "credit": 0},
+                    {"account_id": wip_acc, "debit": 0, "credit": amount},
+                ] if amount > 0 else
+                [
+                    {"account_id": wip_acc, "debit": -amount, "credit": 0},
+                    {"account_id": variance_acc, "debit": 0, "credit": -amount},
+                ]
+            ),
+            po,
         ),
         reference=po.code,
     )
@@ -853,6 +889,12 @@ def create_production_order(
         so = db.get(models.SalesOrder, payload.sales_order_id)
         if so is None or so.company_id != company_id:
             raise HTTPException(422, "أمر البيع المربوط غير موجود")
+    cost_center_id = None
+    if payload.cost_center_id is not None:
+        cc = db.get(models.CostCenter, payload.cost_center_id)
+        if cc is None or cc.company_id != company_id:
+            raise HTTPException(422, "مركز التكلفة غير موجود في هذه الشركة")
+        cost_center_id = cc.id
 
     bom = _active_bom(db, company_id, payload.product_id)
     if payload.bom_id is not None and payload.bom_id != bom.id:
@@ -872,6 +914,7 @@ def create_production_order(
         subcontractor_id=payload.subcontractor_id,  # type: ignore
         production_line_id=payload.production_line_id,  # type: ignore
         sales_order_id=payload.sales_order_id,  # type: ignore
+        cost_center_id=cost_center_id,  # type: ignore
         scheduled_date=payload.scheduled_date,  # type: ignore
         notes=payload.notes,  # type: ignore
         created_by=user.id,  # type: ignore
@@ -1020,6 +1063,8 @@ def _allocate_lots(db: Session, company_id: int, warehouse_id: int, product_id: 
 
     إن لم يكن للخامة أي لوط متبقٍ في المخزن → صرف غير مرتبط بلوط (مخزون قديم قبل تبنّي اللوطات).
     وإن وُجدت لوطات ورصيدها لا يكفي → 409 حتى يُستلم ما يكفي بلوطات.
+    اللوطات تُقفل (FOR UPDATE) — إصداران متزامنان لا يبالغان بخصم نفس اللوط (تدقيق 2026-11-18:
+    كان غائبًا خلافًا لمسار البيع في stock.consume_lots).
     """
     lots = (
         db.query(models.StockLot)
@@ -1030,6 +1075,7 @@ def _allocate_lots(db: Session, company_id: int, warehouse_id: int, product_id: 
             models.StockLot.qty_remaining > 0,
         )
         .order_by(models.StockLot.expiry_date.asc().nullslast(), models.StockLot.created_at.asc(), models.StockLot.id.asc())
+        .with_for_update()
         .all()
     )
     if not lots:
@@ -1084,6 +1130,10 @@ def _issue_requirements(db: Session, po: models.ProductionOrder, requirements, w
         audit(db, user, "update", "production_order", po,
               "صرف بخامة بديلة: " + "، ".join(f"{s['component_name']} ← {s['substitute_name']} ({s['qty']})" for s in substitutions))
 
+    # بوابة الجودة: لوطات الشراء المعلقة QC تمنع الصرف للإنتاج (نفس سياسة البيع) — تدقيق 2026-11-18
+    for component, actual, required, _uc in chosen:
+        stock.assert_no_pending_qc_lots(db, company_id, actual, po.raw_warehouse_id, required)
+
     locked: dict = {}
     for pid in sorted({act.id for _c, act, _r, _u in chosen}):
         row = db.query(models.Product).filter(models.Product.id == pid).with_for_update().first()
@@ -1119,10 +1169,13 @@ def _issue_requirements(db: Session, po: models.ProductionOrder, requirements, w
             company_id=company_id,
             user_id=user.id,
             description=f"Production Order {po.code}: صرف خامات{label}",
-            items=[
-                {"account_id": wip_acc, "debit": total_cost, "credit": 0},
-                {"account_id": inventory_acc, "debit": 0, "credit": total_cost},
-            ],
+            items=_stamped(
+                [
+                    {"account_id": wip_acc, "debit": total_cost, "credit": 0},
+                    {"account_id": inventory_acc, "debit": 0, "credit": total_cost},
+                ],
+                po,
+            ),
             reference=po.code,
         )
     return total_cost
@@ -1275,8 +1328,7 @@ def issue_production_order(
     bom = po.bom
     if bom is None or not bom.items:
         raise HTTPException(422, "أمر التصنيع بدون قائمة مواد")
-    wip_acc = _account_id_by_code(db, company_id, WIP_CODE)
-    inventory_acc = _account_id_by_code(db, company_id, INVENTORY_CODE)
+    wip_acc, inventory_acc, scrap_acc, variance_acc = _mfg_accounts(db, company_id)
 
     # مكوّنات بلا مرحلة = الصرف المجمّع التقليدي؛ المرتبطة بمراحل تُصرف من endpoint المرحلة
     requirements, _total = _requirements_for(db, po, only_seq=None)
@@ -1350,8 +1402,7 @@ def issue_operation_materials(
     bom = po.bom
     if bom is None:
         raise HTTPException(422, "أمر التصنيع بدون قائمة مواد")
-    wip_acc = _account_id_by_code(db, company_id, WIP_CODE)
-    inventory_acc = _account_id_by_code(db, company_id, INVENTORY_CODE)
+    wip_acc, inventory_acc, scrap_acc, variance_acc = _mfg_accounts(db, company_id)
 
     requirements, _total = _requirements_for(db, po, only_seq=seq)
     if not any(not has_own_bom for _c, _r, _u, has_own_bom in requirements):
@@ -1407,16 +1458,19 @@ def operation_progress(
         unit_cost = (total_cost / planned) if planned else Decimal("0")
         scrap_cost = (unit_cost * qty_scrapped).quantize(Decimal("0.01"))
         if scrap_cost > 0:
-            scrap_acc = _account_id_by_code(db, company_id, SCRAP_CODE)
+            _inv, _var, scrap_acc, wip_acc = _mfg_accounts(db, company_id)
             AccountingEngine.create_entry(
                 db=db,
                 company_id=company_id,
                 user_id=user.id,
                 description=f"Production Order {po.code}: هالك مرحلة {op.name} ({q3(qty_scrapped)})",
-                items=[
-                    {"account_id": scrap_acc, "debit": scrap_cost, "credit": 0},
-                    {"account_id": _account_id_by_code(db, company_id, WIP_CODE), "debit": 0, "credit": scrap_cost},
-                ],
+                items=_stamped(
+                    [
+                        {"account_id": scrap_acc, "debit": scrap_cost, "credit": 0},
+                        {"account_id": wip_acc, "debit": 0, "credit": scrap_cost},
+                    ],
+                    po,
+                ),
                 reference=po.code,
             )
         po.scrap_cost = dec(po.scrap_cost) + scrap_cost  # type: ignore
@@ -1430,7 +1484,7 @@ def operation_progress(
         if hourly > 0 and minutes > 0:
             auto_cost = (hourly * minutes / 60).quantize(Decimal("0.01"))
             if auto_cost > 0:
-                wip_acc = _account_id_by_code(db, company_id, WIP_CODE)
+                wip_acc = _mfg_accounts(db, company_id)[0]
                 overhead_acc = _account_id_by_code(db, company_id, COST_ACCOUNT["overhead"])
                 db.add(models.ProductionCost(
                     company_id=company_id,  # type: ignore
@@ -1445,10 +1499,13 @@ def operation_progress(
                     company_id=company_id,
                     user_id=user.id,
                     description=f"Production Order {po.code}: تشغيل {op.name} — {wc.name}",
-                    items=[
-                        {"account_id": wip_acc, "debit": auto_cost, "credit": 0},
-                        {"account_id": overhead_acc, "debit": 0, "credit": auto_cost},
-                    ],
+                    items=_stamped(
+                        [
+                            {"account_id": wip_acc, "debit": auto_cost, "credit": 0},
+                            {"account_id": overhead_acc, "debit": 0, "credit": auto_cost},
+                        ],
+                        po,
+                    ),
                     reference=po.code,
                 )
 
@@ -1492,8 +1549,7 @@ def produce_batch(
         raise HTTPException(422, f"الكمية المطلوبة أكبر من المتبقي للتشغيل ({q3(remaining)})")
 
     company_id = db.info["company_id"]
-    wip_acc = _account_id_by_code(db, company_id, WIP_CODE)
-    inventory_acc = _account_id_by_code(db, company_id, INVENTORY_CODE)
+    wip_acc, inventory_acc, scrap_acc, variance_acc = _mfg_accounts(db, company_id)
 
     # قفل صف المنتج قبل تحريك المخزون (عقد move_stock) — يمنع سباق التكلفة والمخزون
     product = db.query(models.Product).filter(models.Product.id == po.product_id).with_for_update().first()
@@ -1534,10 +1590,13 @@ def produce_batch(
             company_id=company_id,
             user_id=user.id,
             description=f"Production Order {po.code}: إنتاج {q3(qty)}",
-            items=[
-                {"account_id": inventory_acc, "debit": effective_batch_cost, "credit": 0},
-                {"account_id": wip_acc, "debit": 0, "credit": effective_batch_cost},
-            ],
+            items=_stamped(
+                [
+                    {"account_id": inventory_acc, "debit": effective_batch_cost, "credit": 0},
+                    {"account_id": wip_acc, "debit": 0, "credit": effective_batch_cost},
+                ],
+                po,
+            ),
             reference=po.code,
         )
     # قيمة الثانوي تدخل مخزونها من WIP مباشرة
@@ -1547,10 +1606,13 @@ def produce_batch(
             company_id=company_id,
             user_id=user.id,
             description=f"Production Order {po.code}: منتجات ثانوية ({q3(qty)})",
-            items=[
-                {"account_id": inventory_acc, "debit": bp_applied, "credit": 0},
-                {"account_id": wip_acc, "debit": 0, "credit": bp_applied},
-            ],
+            items=_stamped(
+                [
+                    {"account_id": inventory_acc, "debit": bp_applied, "credit": 0},
+                    {"account_id": wip_acc, "debit": 0, "credit": bp_applied},
+                ],
+                po,
+            ),
             reference=po.code,
         )
 
@@ -1594,9 +1656,12 @@ def produce_batch(
     except IntegrityError:
         db.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, "تسجيل الإنتاج مكرر — أعد المحاولة")
-    # المنتجات الثانوية: حركة مخزون + سجل على الأمر/الدفعة
+    # المنتجات الثانوية: حركة مخزون + سجل على الأمر/الدفعة — مع القيمة المخصومة فعلاً من WIP
+    # (توزيع نسبي لـbp_applied — أساس residual صحيح بدل افتراض القيمة الكاملة)
+    bp_factor = (bp_applied / bp_value) if bp_value > 0 else Decimal("0")
     for bp_product, bp_qty, _uv in byproduct_rows:
         move_stock(db, bp_product, po.output_warehouse_id, bp_qty, "byproduct_receive", reference=batch_no)
+        row_value = (bp_qty * dec(bp_product.cost_price).quantize(Decimal("0.01"))).quantize(Decimal("0.01"))
         db.add(models.ProductionByProduct(
             company_id=company_id,  # type: ignore
             order_id=po.id,  # type: ignore
@@ -1604,8 +1669,54 @@ def produce_batch(
             product_id=bp_product.id,  # type: ignore
             qty=bp_qty,  # type: ignore
             unit_value=dec(bp_product.cost_price).quantize(Decimal("0.01")),  # type: ignore
+            value_applied=(row_value * bp_factor).quantize(Decimal("0.01")),  # type: ignore
         ))
     db.flush()  # صفوف الثانوي يجب أن تكون مرئية لحساب residual تحت autoflush=False
+
+    # إغلاق حلقة التكلفة متعددة المستويات (تدقيق 2026-11-18 — خارطة SAP المرحلة 0):
+    # هذا الأمر فرعي أُنشئ آليًا لمكوّن له BOM في أمر أب — مخروجاته (المجموعة الفرعية)
+    # في مخزن خامات الأب (output = parent raw) لكن WIP الأب لم يتلقَّ قيمتها قط.
+    # هنا: Dr WIP الأب / Cr المخزون بتكلفة الدفعة الفعلية + سطر استهلاك على الأب —
+    # فتدخل تكلفة المجموعة الفرعية في تكلفة الأب الفعلية بدل سقوطها في العلاف.
+    if po.parent_order_id and effective_batch_cost > 0:
+        parent = (
+            db.query(models.ProductionOrder)
+            .filter(
+                models.ProductionOrder.id == po.parent_order_id,
+                models.ProductionOrder.company_id == company_id,
+            )
+            .first()
+        )
+        if parent is not None and parent.status == "in_progress":
+            parent_wip_acc = _mfg_accounts(db, company_id)[0]
+            AccountingEngine.create_entry(
+                db=db,
+                company_id=company_id,
+                user_id=user.id,
+                description=f"استهلاك مجموعة فرعية من أمر {po.code} في {parent.code} — دفعة {batch_no}",
+                items=_stamped(
+                    [
+                        {"account_id": parent_wip_acc, "debit": effective_batch_cost, "credit": 0},
+                        {"account_id": inventory_acc, "debit": 0, "credit": effective_batch_cost},
+                    ],
+                    parent,
+                ),
+                reference=parent.code,
+            )
+            child_unit = (effective_batch_cost / qty).quantize(Decimal("0.01")) if qty else Decimal("0")
+            db.add(models.ProductionConsumption(
+                company_id=company_id,  # type: ignore
+                order_id=parent.id,  # type: ignore
+                component_id=po.product_id,  # type: ignore
+                qty=qty,  # type: ignore
+                unit_cost=child_unit,  # type: ignore
+            ))
+            audit(db, user, "update", "production_order", parent,
+                  f"استهلاك مجموعة فرعية: {po.product.name if po.product else po.product_id} × {q3(qty)} بتكلفة الدفعة {effective_batch_cost} (من {po.code})")
+        elif parent is not None:
+            audit(db, user, "update", "production_order", po,
+                  f"أمر فرعي {po.code} أنتج دفعة والأب في حالة «{parent.status}» — لا يُحمل على WIP الأب (حالة موثقة)")
+
     if dec(po.qty_produced) + dec(po.qty_scrapped) >= planned:  # type: ignore
         po.status = "completed"  # type: ignore
         po.completed_at = datetime.now(timezone.utc)  # type: ignore
@@ -1706,17 +1817,19 @@ def qc_production_batch(
         if batch_lot is not None:
             batch_lot.qty_remaining = max(Decimal("0"), Decimal(str(batch_lot.qty_remaining or 0)) - dec(batch.qty))  # type: ignore
         company_id = db.info["company_id"]
-        inventory_acc = _account_id_by_code(db, company_id, INVENTORY_CODE)
-        scrap_acc = _account_id_by_code(db, company_id, SCRAP_CODE)
+        _w, inventory_acc, scrap_acc, _v = _mfg_accounts(db, company_id)
         AccountingEngine.create_entry(
             db=db,
             company_id=company_id,
             user_id=user.id,
             description=f"Production Order {po.code}: رفض فحص الدفعة {batch.batch_no}",
-            items=[
-                {"account_id": scrap_acc, "debit": batch.cost, "credit": 0},
-                {"account_id": inventory_acc, "debit": 0, "credit": batch.cost},
-            ],
+            items=_stamped(
+                [
+                    {"account_id": scrap_acc, "debit": batch.cost, "credit": 0},
+                    {"account_id": inventory_acc, "debit": 0, "credit": batch.cost},
+                ],
+                po,
+            ),
             reference=batch.batch_no,
         )
         # أنزِل متوسط تكلفة المنتج المرجّح — الدفعة المرفوضة خرجت من المخزون فلا تظل رافعة المتوسط
@@ -1752,8 +1865,7 @@ def scrape_production_order(
         raise HTTPException(422, f"كمية الهالك أكبر من المتبقي للتشغيل ({q3(remaining_planned)})")
 
     company_id = db.info["company_id"]
-    wip_acc = _account_id_by_code(db, company_id, WIP_CODE)
-    scrap_acc = _account_id_by_code(db, company_id, SCRAP_CODE)
+    wip_acc, _inv, scrap_acc, _var = _mfg_accounts(db, company_id)
     planned = dec(po.qty_planned)
     unit_cost = (_total_cost(po) / planned) if planned else Decimal("0")
     scrap_cost = (unit_cost * qty).quantize(Decimal("0.01"))
@@ -1764,10 +1876,13 @@ def scrape_production_order(
             company_id=company_id,
             user_id=user.id,
             description=f"Production Order {po.code}: هالك {q3(qty)}",
-            items=[
-                {"account_id": scrap_acc, "debit": scrap_cost, "credit": 0},
-                {"account_id": wip_acc, "debit": 0, "credit": scrap_cost},
-            ],
+            items=_stamped(
+                [
+                    {"account_id": scrap_acc, "debit": scrap_cost, "credit": 0},
+                    {"account_id": wip_acc, "debit": 0, "credit": scrap_cost},
+                ],
+                po,
+            ),
             reference=po.code,
         )
 
@@ -1853,8 +1968,7 @@ def cancel_running_order(
     _check_warehouse_access(db, user, po.raw_warehouse_id, po.output_warehouse_id)
 
     company_id = db.info["company_id"]
-    wip_acc = _account_id_by_code(db, company_id, WIP_CODE)
-    inventory_acc = _account_id_by_code(db, company_id, INVENTORY_CODE)
+    wip_acc, inventory_acc, scrap_acc, variance_acc = _mfg_accounts(db, company_id)
 
     # 1) إرجاع كل الخامات المصروفة (المجمّعة والمرحلية) إلى مخزن الخامات — بقفل المنتجات
     locked = {}
@@ -1867,10 +1981,13 @@ def cancel_running_order(
         AccountingEngine.create_entry(
             db=db, company_id=company_id, user_id=user.id,
             description=f"Production Order {po.code}: إيقاف وإرجاع خامات",
-            items=[
-                {"account_id": inventory_acc, "debit": materials_total, "credit": 0},
-                {"account_id": wip_acc, "debit": 0, "credit": materials_total},
-            ],
+            items=_stamped(
+                [
+                    {"account_id": inventory_acc, "debit": materials_total, "credit": 0},
+                    {"account_id": wip_acc, "debit": 0, "credit": materials_total},
+                ],
+                po,
+            ),
             reference=po.code,
         )
 
@@ -1886,10 +2003,13 @@ def cancel_running_order(
         AccountingEngine.create_entry(
             db=db, company_id=company_id, user_id=user.id,
             description=f"Production Order {po.code}: عكس {COST_LABEL[cost.cost_type]} عند الإيقاف",
-            items=[
-                {"account_id": credit_acc, "debit": dec(cost.amount), "credit": 0},
-                {"account_id": wip_acc, "debit": 0, "credit": dec(cost.amount)},
-            ],
+            items=_stamped(
+                [
+                    {"account_id": credit_acc, "debit": dec(cost.amount), "credit": 0},
+                    {"account_id": wip_acc, "debit": 0, "credit": dec(cost.amount)},
+                ],
+                po,
+            ),
             reference=po.code,
         )
         db.delete(cost)
@@ -2462,10 +2582,13 @@ def add_production_cost(
         company_id=company_id,
         user_id=user.id,
         description=f"Production Order {po.code}: {COST_LABEL[payload.cost_type]}",
-        items=[
-            {"account_id": wip_acc, "debit": payload.amount, "credit": 0},
-            {"account_id": credit_acc, "debit": 0, "credit": payload.amount},
-        ],
+        items=_stamped(
+            [
+                {"account_id": wip_acc, "debit": payload.amount, "credit": 0},
+                {"account_id": credit_acc, "debit": 0, "credit": payload.amount},
+            ],
+            po,
+        ),
         reference=po.code,
     )
     audit(db, user, "create", "production_cost", cost, f"{COST_LABEL[payload.cost_type]} {payload.amount} على {po.code}")
@@ -2503,10 +2626,13 @@ def delete_production_cost(
         company_id=company_id,
         user_id=user.id,
         description=f"Production Order {po.code}: حذف {COST_LABEL[cost.cost_type]}",
-        items=[
-            {"account_id": credit_acc, "debit": cost.amount, "credit": 0},
-            {"account_id": wip_acc, "debit": 0, "credit": cost.amount},
-        ],
+        items=_stamped(
+            [
+                {"account_id": credit_acc, "debit": cost.amount, "credit": 0},
+                {"account_id": wip_acc, "debit": 0, "credit": cost.amount},
+            ],
+            po,
+        ),
         reference=po.code,
     )
     audit(db, user, "delete", "production_cost", cost, f"حذف {COST_LABEL[cost.cost_type]} {cost.amount} من {po.code}")

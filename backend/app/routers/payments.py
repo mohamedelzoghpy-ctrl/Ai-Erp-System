@@ -334,7 +334,10 @@ def create_payment(
         # الدفع بعملة أجنبية: النقدية بسعر السداد الفعلي، وتسوية الطرف بالسعر الموزون،
         # والفرق سطر ثالث في القيد نفسه (ربح صرف 4240 / خسارة 5350) — القيد موزون دائمًا.
         description = f"Payment {p.id}: {p.reference or 'No Ref'}"
-        if currency is not None and fx_gain_loss != 0:
+        if currency is not None:
+            # السند الأجنبي يُبنى دائمًا من القيم المحسوبة (settle/cash) لا من payload.amount —
+            # توحيد القيد مع رصيد الخزنة حتى مع فرق صرف صفري (تدقيق 2026-11-18: كان
+            # الفرق الصفري يبني القيد من amount الخام فينفصل عن الصندوق عند اختلاف المُرسل)
             items = [dict(it) for it in items]
             for it in items:
                 it["debit"] = cash_base if it.get("debit") else it.get("debit", 0)
@@ -363,8 +366,6 @@ def create_payment(
             elif diff < 0:
                 items.append({"account_id": fx_acc.id, "debit": -diff, "credit": 0})
             description = f"Payment {p.id}: {p.reference or 'No Ref'} (FX {currency.code} @{rate})"
-        if currency is not None:
-            description = f"{description} (FX {currency.code} @{rate})"
         AccountingEngine.create_entry(
             db=db,
             company_id=db.info["company_id"],

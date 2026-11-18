@@ -131,6 +131,19 @@ def checkout(payload: schemas.PosCheckout, request: Request, db: Session = Depen
         paid = total if payload.amount_paid is None else payload.amount_paid
     if paid > total:  # type: ignore
         raise HTTPException(422, "amount_paid cannot exceed the total (give change at the till)")
+    if paid > 0 and payload.bank_id is None and payload.safe_id is None and not payload.payments:
+        # نقدية بلا وجهة = قيد صندوق يتخطى — الوضع الافتراضي متسامح (توافق المسار القديم)،
+        # ووضع الصرامة يُفعَّل بـ POS_REQUIRE_CASH_DESTINATION=true للمصانع/المتاجر المنضبطة (تدقيق 2026-11-18)
+        if os.getenv("POS_REQUIRE_CASH_DESTINATION", "false").lower() in ("1", "true", "yes"):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "استلام نقدي يتطلب خزينة أو بنك لوجهة النقدية — اختر الخزينة/البنك أو سجل البيع آجلًا لعميل",
+            )
+        import logging
+        logging.getLogger(__name__).warning(
+            "POS checkout: نقدية %s بلا وجهة خزينة/بنك — قيد الصندوق متخطى (فعّل POS_REQUIRE_CASH_DESTINATION للصرامة)",
+            paid,
+        )
     if payload.customer_id is None and paid != total:  # type: ignore
         raise HTTPException(422, "A walk-in customer must pay in full; choose a customer to sell on credit")
     # الحد الائتماني: فقط الجزء الآجل من الفاتورة يزيد المديونية

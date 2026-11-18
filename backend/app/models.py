@@ -73,6 +73,10 @@ class Company(Base):
     accounting_lock_date = Column(Date, nullable=True)
     # تنفيذ الموازنة عند الترحيل: off (تقرير فقط) | warn (تسجيل تحذير) | hard (منع التجاوز)
     budget_enforcement = Column(String(6), nullable=False, default="off", server_default="off")
+    # خرائط حسابات التصنيع لكل شركة (تدقيق 2026-11-18 — كانت ثوابت وحدة 1130/5600)
+    mfg_wip_code = Column(String(20), nullable=False, default="1130", server_default="1130")
+    mfg_scrap_code = Column(String(20), nullable=False, default="5600", server_default="5600")
+    mfg_variance_code = Column(String(20), nullable=False, default="5600", server_default="5600")
     is_active = Column(Boolean, nullable=False, default=True, server_default="true")
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(
@@ -503,6 +507,8 @@ class ProductionByProduct(TenantOwned, Base):
     product_id = Column(Integer, ForeignKey("products.id", ondelete="CASCADE"), nullable=False, index=True)
     qty = Column(Numeric(12, 3), nullable=False)
     unit_value = Column(Numeric(12, 2), nullable=False, default=0, server_default="0")  # قيمة الوحدة المحتسبة وقت الإنتاج
+    # القيمة المخصومة فعلاً من WIP = min(qty×unit_value، متبقي تكلفة الدفعة) — أساس residual صحيح
+    value_applied = Column(Numeric(14, 2), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     order = relationship("ProductionOrder", back_populates="byproducts_rel")
@@ -898,6 +904,8 @@ class ProductionOrder(TenantOwned, Base):
     subcontractor_id = Column(Integer, ForeignKey("suppliers.id"), nullable=True, index=True)  # مورد التصنيع الخارجي
     scheduled_date = Column(Date, nullable=True)
     notes = Column(Text, nullable=True)
+    # مركز التكلفة: يُختم على كل قيود الأمر (صرف/إنتاج/سكراب/فروق) للتحليل المحاسبي
+    cost_center_id = Column(Integer, ForeignKey("cost_centers.id", ondelete="SET NULL"), nullable=True)
     created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     completed_at = Column(DateTime(timezone=True), nullable=True)

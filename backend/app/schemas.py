@@ -1094,6 +1094,7 @@ class ProductionOrderCreate(BaseModel):
     subcontractor_id: Optional[int] = None  # مورد التصنيع الخارجي (اختياري)
     production_line_id: Optional[int] = None  # خط الإنتاج
     sales_order_id: Optional[int] = None  # تصنيع حسب الطلب — أمر البيع المربوط
+    cost_center_id: Optional[int] = None  # مركز التكلفة: يُختم على كل قيود الأمر
     scheduled_date: Optional[date] = None
     notes: Optional[str] = None
 
