@@ -29,13 +29,25 @@ def _notify_alert_firing(db, rule, items: list, prev_result) -> None:
     if prev_labels and prev_labels == new_labels:
         return  # نفس البنود المعلقة من الدورة السابقة — لا إشعار مكرر
     top = "، ".join(str(i.get("label")) for i in items[:3]) + ("…" if len(items) > 3 else "")
+    body = f"أُطلق {len(items)} بندًا — {top}"
     notify_managers(
         db, kind="alert",
         title=f"🔔 تنبيه: {rule.name}",
-        body=f"أُطلق {len(items)} بندًا — {top}",
+        body=body,
         ref=str(rule.id),
         link="/reports/exec?tab=alerts",
     )
+    _dispatch_external(db, "alert", f"🔔 تنبيه: {rule.name}", body, rule.company_id)
+
+
+def _dispatch_external(db, event: str, title: str, body: str, company_id: int) -> int:
+    """تمرير الحدث لقنوات الشركة الخارجية (Webhook/Telegram) — خطأ القناة لا يوقف الدورة."""
+    try:
+        from .channels import dispatch
+        return dispatch(db, event, title, body, company_id)
+    except Exception as exc:  # noqa: BLE001 — القنوات إضافة، ليست مسارًا حرجًا
+        print(f"[alerts-scheduler] external dispatch failed: {exc}")
+        return 0
 
 
 def _run_ops_digest(db, company_id: int) -> bool:
@@ -103,12 +115,14 @@ def _run_ops_digest(db, company_id: int) -> bool:
 
     if not lines:
         return False
+    body = "\n".join(lines)
     notify_managers(
         db, kind="ops_digest",
         title="📋 الملخص التشغيلي اليومي",
-        body="\n".join(lines),
+        body=body,
         link="/pending-actions",  # صفحة موحدة «بانتظار إجراء» تجمع كل العدّادات
     )
+    _dispatch_external(db, "digest", "📋 الملخص التشغيلي اليومي", body, company_id)
     return True
 
 

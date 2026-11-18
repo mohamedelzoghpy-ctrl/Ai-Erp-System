@@ -1,10 +1,11 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, qs } from "../api";
+import { useAuth } from "../auth";
 import { useI18n } from "../i18n";
 import { dateTime } from "../format";
 import { useFetch } from "../hooks";
-import { Alert, Empty, Loading, PageHeader } from "../ui";
+import { Alert, Empty, Field, Loading, Modal, PageHeader } from "../ui";
 
 /** صفحة صندوق الإشعارات الكاملة — كل الإشعارات بفلاتر (نوع · مقروء · بحث)
  *  وترقيم، مع تصدير Excel وإجراءات جماعية. جرس الواجهة يعرض آخر 50 فقط —
@@ -35,6 +36,26 @@ const KINDS: { key: string; label: string; icon: string }[] = [
 
 const PAGE_SIZE = 25;
 
+/** قناة تنبيهات خارجية: ويبهوك عام أو بوت Telegram (الأسرار تصل مقنّعة). */
+interface Channel {
+  id: number;
+  kind: "webhook" | "telegram";
+  name: string;
+  url: string;
+  chat_id: string | null;
+  secret: string | null;
+  has_secret: boolean;
+  enabled: boolean;
+  on_digest: boolean;
+  on_alerts: boolean;
+  last_status: string | null;
+  last_error: string | null;
+  last_sent_at: string | null;
+  created_at: string | null;
+}
+
+const EMPTY_CHANNEL = { kind: "webhook", name: "", url: "", chat_id: "", secret: "", enabled: true, on_digest: true, on_alerts: true };
+
 export default function Notifications() {
   const { t } = useI18n();
   const navigate = useNavigate();
@@ -62,6 +83,60 @@ export default function Notifications() {
   };
   const markAll = () => void api.post("/notifications/read-all").then(() => box.reload());
   const clearRead = () => void api.post("/notifications/delete-read").then(() => box.reload());
+
+  // ---- قنوات التنبيهات الخارجية (Webhook / Telegram) ----
+  const { can } = useAuth();
+  const canViewChannels = can("admin.company.view");
+  const canManageChannels = can("admin.company.update");
+  const chans = useFetch(
+    () => (canViewChannels ? api.get<{ items: Channel[]; count: number }>("/notification-channels") : Promise.resolve(null)),
+    `channels-${canViewChannels}`,
+  );
+  const [chOpen, setChOpen] = useState(false);
+  const [chEditId, setChEditId] = useState<number | null>(null);
+  const [chBusy, setChBusy] = useState(false);
+  const [chMsg, setChMsg] = useState<{ kind: "error" | "info"; text: string } | null>(null);
+  const [chForm, setChForm] = useState({ ...EMPTY_CHANNEL });
+
+  const openAdd = () => { setChEditId(null); setChForm({ ...EMPTY_CHANNEL }); setChMsg(null); setChOpen(true); };
+  const openEdit = (ch: Channel) => {
+    setChEditId(ch.id);
+    setChForm({ kind: ch.kind, name: ch.name, url: ch.url, chat_id: ch.chat_id ?? "", secret: ch.secret ?? "",
+                enabled: ch.enabled, on_digest: ch.on_digest, on_alerts: ch.on_alerts });
+    setChMsg(null);
+    setChOpen(true);
+  };
+  const saveChannel = async () => {
+    setChBusy(true);
+    try {
+      const body = { ...chForm, chat_id: chForm.chat_id || null, secret: chForm.secret || null };
+      if (chEditId) await api.put(`/notification-channels/${chEditId}`, body);
+      else await api.post("/notification-channels", body);
+      setChOpen(false);
+      chans.reload();
+      setChMsg({ kind: "info", text: chEditId ? "تم تحديث القناة." : "أُضيفت القناة — اضغط «تجربة» للتأكد من وصول الرسالة." });
+    } catch (e) { setChMsg({ kind: "error", text: (e as Error).message }); }
+    finally { setChBusy(false); }
+  };
+  const testChannel = async (ch: Channel) => {
+    setChMsg(null);
+    try {
+      const r = await api.post<{ ok: boolean; error: string | null }>(`/notification-channels/${ch.id}/test`);
+      setChMsg(r.ok
+        ? { kind: "info", text: `✅ وصلت رسالة التجربة إلى «${ch.name}».` }
+        : { kind: "error", text: `فشل الإرسال إلى «${ch.name}»: ${r.error ?? "سبب غير معروف"}` });
+      chans.reload();
+    } catch (e) { setChMsg({ kind: "error", text: (e as Error).message }); }
+  };
+  const toggleChannel = async (ch: Channel) => {
+    try { await api.put(`/notification-channels/${ch.id}`, { enabled: !ch.enabled }); chans.reload(); }
+    catch (e) { setChMsg({ kind: "error", text: (e as Error).message }); }
+  };
+  const removeChannel = async (ch: Channel) => {
+    if (!confirm(`حذف قناة «${ch.name}»؟`)) return;
+    try { await api.del(`/notification-channels/${ch.id}`); chans.reload(); setChMsg({ kind: "info", text: "حُذفت القناة." }); }
+    catch (e) { setChMsg({ kind: "error", text: (e as Error).message }); }
+  };
 
   if (box.loading) return <Loading />;
   const d = box.data;
@@ -172,6 +247,134 @@ export default function Notifications() {
         </span>
         <button disabled={page + 1 >= pages} onClick={() => setPage((p) => p + 1)}>›</button>
       </div>
+
+      {/* قنوات التنبيهات الخارجية: Webhook / Telegram */}
+      {canViewChannels && (
+        <div className="card" style={{ marginTop: 24, padding: 14 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 8 }}>
+            <b>📡 {t("قنوات التنبيهات الخارجية")}</b>
+            <span className="muted" style={{ fontSize: 12 }}>
+              {t("Webhook أو بوت Telegram — الملخص اليومي والتنبيهات الفورية تصلك حيث تعمل.")}
+            </span>
+            {canManageChannels && (
+              <button className="btn btn-sm btn-primary" style={{ marginInlineStart: "auto" }} onClick={openAdd}>
+                ＋ {t("إضافة قناة")}
+              </button>
+            )}
+          </div>
+          {chMsg && <Alert kind={chMsg.kind === "info" ? "info" : "error"}>{chMsg.text}</Alert>}
+
+          {chans.loading ? <Loading /> : chans.data && chans.data.items.length ? (
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>{t("القناة")}</th>
+                    <th>{t("الهدف")}</th>
+                    <th>{t("الأحداث")}</th>
+                    <th>{t("آخر إرسال")}</th>
+                    <th>{t("الحالة")}</th>
+                    {canManageChannels && <th style={{ width: 210 }}>{t("إجراءات")}</th>}
+                  </tr>
+                </thead>
+                <tbody>
+                  {chans.data.items.map((ch) => (
+                    <tr key={ch.id} style={{ opacity: ch.enabled ? 1 : 0.55 }}>
+                      <td>
+                        {ch.kind === "telegram" ? "✈️" : "🔗"} <b>{ch.name}</b>
+                        <div className="muted" style={{ fontSize: 11 }}>{ch.kind === "telegram" ? "Telegram" : "Webhook"}</div>
+                      </td>
+                      <td style={{ fontSize: 12 }}>
+                        <div dir="ltr" style={{ textAlign: "right" }}>{ch.url}</div>
+                        {ch.chat_id && <div className="muted" dir="ltr" style={{ textAlign: "right" }}>chat: {ch.chat_id}</div>}
+                        {ch.kind === "webhook" && ch.has_secret && <div className="muted" style={{ fontSize: 11 }}>🔏 {t("موقّع بـHMAC")}</div>}
+                      </td>
+                      <td style={{ fontSize: 12 }}>
+                        {ch.on_digest ? `📋 ${t("ملخص")}` : ""}
+                        {ch.on_digest && ch.on_alerts ? " · " : ""}
+                        {ch.on_alerts ? `🔔 ${t("تنبيهات")}` : ""}
+                        {!ch.on_digest && !ch.on_alerts ? "—" : ""}
+                      </td>
+                      <td className="muted" style={{ fontSize: 12 }}>{ch.last_sent_at ? dateTime(ch.last_sent_at) : "—"}</td>
+                      <td style={{ fontSize: 12 }} title={ch.last_error ?? undefined}>
+                        {ch.last_status === "ok" ? <span style={{ color: "var(--ok, #15803d)" }}>✅ {t("ناجح")}</span>
+                          : ch.last_status === "fail" ? <span style={{ color: "var(--danger, #b91c1c)" }}>⛔ {t("فشل")}</span>
+                            : <span className="muted">{t("لم تُجرّب")}</span>}
+                        {!ch.enabled && <div className="muted">{t("معطّلة")}</div>}
+                      </td>
+                      {canManageChannels && (
+                        <td style={{ whiteSpace: "nowrap" }}>
+                          <button className="btn btn-sm" onClick={() => void testChannel(ch)}>{t("تجربة")}</button>{" "}
+                          <button className="linklike" style={{ fontSize: 12 }} onClick={() => openEdit(ch)}>{t("تعديل")}</button>{" "}
+                          <button className="linklike" style={{ fontSize: 12 }} onClick={() => void toggleChannel(ch)}>
+                            {ch.enabled ? t("تعطيل") : t("تفعيل")}
+                          </button>{" "}
+                          <button className="linklike" style={{ fontSize: 12 }} onClick={() => void removeChannel(ch)}>🗑</button>
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <Empty>{t("لا قنوات بعد — أضف ويبهوك أو بوت Telegram ليصلك الملخص والتنبيهات خارج النظام.")}</Empty>
+          )}
+        </div>
+      )}
+
+      {chOpen && (
+        <Modal title={chEditId ? `✏️ ${t("تعديل قناة")}` : `＋ ${t("قناة تنبيهات جديدة")}`} onClose={() => setChOpen(false)}>
+          <form onSubmit={(e) => { e.preventDefault(); void saveChannel(); }}>
+            <Field label={t("النوع")}>
+              <select value={chForm.kind} onChange={(e) => setChForm({ ...chForm, kind: e.target.value })}>
+                <option value="webhook">Webhook — أي نظام (Slack / Teams / خادمك)</option>
+                <option value="telegram">Telegram Bot</option>
+              </select>
+            </Field>
+            <Field label={t("الاسم")}>
+              <input value={chForm.name} onChange={(e) => setChForm({ ...chForm, name: e.target.value })} required maxLength={100} />
+            </Field>
+            {chForm.kind === "telegram" ? (
+              <>
+                <Field label={t("توكن البوت")} hint={t("من @BotFather — يُقنَّع بعد الحفظ ولا يُعرض مرة أخرى.")}>
+                  <input dir="ltr" value={chForm.url} onChange={(e) => setChForm({ ...chForm, url: e.target.value })} required />
+                </Field>
+                <Field label={t("معرّف المحادثة chat_id")} hint={t("مثال: -1001234567890 للمجموعة، أو رقمك الشخصي.")}>
+                  <input dir="ltr" value={chForm.chat_id} onChange={(e) => setChForm({ ...chForm, chat_id: e.target.value })} required />
+                </Field>
+              </>
+            ) : (
+              <>
+                <Field label={t("عنوان الويبهوك")} hint={t("HTTPS يُفضَّل — يُرسل إليه POST بجسم JSON.")}>
+                  <input dir="ltr" value={chForm.url} onChange={(e) => setChForm({ ...chForm, url: e.target.value })} required />
+                </Field>
+                <Field label={t("سر التوقيع (اختياري)")} hint={t("لتوقيع الحِمل في ترويسة X-ERP-Signature بـHMAC-SHA256.")}>
+                  <input dir="ltr" value={chForm.secret} onChange={(e) => setChForm({ ...chForm, secret: e.target.value })} />
+                </Field>
+              </>
+            )}
+            <div style={{ display: "flex", gap: 16, flexWrap: "wrap", margin: "10px 0" }}>
+              <label style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 13 }}>
+                <input type="checkbox" checked={chForm.enabled} onChange={(e) => setChForm({ ...chForm, enabled: e.target.checked })} />
+                {t("مفعّلة")}
+              </label>
+              <label style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 13 }}>
+                <input type="checkbox" checked={chForm.on_digest} onChange={(e) => setChForm({ ...chForm, on_digest: e.target.checked })} />
+                📋 {t("الملخص اليومي")}
+              </label>
+              <label style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 13 }}>
+                <input type="checkbox" checked={chForm.on_alerts} onChange={(e) => setChForm({ ...chForm, on_alerts: e.target.checked })} />
+                🔔 {t("التنبيهات الفورية")}
+              </label>
+            </div>
+            <div className="form-actions">
+              <button className="btn btn-primary" disabled={chBusy}>{chBusy ? "..." : t("حفظ")}</button>
+              <button type="button" className="btn" onClick={() => setChOpen(false)}>{t("إلغاء")}</button>
+            </div>
+          </form>
+        </Modal>
+      )}
     </>
   );
 }

@@ -188,6 +188,12 @@ ROUTE_RULES: List[RouteRule] = [
     _rule("GET", "/company", "admin.company.view"),
     _rule("PATCH", "/company", "admin.company.update"),
     _rule("PATCH", "/company/license", "admin.company.license_renew"),
+    # ---------- قنوات التنبيهات الخارجية (Webhook / Telegram) ----------
+    _rule("GET", "/notification-channels", "admin.company.view"),
+    _rule("POST", "/notification-channels", "admin.company.update"),
+    _rule("PUT", "/notification-channels/{channel_id}", "admin.company.update"),
+    _rule("DELETE", "/notification-channels/{channel_id}", "admin.company.update"),
+    _rule("POST", "/notification-channels/{channel_id}/test", "admin.company.update"),
     _rule("GET", "/company/branches", "admin.branch.view"),
     _rule("POST", "/company/branches", "admin.branch.create"),
     _rule("GET", "/company/departments", "admin.department.view"),

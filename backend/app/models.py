@@ -3066,3 +3066,31 @@ class UserNotificationPref(TenantOwned, Base):
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     kind = Column(String(30), nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class NotificationChannel(TenantOwned, Base):
+    """قناة تنبيهات خارجية للشركة — تُخرج الملخص اليومي والتنبيهات من جرس النظام
+    إلى Slack/Teams/أي Webhook عام أو بوت Telegram.
+
+    - webhook: `url` عنوان الاستقبال (http/https)، و`secret` اختياري يوقّع الحِمل
+      بـHMAC-SHA256 في ترويسة X-ERP-Signature (sha256=…) ليتحقق منه المستقبل.
+    - telegram: `url` توكن البوت (يُقنَّع في الـAPI)، و`chat_id` المحادثة/المجموعة.
+    لا يُسجَّل أي سر في السجلات، وفشل الإرسال يُحفظ في last_error ولا يُسقط الدورة.
+    """
+
+    __tablename__ = "notification_channels"
+    __table_args__ = (UniqueConstraint("company_id", "name", name="uq_notif_channel_name"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    kind = Column(String(20), nullable=False, default="webhook", server_default="webhook")  # webhook | telegram
+    name = Column(String(100), nullable=False)
+    url = Column(String(300), nullable=False)
+    chat_id = Column(String(80), nullable=True)
+    secret = Column(String(120), nullable=True)
+    enabled = Column(Boolean, nullable=False, default=True, server_default="true")
+    on_digest = Column(Boolean, nullable=False, default=True, server_default="true")  # الملخص اليومي
+    on_alerts = Column(Boolean, nullable=False, default=True, server_default="true")  # التنبيهات الفورية
+    last_status = Column(String(20), nullable=True)  # ok | fail
+    last_error = Column(String(300), nullable=True)
+    last_sent_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
