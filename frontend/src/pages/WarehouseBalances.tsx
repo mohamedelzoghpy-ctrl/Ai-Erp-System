@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { toast } from "../toast";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import { money, num } from "../format";
@@ -29,7 +30,7 @@ export default function WarehouseBalances() {
       });
       setMinEdits((m) => { const n = { ...m }; delete n[productId]; return n; });
       products.reload();
-    } catch (e) { alert((e as Error).message); }
+    } catch (e) { toast((e as Error).message, "error"); }
   };
   const saveMax = async (productId: number) => {
     const raw = maxEdits[productId];
@@ -41,7 +42,7 @@ export default function WarehouseBalances() {
       });
       setMaxEdits((m) => { const n = { ...m }; delete n[productId]; return n; });
       products.reload();
-    } catch (e) { alert((e as Error).message); }
+    } catch (e) { toast((e as Error).message, "error"); }
   };
   const totalQty = rows.reduce((s, p) => s + (p.warehouse_quantity ?? 0), 0);
   const totalCost = rows.reduce((s, p) => s + (p.warehouse_quantity ?? 0) * Number(p.cost_price), 0);
@@ -54,7 +55,7 @@ export default function WarehouseBalances() {
       <PageHeader title={t("warehouseBalances.title")}>
         {warehouseId && rows.length > 0 && (
           <button className="btn" onClick={() => {
-            const w = window.open("", "_blank");
+            const f = document.createElement("iframe"); f.style.cssText = "position:fixed;right:0;bottom:0;border:0;width:0;height:0;"; document.body.appendChild(f); const w = f.contentWindow;
             if (!w) return;
             const rowsHtml = rows.map((p) => {
               const q = p.warehouse_quantity ?? 0;
@@ -92,9 +93,8 @@ export default function WarehouseBalances() {
                   <td>${money(totalSale)}</td>
                 </tr></tfoot>
               </table>
-              <script>window.onload = () => { window.print(); };</script>
               </body></html>`);
-            w.document.close();
+            w.document.close(); w.focus(); setTimeout(() => { try { w.print(); } catch { /* ignore */ } }, 400); w.addEventListener("afterprint", () => setTimeout(() => f.remove(), 500)); setTimeout(() => f.remove(), 120000);
           }}>
             🖨 طباعة
           </button>

@@ -46,7 +46,7 @@ export function Warehouses() {
         )}
         {list.data && list.data.length > 0 && (
           <button className="btn" onClick={() => {
-            const w = window.open("", "_blank");
+            const f = document.createElement("iframe"); f.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;"; document.body.appendChild(f); const w = f.contentWindow;
             if (!w) return;
             const rowsHtml = (list.data ?? []).map((wh) => `
               <tr>
@@ -71,9 +71,8 @@ export function Warehouses() {
                 </tr></thead>
                 <tbody>${rowsHtml}</tbody>
               </table>
-              <script>window.onload = () => { window.print(); };</script>
               </body></html>`);
-            w.document.close();
+            w.document.close(); w.focus(); setTimeout(() => { try { w.print(); } catch { /* ignore */ } }, 400); w.addEventListener("afterprint", () => setTimeout(() => f.remove(), 500)); setTimeout(() => f.remove(), 120000);
           }}>
             🖨 {t("طباعة")}
           </button>
@@ -237,7 +236,7 @@ function PartyScreen({ title, singular, path, kind }: { title: string; singular:
         <input placeholder={t("بحث…")} value={search} onChange={(e) => setSearch(e.target.value)} style={{ width: 200 }} />
         {rows.length > 0 && (
           <button className="btn btn-primary" onClick={() => {
-            const w = window.open("", "_blank");
+            const f = document.createElement("iframe"); f.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;"; document.body.appendChild(f); const w = f.contentWindow;
             if (!w) return;
             const rowsHtml = rows.map((p) => `
               <tr>
@@ -262,9 +261,8 @@ function PartyScreen({ title, singular, path, kind }: { title: string; singular:
                 <thead><tr><th>${t("الكود")}</th><th>${t("الاسم")}</th><th>${t("المسؤول")}</th><th>${t("الهاتف")}</th><th>${t("البريد")}</th><th>${t("الرصيد")}</th><th>${t("الحالة")}</th></tr></thead>
                 <tbody>${rowsHtml}</tbody>
               </table>
-              <script>window.onload = () => { window.print(); };</script>
               </body></html>`);
-            w.document.close();
+            w.document.close(); w.focus(); setTimeout(() => { try { w.print(); } catch { /* ignore */ } }, 400); w.addEventListener("afterprint", () => setTimeout(() => f.remove(), 500)); setTimeout(() => f.remove(), 120000);
           }}>
             🖨 {t("طباعة")}
           </button>

@@ -20,7 +20,7 @@ import { useAuth } from "../auth";
 import { dayLabel, money, num } from "../format";
 import { useFetch } from "../hooks";
 import { useI18n } from "../i18n";
-import type { Dashboard as DashboardData, InventoryValuationRow, SalesSummary } from "../types";
+import type { Dashboard as DashboardData, InventoryValuationRow, SalesSummary, SmartAlert } from "../types";
 import { Alert, Empty, PageHeader } from "../ui";
 
 const PALETTE = ["#2563eb", "#10b981", "#f59e0b", "#8b5cf6", "#ec4899", "#06b6d4", "#64748b"];
@@ -167,6 +167,7 @@ export default function Dashboard() {
   const pnl = useFetch(() => (isManager ? api.get<{ total_revenue: string; total_expenses: string; net_profit: string }>(`/reports/financial/profit-loss`) : Promise.resolve(null)), `pnl${isManager}`);
   const bs = useFetch(() => (isManager ? api.get<{ total_assets: string; total_liabilities: string; total_equity: string; is_balanced: boolean }>(`/reports/financial/balance-sheet`) : Promise.resolve(null)), `bs${isManager}`);
   const cashflow = useFetch(() => (isManager ? api.get<any>("/reports/financial/cash-flow-forecast?days=30") : Promise.resolve(null)), `cf${isManager}`);
+  const alerts = useFetch(() => (isManager ? api.get<SmartAlert[]>("/reports/dashboard/alerts") : Promise.resolve([])), `alerts${isManager}`);
 
   const refreshing = dash.loading || sales.loading || valuation.loading || pnl.loading || bs.loading || cashflow.loading;
 
@@ -180,9 +181,10 @@ export default function Dashboard() {
         pnl.reload();
         bs.reload();
         cashflow.reload();
+        alerts.reload();
         setLastRefresh(new Date());
       }, 500);
-    }, [dash, sales, valuation, pnl, bs, cashflow]);
+    }, [dash, sales, valuation, pnl, bs, cashflow, alerts]);
 
   // Clear the debounce timer on unmount so callbacks never fire on a dead component
   useEffect(() => () => { if (refreshRef.current) clearTimeout(refreshRef.current); }, []);
@@ -303,23 +305,49 @@ export default function Dashboard() {
       )}
 
       <Alert>{dash.error || sales.error || valuation.error || pnl.error || bs.error}</Alert>
-      {isManager && d && (d.stale_shifts ?? 0) > 0 && (
-        <Alert kind="info">
-          {num(d.stale_shifts)} {t("dashboard.staleShifts")}. <Link to="/shifts">{t("dashboard.reviewShifts")}</Link>
-        </Alert>
-      )}
-      {isManager && d && (d.lots_expiring_soon ?? 0) > 0 && (
-        <Alert kind="info">⏳ {num(d.lots_expiring_soon)} لوط ينتهي خلال 30 يومًا — راجع تنبيهات المخزون.</Alert>
-      )}
-      {isManager && d && (d.cheques_due_soon ?? 0) > 0 && (
-        <Alert kind="info">📅 {num(d.cheques_due_soon)} شيك يستحق خلال 7 أيام — راجع حافظة الشيكات.</Alert>
-      )}
-      {isManager && d && (d.recurring_journals_due ?? 0) > 0 && (
-        <Alert kind="info">🔁 {num(d.recurring_journals_due)} قيد متكرر مستحق الترحيل — من صفحة المحاسبة ← قيود متكررة.</Alert>
-      )}
-      {isManager && d && (d.pending_journal_approvals ?? 0) > 0 && (
-        <Alert kind="info">⏳ {num(d.pending_journal_approvals)} قيد بانتظار اعتمادك — من صفحة المحاسبة ← القيود.</Alert>
-      )}
+
+      {/* 🔔 التنبيهات الذكية — مجمعة بمستويات خطورة وروابط مباشرة */}
+      {isManager && (alerts.data?.length ?? 0) > 0 && (() => {
+        const sevStyle: Record<string, { bg: string; fg: string; icon: string }> = {
+          danger: { bg: "#fee4e2", fg: "#b42318", icon: "⛔" },
+          warn: { bg: "#fff4d6", fg: "#9a6700", icon: "⚠️" },
+          info: { bg: "#eaf2fe", fg: "#1a5fc4", icon: "ℹ️" },
+        };
+        return (
+          <div className="card card-pad" style={{ marginBottom: 16 }} aria-label={t("dashboard.smartAlerts")}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
+              <h3 style={{ margin: 0, fontSize: 15 }}>🔔 {t("dashboard.smartAlerts")}</h3>
+              <span className="badge badge-pill badge-muted" style={{ fontSize: 12 }}>{alerts.data!.length}</span>
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              {alerts.data!.map((a, i) => {
+                const st = sevStyle[a.severity] ?? sevStyle.info;
+                return (
+                  <div
+                    key={`${a.kind}-${i}`}
+                    style={{
+                      display: "flex", alignItems: "center", gap: 10,
+                      padding: "8px 12px", borderRadius: 8, fontSize: 13.5,
+                      background: st.bg, color: st.fg, border: "1px solid rgba(0,0,0,0.08)",
+                    }}
+                  >
+                    <span aria-hidden="true">{st.icon}</span>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <b>{a.title}</b>
+                      {a.detail && <span style={{ opacity: 0.85 }}> — {a.detail}</span>}
+                    </div>
+                    {a.link && (
+                      <Link to={a.link} style={{ fontWeight: 700, whiteSpace: "nowrap", color: st.fg }}>
+                        {t("dashboard.viewAlert")} ←
+                      </Link>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* KPI Cards — مجمعة في مجموعات منطقية */}
       {isManager &&

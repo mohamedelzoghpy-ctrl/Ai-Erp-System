@@ -3,8 +3,8 @@ import { api, qs } from "../api";
 import { dayLabel, money, num } from "../format";
 import { useAction, useFetch } from "../hooks";
 import { useI18n } from "../i18n";
-import type { AgingReport, BalancesReport, DayTotal, InventoryValuationRow, LowStockItem, ProfitSummary, PurchasesSummary, SalesRep, SalesSummary, StockAnalyticsReport } from "../types";
-import { Alert, Empty, Loading, PageHeader } from "../ui";
+import type { AgingReport, BalancesReport, DayTotal, InventoryDetailRow, InventoryValuationRow, LowStockItem, Party, Product, ProfitSummary, PurchasesSummary, SalesRep, SalesSummary, StockAnalyticsReport, Warehouse } from "../types";
+import { Alert, Empty, Loading, Lookup, PageHeader } from "../ui";
 
 /** YYYY-MM-DD in the browser's local calendar (what the user sees), not UTC. */
 function isoDay(d: Date): string {
@@ -65,12 +65,72 @@ function RangeBar({ from, setFrom, to, setTo, preset, thisMonth }: ReturnType<ty
 export function ReportsSales() {
   const { t } = useI18n();
   const r = useReportRange();
+  // نفس أسلوب تقرير المشتريات: مبيعات/مرتجع مبيعات ← العميل ← المورد ← الصنف ← من تاريخ إلى تاريخ
+  const [kind, setKind] = useState<"sales" | "sales_returns">("sales");
+  const [customer, setCustomer] = useState<{ id: number; name: string } | null>(null);
+  const [supplier, setSupplier] = useState<{ id: number; name: string } | null>(null);
+  const [product, setProduct] = useState<Product | null>(null);
+  const isRet = kind === "sales_returns";
+  const salesFiltersLabel = [
+    isRet ? t("مرتجع مبيعات") : t("مبيعات"),
+    customer ? `${t("العميل")}: ${customer.name}` : "",
+    supplier ? `${t("المورد")}: ${supplier.name}` : "",
+    product ? `${t("الصنف")}: ${product.name}` : "",
+    `${t("من تاريخ")} ${r.from} — ${t("إلى تاريخ")} ${r.to}`,
+  ].filter(Boolean).join(" · ");
   return (
     <>
-      <PageHeader title={t("تقرير المبيعات")} />
-      <RangeBar {...r} />
+      <PageHeader title={isRet ? t("تقرير مرتجعات المبيعات") : t("تقرير المبيعات")} />
+      <div className="card card-pad range-bar" style={{ display: "flex", flexWrap: "wrap", gap: 14, alignItems: "center" }}>
+        <div className="range-presets" role="group" aria-label={t("تقرير المبيعات")}>
+          <button className={kind === "sales" ? "btn btn-sm btn-primary" : "btn btn-sm"} onClick={() => setKind("sales")}>
+            {t("مبيعات")}
+          </button>
+          <button className={isRet ? "btn btn-sm btn-primary" : "btn btn-sm"} onClick={() => setKind("sales_returns")}>
+            {t("مرتجع مبيعات")}
+          </button>
+        </div>
+        <label className="range-field">
+          <span className="field-label">{t("العميل")}</span>
+          <Lookup<{ id: number; name: string }> path="/customers" value={customer} onChange={setCustomer} label={(c) => c.name} placeholder={t("ابحث عن عميل…")} />
+        </label>
+        <label className="range-field">
+          <span className="field-label">{t("المورد")}</span>
+          <Lookup<{ id: number; name: string }> path="/suppliers" value={supplier} onChange={setSupplier} label={(s) => s.name} placeholder={t("ابحث عن مورد…")} />
+        </label>
+        <label className="range-field">
+          <span className="field-label">{t("الصنف")}</span>
+          <Lookup<Product>
+            path="/products"
+            params={{ is_active: true }}
+            value={product}
+            onChange={setProduct}
+            label={(p) => `${p.name} (${p.sku})`}
+            text={(p) => p.name}
+            placeholder={t("ابحث عن صنف…")}
+          />
+        </label>
+        <label className="range-field">
+          <span className="field-label">{t("من تاريخ")}</span>
+          <input type="date" value={r.from} max={r.to || undefined} onChange={(e) => r.setFrom(e.target.value)} />
+        </label>
+        <label className="range-field">
+          <span className="field-label">{t("إلى تاريخ")}</span>
+          <input type="date" value={r.to} min={r.from || undefined} onChange={(e) => r.setTo(e.target.value)} />
+        </label>
+        <div className="range-presets">
+          <button className="btn btn-sm" onClick={() => r.preset(7)}>{t("آخر 7 أيام")}</button>
+          <button className="btn btn-sm" onClick={() => r.preset(30)}>{t("آخر 30 يوماً")}</button>
+          <button className="btn btn-sm" onClick={() => r.preset(90)}>{t("آخر 90 يوماً")}</button>
+          <button className="btn btn-sm" onClick={r.thisMonth}>{t("هذا الشهر")}</button>
+        </div>
+      </div>
       <Alert>{r.download.error}</Alert>
-      {r.rangeValid ? <SalesTab from={r.from} to={r.to} onExport={r.exportFile} busy={r.download.busy} /> : <Alert>{t("اختر فترة صحيحة: تاريخ البداية يجب ألا يتجاوز تاريخ النهاية.")}</Alert>}
+      {r.rangeValid ? (
+        <SalesTab from={r.from} to={r.to} kind={kind} customerId={customer?.id} supplierId={supplier?.id} productId={product?.id} filtersLabel={salesFiltersLabel} onExport={r.exportFile} busy={r.download.busy} />
+      ) : (
+        <Alert>{t("اختر فترة صحيحة: تاريخ البداية يجب ألا يتجاوز تاريخ النهاية.")}</Alert>
+      )}
     </>
   );
 }
@@ -91,12 +151,66 @@ export function ReportsProfit() {
 export function ReportsPurchases() {
   const { t } = useI18n();
   const r = useReportRange();
+  // أدوات البحث بالترتيب: مشتريات/مرتجع مشتريات ← المورد ← الصنف ← من تاريخ إلى تاريخ
+  const [kind, setKind] = useState<"purchases" | "purchase_returns">("purchases");
+  const [supplier, setSupplier] = useState<Party | null>(null);
+  const [product, setProduct] = useState<Product | null>(null);
+  const isRet = kind === "purchase_returns";
+  const purchFiltersLabel = [
+    isRet ? t("مرتجع مشتريات") : t("مشتريات"),
+    supplier ? `${t("المورد")}: ${supplier.name}` : "",
+    product ? `${t("الصنف")}: ${product.name}` : "",
+    `${t("من تاريخ")} ${r.from} — ${t("إلى تاريخ")} ${r.to}`,
+  ].filter(Boolean).join(" · ");
   return (
     <>
-      <PageHeader title={t("تقرير المشتريات")} />
-      <RangeBar {...r} />
+      <PageHeader title={isRet ? t("تقرير مرتجعات المشتريات") : t("تقرير المشتريات")} />
+      <div className="card card-pad range-bar" style={{ display: "flex", flexWrap: "wrap", gap: 14, alignItems: "center" }}>
+        <div className="range-presets" role="group" aria-label={t("تقرير المشتريات")}>
+          <button className={kind === "purchases" ? "btn btn-sm btn-primary" : "btn btn-sm"} onClick={() => setKind("purchases")}>
+            {t("مشتريات")}
+          </button>
+          <button className={isRet ? "btn btn-sm btn-primary" : "btn btn-sm"} onClick={() => setKind("purchase_returns")}>
+            {t("مرتجع مشتريات")}
+          </button>
+        </div>
+        <label className="range-field">
+          <span className="field-label">{t("المورد")}</span>
+          <Lookup<Party> path="/suppliers" value={supplier} onChange={setSupplier} label={(s) => s.name} placeholder={t("ابحث عن مورد…")} />
+        </label>
+        <label className="range-field">
+          <span className="field-label">{t("الصنف")}</span>
+          <Lookup<Product>
+            path="/products"
+            params={{ is_active: true }}
+            value={product}
+            onChange={setProduct}
+            label={(p) => `${p.name} (${p.sku})`}
+            text={(p) => p.name}
+            placeholder={t("ابحث عن صنف…")}
+          />
+        </label>
+        <label className="range-field">
+          <span className="field-label">{t("من تاريخ")}</span>
+          <input type="date" value={r.from} max={r.to || undefined} onChange={(e) => r.setFrom(e.target.value)} />
+        </label>
+        <label className="range-field">
+          <span className="field-label">{t("إلى تاريخ")}</span>
+          <input type="date" value={r.to} min={r.from || undefined} onChange={(e) => r.setTo(e.target.value)} />
+        </label>
+        <div className="range-presets">
+          <button className="btn btn-sm" onClick={() => r.preset(7)}>{t("آخر 7 أيام")}</button>
+          <button className="btn btn-sm" onClick={() => r.preset(30)}>{t("آخر 30 يوماً")}</button>
+          <button className="btn btn-sm" onClick={() => r.preset(90)}>{t("آخر 90 يوماً")}</button>
+          <button className="btn btn-sm" onClick={r.thisMonth}>{t("هذا الشهر")}</button>
+        </div>
+      </div>
       <Alert>{r.download.error}</Alert>
-      {r.rangeValid ? <PurchasesTab range={r.range} from={r.from} to={r.to} onExport={r.exportFile} busy={r.download.busy} /> : <Alert>{t("اختر فترة صحيحة: تاريخ البداية يجب ألا يتجاوز تاريخ النهاية.")}</Alert>}
+      {r.rangeValid ? (
+        <PurchasesTab range={r.range} from={r.from} to={r.to} kind={kind} supplierId={supplier?.id} productId={product?.id} filtersLabel={purchFiltersLabel} onExport={r.exportFile} busy={r.download.busy} />
+      ) : (
+        <Alert>{t("اختر فترة صحيحة: تاريخ البداية يجب ألا يتجاوز تاريخ النهاية.")}</Alert>
+      )}
     </>
   );
 }
@@ -104,11 +218,56 @@ export function ReportsPurchases() {
 export function ReportsInventory() {
   const { t } = useI18n();
   const r = useReportRange();
+  // شريط البحث: المخزن / المورد / الصنف
+  const warehouses = useFetch(() => api.get<Warehouse[]>("/warehouses?limit=500"), "inv-wh");
+  const [warehouseId, setWarehouseId] = useState("");
+  const [supplier, setSupplier] = useState<Party | null>(null);
+  const [product, setProduct] = useState<Product | null>(null);
   return (
     <>
       <PageHeader title={t("تقرير المخزون")} />
+      <div className="card card-pad range-bar" style={{ display: "flex", flexWrap: "wrap", gap: 14, alignItems: "center" }}>
+        <label className="range-field">
+          <span className="field-label">{t("المخزن")}</span>
+          <select value={warehouseId} onChange={(e) => setWarehouseId(e.target.value)} aria-label={t("المخزن")}>
+            <option value="">{t("الكل")}</option>
+            {(warehouses.data ?? []).map((w) => (
+              <option key={w.id} value={w.id}>
+                {w.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="range-field">
+          <span className="field-label">{t("المورد")}</span>
+          <Lookup<Party> path="/suppliers" value={supplier} onChange={setSupplier} label={(s) => s.name} placeholder={t("ابحث عن مورد…")} />
+        </label>
+        <label className="range-field">
+          <span className="field-label">{t("الصنف")}</span>
+          <Lookup<Product>
+            path="/products"
+            params={{ is_active: true }}
+            value={product}
+            onChange={setProduct}
+            label={(p) => `${p.name} (${p.sku})`}
+            text={(p) => p.name}
+            placeholder={t("ابحث عن صنف…")}
+          />
+        </label>
+      </div>
       <Alert>{r.download.error}</Alert>
-      <InventoryTab onExport={r.exportFile} busy={r.download.busy} />
+      <InventoryTab
+        warehouseId={warehouseId ? Number(warehouseId) : undefined}
+        supplierId={supplier?.id}
+        productId={product?.id}
+        filtersLabel={
+          [warehouseId ? `${t("المخزن")}: ${(warehouses.data ?? []).find((w) => String(w.id) === warehouseId)?.name ?? ""}` : "",
+          supplier ? `${t("المورد")}: ${supplier.name}` : "",
+          product ? `${t("الصنف")}: ${product.name}` : ""].filter(Boolean).join(" · ") || undefined
+        }
+        onExport={r.exportFile}
+        busy={r.download.busy}
+      />
     </>
   );
 }
@@ -329,18 +488,13 @@ function RankTable({ title, headers, rows }: { title: string; headers: string[];
   );
 }
 
-function SalesTab({ from, to, onExport, busy }: Omit<TabProps, "range">) {
+function SalesTab({ from, to, kind, customerId, supplierId, productId, filtersLabel, onExport, busy }: Omit<TabProps, "range"> & { kind: "sales" | "sales_returns"; customerId?: number; supplierId?: number; productId?: number; filtersLabel?: string }) {
   const { t } = useI18n();
-  // classification filter options
-  const customers = useFetch(() => api.get<{ id: number; name: string }[]>("/customers?limit=500"), "sales-custs");
-  const suppliers = useFetch(() => api.get<{ id: number; name: string }[]>("/suppliers?limit=500"), "sales-sups");
-  const products = useFetch(() => api.get<{ id: number; name: string; sku: string }[]>("/products?limit=1000"), "sales-prods");
+  const isRet = kind === "sales_returns";
+  // classification filter options (العميل والمورد والصنف انتقلوا لشريط البحث أعلى الصفحة)
   const users = useFetch(() => api.get<{ id: number; username: string; full_name: string }[]>("/auth/users"), "sales-users");
   const reps = useFetch(() => api.get<SalesRep[]>("/reps"), "sales-reps");
 
-  const [customerId, setCustomerId] = useState("");
-  const [productId, setProductId] = useState("");
-  const [supplierId, setSupplierId] = useState("");
   const [userId, setUserId] = useState("");
   const [repId, setRepId] = useState("");
 
@@ -348,6 +502,7 @@ function SalesTab({ from, to, onExport, busy }: Omit<TabProps, "range">) {
     date_from: from,
     date_to: to,
     top: 10,
+    kind,
     ...(customerId ? { customer_id: customerId } : {}),
     ...(productId ? { product_id: productId } : {}),
     ...(supplierId ? { supplier_id: supplierId } : {}),
@@ -357,6 +512,55 @@ function SalesTab({ from, to, onExport, busy }: Omit<TabProps, "range">) {
   const data = useFetch(() => api.get<SalesSummary>(`/reports/sales-summary${fq}`), `sales${fq}`);
   const s = data.data;
   const avg = s && s.orders > 0 ? Number(s.total) / s.orders : 0;
+  const [printing, setPrinting] = useState(false);
+
+  // طباعة التقرير كاملًا (ملخص + سلسلة يومية + جداول) بنفس آلية الطباعة الموحدة
+  const printReport = () => {
+    if (!s) return;
+    setPrinting(true);
+    try {
+      const f = document.createElement("iframe"); f.style.cssText = "position:fixed;right:0;bottom:0;border:0;width:0;height:0;"; document.body.appendChild(f); const w = f.contentWindow;
+      if (!w) return;
+      const title = isRet ? t("تقرير مرتجعات المبيعات") : t("تقرير المبيعات");
+      w.document.write(`<!doctype html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"><title>${title}</title>
+        <style>
+          body { font-family: Tahoma, Arial, sans-serif; padding: 16px; }
+          h1 { text-align: center; font-size: 20px; }
+          h2 { text-align: center; font-weight: normal; font-size: 13px; color: #444; }
+          h3 { font-size: 14px; margin: 16px 0 6px; }
+          table { width: 100%; border-collapse: collapse; margin-top: 6px; }
+          th, td { border: 1px solid #999; padding: 5px 8px; text-align: center; font-size: 12px; }
+          th { background: #eee; }
+        </style></head><body>
+        <h1>${title}</h1>
+        ${filtersLabel ? `<h2>${filtersLabel}</h2>` : ""}
+        <h3>${t("الملخص")}</h3>
+        <table><tbody>
+          <tr><th>${isRet ? t("إجمالي مرتجعات المبيعات") : t("إجمالي المبيعات")}</th><td>${money(s.total)}</td></tr>
+          <tr><th>${isRet ? t("عدد المرتجعات") : t("عدد الأوامر المؤكدة")}</th><td>${num(s.orders)}</td></tr>
+          <tr><th>${isRet ? t("متوسط قيمة المرتجع") : t("متوسط قيمة الأمر")}</th><td>${money(avg)}</td></tr>
+        </tbody></table>
+        <h3>${isRet ? t("المرتجعات اليومية (حسب تاريخ الإرجاع)") : t("المبيعات اليومية")}</h3>
+        <table><thead><tr><th>${t("common.date") ?? "التاريخ"}</th><th>${isRet ? t("عدد المرتجعات") : t("الأوامر")}</th><th>${t("الإجمالي")}</th></tr></thead>
+        <tbody>${s.by_day.map((d) => `<tr><td>${d.day}</td><td>${num(d.orders)}</td><td>${money(d.total)}</td></tr>`).join("") || `<tr><td colspan="3">—</td></tr>`}</tbody></table>
+        <h3>${isRet ? t("الأكثر إرجاعًا") : t("الأكثر مبيعاً")}</h3>
+        <table><thead><tr><th>${t("الكود")}</th><th>${t("المنتج")}</th><th>${t("الكمية")}</th><th>${isRet ? t("قيمة المرتجع") : t("الإيراد")}</th></tr></thead>
+        <tbody>${s.top_products.map((p) => `<tr><td dir="ltr">${p.sku}</td><td>${p.name}</td><td>${num(p.quantity_sold)}</td><td>${money(p.revenue)}</td></tr>`).join("") || `<tr><td colspan="4">—</td></tr>`}</tbody></table>
+        <h3>${t("أفضل العملاء")}</h3>
+        <table><thead><tr><th>${t("العميل")}</th><th>${isRet ? t("عدد المرتجعات") : t("الأوامر")}</th><th>${t("الإجمالي")}</th></tr></thead>
+        <tbody>${s.by_customer.map((c) => `<tr><td>${c.customer_name}</td><td>${num(c.orders)}</td><td>${money(c.total)}</td></tr>`).join("") || `<tr><td colspan="3">—</td></tr>`}</tbody></table>
+        <h3>${t("المبيعات حسب الكاشير")}</h3>
+        <table><thead><tr><th>${t("الكاشير")}</th><th>${isRet ? t("عدد المرتجعات") : t("الأوامر")}</th><th>${t("الإجمالي")}</th></tr></thead>
+        <tbody>${s.by_cashier.map((c) => `<tr><td>${c.username ?? t("غير مسجّل")}</td><td>${num(c.orders)}</td><td>${money(c.total)}</td></tr>`).join("") || `<tr><td colspan="3">—</td></tr>`}</tbody></table>
+        <h3>${t("المبيعات حسب مورد الصنف")}</h3>
+        <table><thead><tr><th>${t("المورد")}</th><th>${isRet ? t("عدد المرتجعات") : t("الأوامر")}</th><th>${t("الإجمالي")}</th></tr></thead>
+        <tbody>${s.by_product_supplier.map((c) => `<tr><td>${c.supplier_name}</td><td>${num(c.orders)}</td><td>${money(c.total)}</td></tr>`).join("") || `<tr><td colspan="3">—</td></tr>`}</tbody></table>
+        </body></html>`);
+      w.document.close(); w.focus(); setTimeout(() => { try { w.print(); } catch { /* ignore */ } }, 400); w.addEventListener("afterprint", () => setTimeout(() => f.remove(), 500)); setTimeout(() => f.remove(), 120000);
+    } finally {
+      setPrinting(false);
+    }
+  };
 
   const Filter = ({ icon, label, value, onChange, options }: { icon: string; label: string; value: string; onChange: (v: string) => void; options: { id: number; label: string }[] }) => (
     <span className={`rf-pill${value ? " active" : ""}`}>
@@ -377,19 +581,19 @@ function SalesTab({ from, to, onExport, busy }: Omit<TabProps, "range">) {
     <>
       <div className="report-filters">
         <span className="rf-title">{t("🏷️ تصنيف التقرير")}</span>
-        <Filter icon="👤" label={t("العميل")} value={customerId} onChange={setCustomerId} options={(customers.data ?? []).map((c) => ({ id: c.id, label: c.name }))} />
-        <Filter icon="📦" label={t("الصنف")} value={productId} onChange={setProductId} options={(products.data ?? []).map((p) => ({ id: p.id, label: `${p.name} (${p.sku})` }))} />
-        <Filter icon="🏭" label={t("مورد الصنف")} value={supplierId} onChange={setSupplierId} options={(suppliers.data ?? []).map((x) => ({ id: x.id, label: x.name }))} />
         <Filter icon="🧾" label={t("البائع / المستخدم")} value={userId} onChange={setUserId} options={(users.data ?? []).map((u) => ({ id: u.id, label: u.full_name || u.username }))} />
         <Filter icon="🧑‍💼" label={t("المندوب")} value={repId} onChange={setRepId} options={(reps.data ?? []).map((r) => ({ id: r.id, label: r.name }))} />
-        <button type="button" className="rf-clear" onClick={() => { setCustomerId(""); setProductId(""); setSupplierId(""); setUserId(""); setRepId(""); }} disabled={!customerId && !productId && !supplierId && !userId && !repId}>
+        <button type="button" className="rf-clear" onClick={() => { setUserId(""); setRepId(""); }} disabled={!userId && !repId}>
           {t("✕ مسح التصنيف")}
         </button>
       </div>
       <div className="page-actions" style={{ marginBottom: 14 }}>
-        <ExportButton busy={busy} onClick={() => onExport(`/reports/sales-summary/xlsx${fq}`, `report-sales-${from}_${to}.xlsx`)}>
+        <ExportButton busy={busy} onClick={() => onExport(`/reports/sales-summary/xlsx${fq}`, `${isRet ? "report-sales-returns" : "report-sales"}-${from}_${to}.xlsx`)}>
           {t("تصدير Excel")}
         </ExportButton>
+        <button className="btn" disabled={printing || !s} onClick={printReport}>
+          {printing ? t("… جارٍ التجهيز") : t("🖨 طباعة")}
+        </button>
       </div>
       <Alert>{data.error}</Alert>
       {data.loading && !s ? (
@@ -398,31 +602,31 @@ function SalesTab({ from, to, onExport, busy }: Omit<TabProps, "range">) {
         s && (
           <>
             <div className="kpis">
-              <Kpi label={t("إجمالي المبيعات")} value={money(s.total)} />
-              <Kpi label={t("عدد الأوامر المؤكدة")} value={num(s.orders)} />
-              <Kpi label={t("متوسط قيمة الأمر")} value={money(avg)} />
+              <Kpi label={isRet ? t("إجمالي مرتجعات المبيعات") : t("إجمالي المبيعات")} value={money(s.total)} />
+              <Kpi label={isRet ? t("عدد المرتجعات") : t("عدد الأوامر المؤكدة")} value={num(s.orders)} />
+              <Kpi label={isRet ? t("متوسط قيمة المرتجع") : t("متوسط قيمة الأمر")} value={money(avg)} />
             </div>
-            <DailyBars series={s.by_day} label={t("المبيعات اليومية")} />
+            <DailyBars series={s.by_day} label={isRet ? t("المرتجعات اليومية (حسب تاريخ الإرجاع)") : t("المبيعات اليومية")} />
             <div className="grid-2">
               <RankTable
-                title={t("الأكثر مبيعاً")}
-                headers={[t("المنتج"), t("الكمية"), t("الإيراد")]}
+                title={isRet ? t("الأكثر إرجاعًا") : t("الأكثر مبيعاً")}
+                headers={[t("المنتج"), t("الكمية"), isRet ? t("قيمة المرتجع") : t("الإيراد")]}
                 rows={s.top_products.map((p) => [`${p.name} (${p.sku})`, num(p.quantity_sold), money(p.revenue)])}
               />
               <RankTable
                 title={t("أفضل العملاء")}
-                headers={[t("العميل"), t("الأوامر"), t("الإجمالي")]}
+                headers={[t("العميل"), isRet ? t("عدد المرتجعات") : t("الأوامر"), t("الإجمالي")]}
                 rows={s.by_customer.map((c) => [c.customer_name, num(c.orders), money(c.total)])}
               />
             </div>
             <RankTable
               title={t("المبيعات حسب الكاشير")}
-              headers={[t("الكاشير"), t("الأوامر"), t("الإجمالي")]}
+              headers={[t("الكاشير"), isRet ? t("عدد المرتجعات") : t("الأوامر"), t("الإجمالي")]}
               rows={s.by_cashier.map((c) => [c.username ?? t("غير مسجّل"), num(c.orders), money(c.total)])}
             />
             <RankTable
               title={t("المبيعات حسب مورد الصنف")}
-              headers={[t("المورد"), t("الأوامر"), t("الإجمالي")]}
+              headers={[t("المورد"), isRet ? t("عدد المرتجعات") : t("الأوامر"), t("الإجمالي")]}
               rows={s.by_product_supplier.map((c) => [c.supplier_name, num(c.orders), money(c.total)])}
             />
           </>
@@ -473,19 +677,67 @@ function ProfitTab({ range, from, to, onExport, busy }: TabProps) {
   );
 }
 
-function PurchasesTab({ range, from, to, onExport, busy }: TabProps) {
+function PurchasesTab({ from, to, kind, supplierId, productId, filtersLabel, onExport, busy }: TabProps & { kind: "purchases" | "purchase_returns"; supplierId?: number; productId?: number; filtersLabel?: string }) {
   const { t } = useI18n();
-  const q = qs({ date_from: from, date_to: to, top: 10 });
+  const isRet = kind === "purchase_returns";
+  const q = qs({ date_from: from, date_to: to, top: 10, kind, supplier_id: supplierId, product_id: productId });
   const data = useFetch(() => api.get<PurchasesSummary>(`/reports/purchases-summary${q}`), `purch${q}`);
   const s = data.data;
   const avg = s && s.orders > 0 ? Number(s.total) / s.orders : 0;
+  const xlsxQ = qs({ date_from: from, date_to: to, top: 50, kind, supplier_id: supplierId, product_id: productId });
+  const [printing, setPrinting] = useState(false);
+
+  // طباعة التقرير كاملًا (ملخص + سلسلة يومية + جداول) بنفس آلية الطباعة الموحدة
+  const printReport = () => {
+    if (!s) return;
+    setPrinting(true);
+    try {
+      const f = document.createElement("iframe"); f.style.cssText = "position:fixed;right:0;bottom:0;border:0;width:0;height:0;"; document.body.appendChild(f); const w = f.contentWindow;
+      if (!w) return;
+      const title = isRet ? t("تقرير مرتجعات المشتريات") : t("تقرير المشتريات");
+      w.document.write(`<!doctype html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"><title>${title}</title>
+        <style>
+          body { font-family: Tahoma, Arial, sans-serif; padding: 16px; }
+          h1 { text-align: center; font-size: 20px; }
+          h2 { text-align: center; font-weight: normal; font-size: 13px; color: #444; }
+          h3 { font-size: 14px; margin: 16px 0 6px; }
+          table { width: 100%; border-collapse: collapse; margin-top: 6px; }
+          th, td { border: 1px solid #999; padding: 5px 8px; text-align: center; font-size: 12px; }
+          th { background: #eee; }
+        </style></head><body>
+        <h1>${title}</h1>
+        ${filtersLabel ? `<h2>${filtersLabel}</h2>` : ""}
+        <h3>${t("الملخص")}</h3>
+        <table><tbody>
+          <tr><th>${isRet ? t("إجمالي مرتجعات المشتريات") : t("إجمالي المشتريات")}</th><td>${money(s.total)}</td></tr>
+          <tr><th>${isRet ? t("عدد المرتجعات") : t("عدد الأوامر المستلمة")}</th><td>${num(s.orders)}</td></tr>
+          <tr><th>${isRet ? t("متوسط قيمة المرتجع") : t("متوسط قيمة الأمر")}</th><td>${money(avg)}</td></tr>
+        </tbody></table>
+        <h3>${isRet ? t("المرتجعات اليومية (حسب تاريخ الإرجاع)") : t("المشتريات اليومية (حسب تاريخ الاستلام)")}</h3>
+        <table><thead><tr><th>${t("common.date") ?? "التاريخ"}</th><th>${isRet ? t("عدد المرتجعات") : t("الأوامر")}</th><th>${t("الإجمالي")}</th></tr></thead>
+        <tbody>${s.by_day.map((d) => `<tr><td>${d.day}</td><td>${num(d.orders)}</td><td>${money(d.total)}</td></tr>`).join("") || `<tr><td colspan="3">—</td></tr>`}</tbody></table>
+        <h3>${isRet ? t("الأكثر إرجاعًا") : t("الأكثر شراءً")}</h3>
+        <table><thead><tr><th>${t("الكود")}</th><th>${t("المنتج")}</th><th>${isRet ? t("الكمية المرتجعة") : t("الكمية")}</th><th>${t("الإنفاق")}</th></tr></thead>
+        <tbody>${s.top_products.map((p) => `<tr><td dir="ltr">${p.sku}</td><td>${p.name}</td><td>${num(p.quantity_bought)}</td><td>${money(p.spend)}</td></tr>`).join("") || `<tr><td colspan="4">—</td></tr>`}</tbody></table>
+        <h3>${t("أكبر الموردين")}</h3>
+        <table><thead><tr><th>${t("المورد")}</th><th>${isRet ? t("عدد المرتجعات") : t("الأوامر")}</th><th>${t("الإجمالي")}</th></tr></thead>
+        <tbody>${s.by_supplier.map((x) => `<tr><td>${x.supplier_name}</td><td>${num(x.orders)}</td><td>${money(x.total)}</td></tr>`).join("") || `<tr><td colspan="3">—</td></tr>`}</tbody></table>
+        </body></html>`);
+      w.document.close(); w.focus(); setTimeout(() => { try { w.print(); } catch { /* ignore */ } }, 400); w.addEventListener("afterprint", () => setTimeout(() => f.remove(), 500)); setTimeout(() => f.remove(), 120000);
+    } finally {
+      setPrinting(false);
+    }
+  };
 
   return (
     <>
       <div className="page-actions" style={{ marginBottom: 14 }}>
-        <ExportButton busy={busy} onClick={() => onExport(`/reports/purchases-summary/xlsx${range}`, `report-purchases-${from}_${to}.xlsx`)}>
+        <ExportButton busy={busy} onClick={() => onExport(`/reports/purchases-summary/xlsx${xlsxQ}`, `${isRet ? "report-purchase-returns" : "report-purchases"}-${from}_${to}.xlsx`)}>
           {t("تصدير Excel")}
         </ExportButton>
+        <button className="btn" disabled={printing || !s} onClick={printReport}>
+          {printing ? t("… جارٍ التجهيز") : t("🖨 طباعة")}
+        </button>
       </div>
       <Alert>{data.error}</Alert>
       {data.loading && !s ? (
@@ -494,20 +746,20 @@ function PurchasesTab({ range, from, to, onExport, busy }: TabProps) {
         s && (
           <>
             <div className="kpis">
-              <Kpi label={t("إجمالي المشتريات")} value={money(s.total)} />
-              <Kpi label={t("عدد الأوامر المستلمة")} value={num(s.orders)} />
-              <Kpi label={t("متوسط قيمة الأمر")} value={money(avg)} />
+              <Kpi label={isRet ? t("إجمالي مرتجعات المشتريات") : t("إجمالي المشتريات")} value={money(s.total)} />
+              <Kpi label={isRet ? t("عدد المرتجعات") : t("عدد الأوامر المستلمة")} value={num(s.orders)} />
+              <Kpi label={isRet ? t("متوسط قيمة المرتجع") : t("متوسط قيمة الأمر")} value={money(avg)} />
             </div>
-            <DailyBars series={s.by_day} label={t("المشتريات اليومية (حسب تاريخ الاستلام)")} />
+            <DailyBars series={s.by_day} label={isRet ? t("المرتجعات اليومية (حسب تاريخ الإرجاع)") : t("المشتريات اليومية (حسب تاريخ الاستلام)")} />
             <div className="grid-2">
               <RankTable
-                title={t("الأكثر شراءً")}
-                headers={[t("المنتج"), t("الكمية"), t("الإنفاق")]}
+                title={isRet ? t("الأكثر إرجاعًا") : t("الأكثر شراءً")}
+                headers={[t("المنتج"), isRet ? t("الكمية المرتجعة") : t("الكمية"), t("الإنفاق")]}
                 rows={s.top_products.map((p) => [`${p.name} (${p.sku})`, num(p.quantity_bought), money(p.spend)])}
               />
               <RankTable
                 title={t("أكبر الموردين")}
-                headers={[t("المورد"), t("الأوامر"), t("الإجمالي")]}
+                headers={[t("المورد"), isRet ? t("عدد المرتجعات") : t("الأوامر"), t("الإجمالي")]}
                 rows={s.by_supplier.map((x) => [x.supplier_name, num(x.orders), money(x.total)])}
               />
             </div>
@@ -518,12 +770,108 @@ function PurchasesTab({ range, from, to, onExport, busy }: TabProps) {
   );
 }
 
-function InventoryTab({ onExport, busy }: { onExport: (path: string, name: string) => void; busy: boolean }) {
+function InventoryTab({ warehouseId, supplierId, productId, filtersLabel, onExport, busy }: { warehouseId?: number; supplierId?: number; productId?: number; filtersLabel?: string; onExport: (path: string, name: string) => void; busy: boolean }) {
   const { t } = useI18n();
+  const hasFilters = warehouseId != null || supplierId != null || productId != null;
   const valuation = useFetch(() => api.get<InventoryValuationRow[]>("/reports/inventory-valuation"), "inv-val");
   const low = useFetch(() => api.get<LowStockItem[]>("/reports/low-stock"), "inv-low");
+  // عند تفعيل أي فلتر: نجيب الصفوف التفصيلية (صنف × مخزن) المطابقة
+  const detail = useFetch(
+    () =>
+      hasFilters
+        ? api.get<InventoryDetailRow[]>(`/reports/inventory-valuation/detail${qs({ warehouse_id: warehouseId, supplier_id: supplierId, product_id: productId })}`)
+        : Promise.resolve([]),
+    `inv-detail-${warehouseId ?? 0}-${supplierId ?? 0}-${productId ?? 0}`,
+  );
   const totalCost = (valuation.data ?? []).reduce((s, r) => s + Number(r.cost_value), 0);
   const totalSale = (valuation.data ?? []).reduce((s, r) => s + Number(r.sale_value), 0);
+  const dRows = detail.data ?? [];
+  const dCost = dRows.reduce((s, r) => s + r.cost_value, 0);
+  const dSale = dRows.reduce((s, r) => s + r.sale_value, 0);
+  const [printing, setPrinting] = useState(false);
+
+  // طباعة التقرير (الملخص العام أو التفاصيل المفلترة) بنفس آلية الطباعة الموحدة
+  const printReport = () => {
+    setPrinting(true);
+    try {
+      const f = document.createElement("iframe"); f.style.cssText = "position:fixed;right:0;bottom:0;border:0;width:0;height:0;"; document.body.appendChild(f); const w = f.contentWindow;
+      if (!w) return;
+      const title = t("تقرير المخزون");
+      const kpis = hasFilters
+        ? `<tr><th>${t("قيمة المخزون بالتكلفة")}</th><td>${money(dCost)}</td></tr>
+           <tr><th>${t("قيمة المخزون بسعر البيع")}</th><td>${money(dSale)}</td></tr>
+           <tr><th>${t("هامش محتمل: ")}</th><td>${money(dSale - dCost)}</td></tr>
+           <tr><th>${t("عدد السجلات")}</th><td>${num(dRows.length)}</td></tr>`
+        : `<tr><th>${t("قيمة المخزون بالتكلفة")}</th><td>${money(totalCost)}</td></tr>
+           <tr><th>${t("قيمة المخزون بسعر البيع")}</th><td>${money(totalSale)}</td></tr>
+           <tr><th>${t("هامش محتمل: ")}</th><td>${money(totalSale - totalCost)}</td></tr>
+           <tr><th>${t("منتجات تحت حد الطلب")}</th><td>${num(low.data?.length ?? 0)}</td></tr>`;
+      const body = hasFilters
+        ? `<h3>${t("تفاصيل المخزون")}</h3>
+           <table><thead><tr><th>${t("الصنف")}</th><th>${t("المخزن")}</th><th>${t("الكمية")}</th><th>${t("التكلفة")}</th><th>${t("سعر البيع")}</th><th>${t("قيمة التكلفة")}</th><th>${t("قيمة البيع")}</th></tr></thead>
+           <tbody>${dRows.map((r) => `<tr><td>${r.name} <span dir="ltr">(${r.sku})</span></td><td>${r.warehouse_name}</td><td>${num(r.quantity)}</td><td>${money(r.cost_price)}</td><td>${money(r.sale_price)}</td><td>${money(r.cost_value)}</td><td>${money(r.sale_value)}</td></tr>`).join("") || `<tr><td colspan="7">—</td></tr>`}</tbody></table>`
+        : `<h3>${t("قيمة المخزون لكل مخزن")}</h3>
+           <table><thead><tr><th>${t("المخزن")}</th><th>${t("الوحدات")}</th><th>${t("بالتكلفة")}</th><th>${t("بسعر البيع")}</th></tr></thead>
+           <tbody>${(valuation.data ?? []).map((r) => `<tr><td>${r.warehouse_name ?? t("بدون مخزن")}</td><td>${num(r.units)}</td><td>${money(r.cost_value)}</td><td>${money(r.sale_value)}</td></tr>`).join("") || `<tr><td colspan="4">—</td></tr>`}</tbody></table>
+           <h3>${t("نقص المخزون")}</h3>
+           <table><thead><tr><th>${t("المنتج")}</th><th>${t("المتاح")}</th><th>${t("حد الطلب")}</th><th>${t("العجز")}</th></tr></thead>
+           <tbody>${(low.data ?? []).map((p) => `<tr><td>${p.name} <span dir="ltr">(${p.sku})</span></td><td>${num(p.quantity)}</td><td>${num(p.reorder_level)}</td><td>${num(p.shortfall)}</td></tr>`).join("") || `<tr><td colspan="4">—</td></tr>`}</tbody></table>`;
+      w.document.write(`<!doctype html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"><title>${title}</title>
+        <style>
+          body { font-family: Tahoma, Arial, sans-serif; padding: 16px; }
+          h1 { text-align: center; font-size: 20px; }
+          h2 { text-align: center; font-weight: normal; font-size: 13px; color: #444; }
+          h3 { font-size: 14px; margin: 16px 0 6px; }
+          table { width: 100%; border-collapse: collapse; margin-top: 6px; }
+          th, td { border: 1px solid #999; padding: 5px 8px; text-align: center; font-size: 12px; }
+          th { background: #eee; }
+        </style></head><body>
+        <h1>${title}</h1>
+        ${filtersLabel && hasFilters ? `<h2>${filtersLabel}</h2>` : ""}
+        <h3>${t("الملخص")}</h3>
+        <table><tbody>${kpis}</tbody></table>
+        ${body}
+        </body></html>`);
+      w.document.close(); w.focus(); setTimeout(() => { try { w.print(); } catch { /* ignore */ } }, 400); w.addEventListener("afterprint", () => setTimeout(() => f.remove(), 500)); setTimeout(() => f.remove(), 120000);
+    } finally {
+      setPrinting(false);
+    }
+  };
+
+  if (hasFilters) {
+    return (
+      <>
+        <div className="page-actions" style={{ marginBottom: 14 }}>
+          <ExportButton busy={busy} onClick={() => onExport("/reports/inventory-valuation/xlsx", "report-inventory-valuation.xlsx")}>
+            {t("تصدير قيمة المخزون Excel")}
+          </ExportButton>
+          <ExportButton busy={busy} onClick={() => onExport("/reports/low-stock/xlsx", "report-low-stock.xlsx")}>
+            {t("تصدير النقص Excel")}
+          </ExportButton>
+          <button className="btn" disabled={printing} onClick={printReport}>
+            {printing ? t("… جارٍ التجهيز") : t("🖨 طباعة")}
+          </button>
+        </div>
+        <Alert>{detail.error}</Alert>
+        {detail.loading ? (
+          <Loading />
+        ) : (
+          <>
+            <div className="kpis">
+              <Kpi label={t("قيمة المخزون بالتكلفة")} value={money(dCost)} />
+              <Kpi label={t("قيمة المخزون بسعر البيع")} value={money(dSale)} sub={`${t("هامش محتمل: ")}${money(dSale - dCost)}`} />
+              <Kpi label={t("عدد السجلات")} value={num(dRows.length)} />
+            </div>
+            <RankTable
+              title={t("تفاصيل المخزون")}
+              headers={[t("الصنف"), t("المخزن"), t("الكمية"), t("التكلفة"), t("سعر البيع"), t("قيمة التكلفة"), t("قيمة البيع")]}
+              rows={dRows.map((r) => [`${r.name} (${r.sku})`, r.warehouse_name, num(r.quantity), money(r.cost_price), money(r.sale_price), money(r.cost_value), money(r.sale_value)])}
+            />
+          </>
+        )}
+      </>
+    );
+  }
 
   return (
     <>
@@ -534,6 +882,9 @@ function InventoryTab({ onExport, busy }: { onExport: (path: string, name: strin
         <ExportButton busy={busy} onClick={() => onExport("/reports/low-stock/xlsx", "report-low-stock.xlsx")}>
           {t("تصدير النقص Excel")}
         </ExportButton>
+        <button className="btn" disabled={printing} onClick={printReport}>
+          {printing ? t("… جارٍ التجهيز") : t("🖨 طباعة")}
+        </button>
       </div>
       <Alert>{valuation.error || low.error}</Alert>
       {valuation.loading && !valuation.data ? (

@@ -1,11 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useAuth } from "./auth";
 import { useI18n } from "./i18n";
 import { dateTime, roleLabel } from "./format";
 import CompanyAdmin from "./pages/CompanyAdmin";
-import { Modal } from "./ui";
-import { api } from "./api";
+import { Empty, Modal } from "./ui";import { api } from "./api";
 import { useFetch } from "./hooks";
 import type { Company } from "./types";
 
@@ -25,6 +24,29 @@ export default function Layout() {
   })();
   const showCompanySwitch = isPlatformAdmin || (companies.data?.length ?? 0) > 1;
   const [companyAdminOpen, setCompanyAdminOpen] = useState(false);
+  // الوضع الداكن: تبديل يُطبَّق فورًا ويُحفظ في المتصفح
+  const [theme, setTheme] = useState<"light" | "dark">(() => (document.documentElement.dataset.theme === "dark" ? "dark" : "light"));
+  const toggleTheme = () => {
+    const next = theme === "dark" ? "light" : "dark";
+    document.documentElement.dataset.theme = next;
+    localStorage.setItem("theme", next);
+    setTheme(next);
+  };
+  // ==== بحث سريع Ctrl+K: لوحة تنقل فوري بين كل الشاشات المسموح بها ====
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteQuery, setPaletteQuery] = useState("");
+  const [paletteIndex, setPaletteIndex] = useState(0);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && (e.key === "k" || e.key === "K")) {
+        e.preventDefault();
+        setPaletteOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  const closePalette = () => { setPaletteOpen(false); setPaletteQuery(""); setPaletteIndex(0); };
   // رسالة ترحيب للموظف بعد تسجيل الدخول — تظهر مرة واحدة لكل جلسة دخول ثم تختفي.
   const [welcome, setWelcome] = useState(false);
   useEffect(() => {
@@ -97,6 +119,7 @@ export default function Layout() {
       title: t("nav.manufacturing"),
       items: [
         { to: "/boms", label: t("nav.boms"), perm: "manufacturing.bom.view" },
+        { to: "/mrp", label: t("تخطيط الاحتياجات (MRP)"), perm: "manufacturing.bom.view" },
         { to: "/production-orders", label: t("nav.productionOrders"), perm: "manufacturing.order.view" },
         { to: "/work-centers", label: t("مراكز العمل"), perm: "manufacturing.work_center.view" },
         { to: "/quality", label: t("nav.quality"), perm: "manufacturing.quality.view" },
@@ -175,6 +198,23 @@ export default function Layout() {
       { to: "/data-io/warehouses", label: t("nav.reports.dataioWarehouses"), perm: "admin.dataio.history" },
     ],
   });
+
+  // ==== عناصر لوحة البحث السريع: كل الشاشات المسموح بها لصلاحيات المستخدم ====
+  const paletteItems = useMemo(
+    () =>
+      navSections.flatMap((sec) =>
+        sec.items
+          .filter((it) => can(it.perm))
+          .map((it) => ({ to: it.to, label: it.label, section: sec.title })),
+      ),
+    // navSections تُبنى من الصلاحيات — إعادة الحساب مع تغيّرها مقصود
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [can, t, lang],
+  );
+  const pq = paletteQuery.trim().toLowerCase();
+  const paletteResults = pq
+    ? paletteItems.filter((it) => it.label.toLowerCase().includes(pq) || it.section.toLowerCase().includes(pq) || it.to.toLowerCase().includes(pq))
+    : paletteItems;
 
   const section = (key: string, title: string, children: React.ReactNode) => (
     <>
@@ -280,6 +320,24 @@ export default function Layout() {
             </a>
           )}
           <NotifBell />
+          <button
+            type="button"
+            className="btn-company"
+            onClick={() => setPaletteOpen(true)}
+            title={t("بحث سريع") + " (Ctrl+K)"}
+            aria-label={t("بحث سريع")}
+          >
+            <span aria-hidden="true">⌨️</span>
+          </button>
+          <button
+            type="button"
+            className="btn-company"
+            onClick={toggleTheme}
+            title={theme === "dark" ? t("الوضع الفاتح") : t("الوضع الداكن")}
+            aria-label={theme === "dark" ? t("الوضع الفاتح") : t("الوضع الداكن")}
+          >
+            <span aria-hidden="true">{theme === "dark" ? "☀️" : "🌙"}</span>
+          </button>
           {showCompanySwitch && (
             <button type="button" className="btn-company" onClick={() => navigate("/switch-company")} title={t("nav.switchCompany")}>
               <span className="co-swap" aria-hidden="true">⇄</span>
@@ -325,6 +383,59 @@ export default function Layout() {
               navigate("/");
             }}
           />
+        </Modal>
+      )}
+      {paletteOpen && (
+        <Modal title={t("بحث سريع")} onClose={closePalette}>
+          <input
+            autoFocus
+            value={paletteQuery}
+            onChange={(e) => { setPaletteQuery(e.target.value); setPaletteIndex(0); }}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowDown") {
+                e.preventDefault();
+                setPaletteIndex((i) => Math.min(i + 1, Math.max(paletteResults.length - 1, 0)));
+              } else if (e.key === "ArrowUp") {
+                e.preventDefault();
+                setPaletteIndex((i) => Math.max(i - 1, 0));
+              } else if (e.key === "Enter" && paletteResults[paletteIndex]) {
+                navigate(paletteResults[paletteIndex].to);
+                closePalette();
+              }
+            }}
+            placeholder={t("اكتب اسم شاشة للتنقل السريع…")}
+            style={{ width: "100%", marginBottom: 10 }}
+            aria-label={t("بحث سريع")}
+          />
+          <div style={{ maxHeight: 320, overflowY: "auto", display: "flex", flexDirection: "column", gap: 2 }}>
+            {paletteResults.length === 0 ? (
+              <Empty>{t("لا نتائج مطابقة")}</Empty>
+            ) : (
+              paletteResults.map((it, i) => (
+                <button
+                  key={it.to}
+                  type="button"
+                  onClick={() => { navigate(it.to); closePalette(); }}
+                  onMouseEnter={() => setPaletteIndex(i)}
+                  style={{
+                    display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10,
+                    padding: "8px 12px", borderRadius: 8, border: "1px solid " + (i === paletteIndex ? "var(--primary)" : "var(--border)"),
+                    background: i === paletteIndex ? "var(--surface-2)" : "transparent",
+                    color: "var(--text)", cursor: "pointer", textAlign: "right", width: "100%",
+                  }}
+                >
+                  <span style={{ fontWeight: 600 }}>{it.label}</span>
+                  <small style={{ color: "var(--muted)" }}>{it.section}</small>
+                </button>
+              ))
+            )}
+          </div>
+          <div style={{ marginTop: 12, paddingTop: 10, borderTop: "1px solid var(--border)", fontSize: 12, color: "var(--muted)", display: "flex", flexDirection: "column", gap: 4 }}>
+            <b style={{ color: "var(--text)" }}>{t("اختصارات لوحة المفاتيح")}</b>
+            <span>⌨️ Ctrl+K — {t("بحث سريع")}</span>
+            <span>Esc — {t("إغلاق النوافذ")}</span>
+            <span>🖥️ {t("في نقاط البيع")}: F2 {t("بحث")} · F4 {t("حفظ")} · F8 {t("تفريغ السلة")}</span>
+          </div>
         </Modal>
       )}
     </div>

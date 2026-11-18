@@ -369,11 +369,25 @@ export default function Transfers() {
   const { isManager, user } = useAuth();
   const { t } = useI18n();
   const [statusFilter, setStatusFilter] = useState(searchParams.get("status") ?? "");
+  // فلاتر البحث: من مخزن / إلى مخزن / من تاريخ إلى تاريخ
+  const [fromWh, setFromWh] = useState("");
+  const [toWh, setToWh] = useState("");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+  const [printing, setPrinting] = useState(false);
+  const warehouses = useFetch(() => api.get<Warehouse[]>("/warehouses?limit=500"), "tr-wh-list");
+  const whList = warehouses.data ?? [];
   // keep URL in sync when filter changes
   // (simple: update on change)
   const pending = useFetch(() => (isManager ? api.get<{ count: number }>("/stock-transfers/pending-count") : Promise.resolve({ count: 0 })), "pending-transfers");
   const pendingCount = pending.data?.count ?? 0;
-  const list = usePagedList<StockTransfer>("/stock-transfers", { status: statusFilter || undefined });
+  const list = usePagedList<StockTransfer>("/stock-transfers", {
+    status: statusFilter || undefined,
+    from_warehouse_id: fromWh || undefined,
+    to_warehouse_id: toWh || undefined,
+    date_from: dateFrom || undefined,
+    date_to: dateTo || undefined,
+  });
   const [creating, setCreating] = useState(false);
   const [view, setView] = useState<StockTransfer | null>(null);
   const [editing, setEditing] = useState<StockTransfer | null>(null);
@@ -411,6 +425,18 @@ export default function Transfers() {
     });
   };
 
+  const statusLabelOf = (s: StockTransfer["status"]) => {
+    const map: Record<string, string> = {
+      pending: t("transfers.pending"),
+      in_transit: t("في الطريق"),
+      completed: t("مكتمل"),
+      approved: t("transfers.approved"),
+      rejected: t("transfers.rejected"),
+      cancelled: t("ملغي"),
+    };
+    return map[s] ?? s;
+  };
+
   const statusBadge = (s: StockTransfer["status"]) => {
     const map: Record<string, { label: string; cls: string }> = {
       pending: { label: t("transfers.pending"), cls: "badge badge-warn" },
@@ -422,6 +448,61 @@ export default function Transfers() {
     };
     const v = map[s] ?? { label: s, cls: "badge" };
     return <span className={v.cls}>{v.label}</span>;
+  };
+
+  // طباعة القائمة الحالية بكل فلاترها (يجلب حتى 1000 تحويل مطابق)
+  const printList = async () => {
+    setPrinting(true);
+    try {
+      const sp = new URLSearchParams();
+      if (statusFilter) sp.set("status", statusFilter);
+      if (fromWh) sp.set("from_warehouse_id", fromWh);
+      if (toWh) sp.set("to_warehouse_id", toWh);
+      if (dateFrom) sp.set("date_from", dateFrom);
+      if (dateTo) sp.set("date_to", dateTo);
+      sp.set("limit", "1000");
+      const rows = await api.get<StockTransfer[]>(`/stock-transfers?${sp.toString()}`);
+      const whName = (id: string) => whList.find((w) => String(w.id) === id)?.name ?? "—";
+      const bits: string[] = [];
+      if (statusFilter) bits.push(t("transfers.status") + ": " + statusLabelOf(statusFilter as StockTransfer["status"]));
+      if (fromWh) bits.push(t("transfers.from") + ": " + whName(fromWh));
+      if (toWh) bits.push(t("transfers.to") + ": " + whName(toWh));
+      if (dateFrom) bits.push(t("من تاريخ") + " " + dateFrom);
+      if (dateTo) bits.push(t("إلى تاريخ") + " " + dateTo);
+      const rowsHtml = rows.map((trf) => `
+            <tr>
+              <td>TR-${trf.id}</td>
+              <td>${dateTime(trf.created_at)}</td>
+              <td>${trf.from_warehouse_name}</td>
+              <td>${trf.to_warehouse_name}</td>
+              <td class="num">${num(trf.items.length)}</td>
+              <td>${statusLabelOf(trf.status)}</td>
+              <td>${trf.username ?? "—"}</td>
+            </tr>`).join("");
+      const f = document.createElement("iframe"); f.style.cssText = "position:fixed;right:0;bottom:0;border:0;width:0;height:0;"; document.body.appendChild(f); const w = f.contentWindow;
+      if (!w) return;
+      w.document.write(`<!doctype html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"><title>${t("transfers.title")}</title>
+            <style>
+              body { font-family: Tahoma, Arial, sans-serif; padding: 16px; }
+              h1 { text-align: center; font-size: 20px; }
+              h2 { text-align: center; font-weight: normal; font-size: 13px; color: #444; }
+              table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+              th, td { border: 1px solid #999; padding: 6px 8px; text-align: center; font-size: 12px; }
+              th { background: #eee; }
+            </style></head><body>
+            <h1>${t("transfers.title")}</h1>
+            ${bits.length ? `<h2>${bits.join(" · ")}</h2>` : ""}
+            <table>
+              <thead><tr>
+                <th>number</th><th>${t("common.date") ?? "التاريخ"}</th><th>${t("transfers.from")}</th><th>${t("transfers.to")}</th><th>${t("transfers.items")}</th><th>${t("transfers.status")}</th><th>${t("transfers.user")}</th>
+              </tr></thead>
+              <tbody>${rowsHtml || `<tr><td colspan="7">—</td></tr>`}</tbody>
+            </table>
+            </body></html>`);
+      w.document.close(); w.focus(); setTimeout(() => { try { w.print(); } catch { /* ignore */ } }, 400); w.addEventListener("afterprint", () => setTimeout(() => f.remove(), 500)); setTimeout(() => f.remove(), 120000);
+    } finally {
+      setPrinting(false);
+    }
   };
 
   return (
@@ -457,9 +538,12 @@ export default function Transfers() {
         <button className="btn btn-primary" onClick={() => setCreating(true)}>
           {t("transfers.new")}
         </button>
+        <button className="btn" disabled={printing} onClick={() => void printList()}>
+          {printing ? t("… جارٍ التجهيز") : t("🖨 طباعة")}
+        </button>
       </PageHeader>
       <Alert>{list.error || act.error}</Alert>
-      <div className="toolbar page-actions" style={{ marginBottom: 14 }}>
+      <div className="toolbar page-actions transfers-toolbar" style={{ marginBottom: 14 }}>
         <select value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setSearchParams(e.target.value ? { status: e.target.value } : {}); }} aria-label={t("transfers.status")}>
           <option value="">{t("transfers.allStatuses")}</option>
           <option value="pending">{t("transfers.pending")}</option>
@@ -469,6 +553,22 @@ export default function Transfers() {
           <option value="rejected">{t("transfers.rejected")}</option>
           <option value="cancelled">{t("ملغي")}</option>
         </select>
+        <select value={fromWh} onChange={(e) => setFromWh(e.target.value)} aria-label={t("transfers.from") + " " + t("common.warehouse")}>
+          <option value="">{t("transfers.from")} {t("common.warehouse")}</option>
+          {whList.filter((w) => !w.is_transit).map((w) => (
+            <option key={w.id} value={w.id}>{w.name}</option>
+          ))}
+        </select>
+        <select value={toWh} onChange={(e) => setToWh(e.target.value)} aria-label={t("إلى مخزن")}>
+          <option value="">{t("إلى مخزن")}</option>
+          {whList.filter((w) => !w.is_transit).map((w) => (
+            <option key={w.id} value={w.id}>{w.name}</option>
+          ))}
+        </select>
+        <span className="tr-filter-label">📅 {t("من تاريخ")}</span>
+        <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} aria-label={t("من تاريخ")} title={t("من تاريخ")} />
+        <span className="tr-filter-label">📅 {t("إلى تاريخ")}</span>
+        <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} aria-label={t("إلى تاريخ")} title={t("إلى تاريخ")} />
       </div>
       <div className="card table-wrap">
         {list.loading && !list.data ? (

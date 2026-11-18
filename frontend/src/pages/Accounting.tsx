@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, type FormEvent } from "react";
+import { toast } from "../toast";
 import { api } from "../api";
 import { useAuth } from "../auth";
 import { money } from "../format";
@@ -90,7 +91,7 @@ function CoaTab() {
       await api.del(`/chart-of-accounts/${a.id}`);
       accounts.reload();
     } catch (e) {
-      alert((e as Error).message);
+      toast((e as Error).message, "error");
     }
   };
 
@@ -106,7 +107,7 @@ function CoaTab() {
             className="btn btn-sm"
             title="توليد شجرة حسابات افتراضية (71 حساب) — idempotent"
             style={{ background: "transparent", border: "none" }}
-            onClick={() => api.post("/chart-of-accounts/seed", {}).then((r: any) => { alert(`تم توليد ${r?.created ?? 0} حساب`); accounts.reload(); }).catch((e) => alert((e as Error).message))}
+            onClick={() => api.post("/chart-of-accounts/seed", {}).then((r: any) => { toast(`تم توليد ${r?.created ?? 0} حساب`); accounts.reload(); }).catch((e) => toast((e as Error).message, "error"))}
           >
             🌱 توليد افتراضية
           </button>
@@ -115,7 +116,7 @@ function CoaTab() {
             className="btn btn-sm"
             title="ربط الكيانات القديمة (safes/banks/suppliers/customers) بالحسابات"
             style={{ background: "transparent", border: "none" }}
-            onClick={() => api.post("/chart-of-accounts/backfill-links", {}).then((r: any) => { alert(`تم ربط ${r?.linked ?? 0} كيان`); accounts.reload(); }).catch((e) => alert((e as Error).message))}
+            onClick={() => api.post("/chart-of-accounts/backfill-links", {}).then((r: any) => { toast(`تم ربط ${r?.linked ?? 0} كيان`); accounts.reload(); }).catch((e) => toast((e as Error).message, "error"))}
           >
             🔗 ربط الكيانات
           </button>
@@ -227,7 +228,7 @@ function CostCentersTab() {
   };
   const remove = async (c: CostCenter) => {
     if (!confirm(`حذف "${c.name}"؟`)) return;
-    try { await api.del(`/cost-centers/${c.id}`); cc.reload(); } catch (e) { alert((e as Error).message); }
+    try { await api.del(`/cost-centers/${c.id}`); cc.reload(); } catch (e) { toast((e as Error).message, "error"); }
   };
   const list = cc.data ?? [];
   return (
@@ -298,10 +299,10 @@ function FiscalYearsTab() {
   };
   const remove = async (f: FiscalYear) => {
     if (!confirm(`حذف "${f.name}"؟`)) return;
-    try { await api.del(`/fiscal-years/${f.id}`); fy.reload(); } catch (e) { alert((e as Error).message); }
+    try { await api.del(`/fiscal-years/${f.id}`); fy.reload(); } catch (e) { toast((e as Error).message, "error"); }
   };
   const toggleClosed = async (f: FiscalYear) => {
-    try { await api.patch(`/fiscal-years/${f.id}`, { is_closed: !f.is_closed }); fy.reload(); } catch (e) { alert((e as Error).message); }
+    try { await api.patch(`/fiscal-years/${f.id}`, { is_closed: !f.is_closed }); fy.reload(); } catch (e) { toast((e as Error).message, "error"); }
   };
   const list = fy.data ?? [];
   return (
@@ -379,22 +380,22 @@ function FixedAssetsTab() {
   };
   const remove = async (a: FixedAsset) => {
     if (!confirm(`حذف "${a.name}"؟`)) return;
-    try { await api.del(`/fixed-assets/${a.id}`); fa.reload(); } catch (e) { alert((e as Error).message); }
+    try { await api.del(`/fixed-assets/${a.id}`); fa.reload(); } catch (e) { toast((e as Error).message, "error"); }
   };
   const depreciate = async (a: FixedAsset) => {
     const input = prompt(`مبلغ الإهلاك لـ "${a.name}" (القيمة الدفترية: ${money(a.current_book_value)}):`, "0.00");
     if (input === null) return;
     const amount = Number(input);
-    if (!amount || amount <= 0) { alert("أدخل مبلغًا موجبًا"); return; }
-    try { await api.post(`/fixed-assets/${a.id}/depreciate`, { amount: String(amount) }); fa.reload(); } catch (e) { alert((e as Error).message); }
+    if (!amount || amount <= 0) { toast("أدخل مبلغًا موجبًا"); return; }
+    try { await api.post(`/fixed-assets/${a.id}/depreciate`, { amount: String(amount) }); fa.reload(); } catch (e) { toast((e as Error).message, "error"); }
   };
   const dispose = async (a: FixedAsset) => {
     const input = prompt(`عائدات بيع "${a.name}" (القيمة الدفترية: ${money(a.current_book_value)}). اكتب 0 للاستبعاد بالكتابة:`, "0.00");
     if (input === null) return;
     const proceeds = Number(input);
-    if (isNaN(proceeds) || proceeds < 0) { alert("أدخل مبلغًا صحيحًا"); return; }
+    if (isNaN(proceeds) || proceeds < 0) { toast("أدخل مبلغًا صحيحًا"); return; }
     if (!confirm(`تأكيد استبعاد "${a.name}"؟ سيُرحّل قيد الاستبعاد ولا يمكن التراجع.`)) return;
-    try { await api.post(`/fixed-assets/${a.id}/dispose`, { disposal_proceeds: String(proceeds) }); fa.reload(); } catch (e) { alert((e as Error).message); }
+    try { await api.post(`/fixed-assets/${a.id}/dispose`, { disposal_proceeds: String(proceeds) }); fa.reload(); } catch (e) { toast((e as Error).message, "error"); }
   };
   const list = fa.data ?? [];
   return (
@@ -405,9 +406,9 @@ function FixedAssetsTab() {
           if (!confirm("ترحيل الإهلاك الشهري المجمع لكل الأصول النشطة (قسط ثابت)؟")) return;
           try {
             const r: any = await api.post("/fixed-assets/depreciate-all", {});
-            alert(r?.assets ? `تم ترحيل إهلاك ${r.assets} أصل بإجمالي ${money(r.total)}` : "لا أصول مستحقة للإهلاك");
+            toast(r?.assets ? `تم ترحيل إهلاك ${r.assets} أصل بإجمالي ${money(r.total)}` : "لا أصول مستحقة للإهلاك");
             fa.reload();
-          } catch (e) { alert((e as Error).message); }
+          } catch (e) { toast((e as Error).message, "error"); }
         }}>🧮 إهلاك الشهر</button>
       </div>
       <Alert>{fa.error}</Alert>
@@ -499,21 +500,21 @@ function RecurringTab() {
     setBusy(true);
     try {
       const r: any = await api.post("/recurring-journals/run", {});
-      alert(`تم ترحيل ${r?.count ?? 0} قيد`);
+      toast(`تم ترحيل ${r?.count ?? 0} قيد`);
       list.reload();
-    } catch (e) { alert((e as Error).message); }
+    } catch (e) { toast((e as Error).message, "error"); }
     finally { setBusy(false); }
   };
   const runOne = async (t: RecurringJournal) => {
     try {
       const r: any = await api.post(`/recurring-journals/run?template_id=${t.id}`, {});
-      alert(`تم الترحيل (قيد #${r?.ran?.[0]?.entry_id ?? "—"})`);
+      toast(`تم الترحيل (قيد #${r?.ran?.[0]?.entry_id ?? "—"})`);
       list.reload();
-    } catch (e) { alert((e as Error).message); }
+    } catch (e) { toast((e as Error).message, "error"); }
   };
   const remove = async (t: RecurringJournal) => {
     if (!confirm(`حذف قالب "${t.name}"؟`)) return;
-    try { await api.del(`/recurring-journals/${t.id}`); list.reload(); } catch (e) { alert((e as Error).message); }
+    try { await api.del(`/recurring-journals/${t.id}`); list.reload(); } catch (e) { toast((e as Error).message, "error"); }
   };
   const rows = list.data ?? [];
   const leaves = (accounts.data ?? []).filter((a) => !a.is_group);
@@ -607,16 +608,16 @@ function BankRecTab() {
   const [busy, setBusy] = useState(false);
 
   const doImport = async (file: File) => {
-    if (!bankId) { alert("اختر البنك أولًا"); return; }
+    if (!bankId) { toast("اختر البنك أولًا"); return; }
     setBusy(true);
     try {
       const fd = new FormData();
       fd.append("file", file);
       const r: any = await api.post(`/banks/${bankId}/statements/import`, fd);
-      alert(`تم استيراد ${Array.isArray(r) ? r.length : 0} سطر`);
+      toast(`تم استيراد ${Array.isArray(r) ? r.length : 0} سطر`);
       lines.reload();
       summary.reload();
-    } catch (e) { alert((e as Error).message); }
+    } catch (e) { toast((e as Error).message, "error"); }
     finally { setBusy(false); }
   };
   const match = async (l: BankStatementLine) => {
@@ -626,7 +627,7 @@ function BankRecTab() {
       await api.post(`/banks/${bankId}/statements/${l.id}/match`, { payment_id: pid ? Number(pid) : null });
       lines.reload();
       summary.reload();
-    } catch (e) { alert((e as Error).message); }
+    } catch (e) { toast((e as Error).message, "error"); }
   };
   const rows = (lines.data as BankStatementLine[] | null) ?? [];
   const sm = summary.data as BankRecSummary | null;
@@ -643,10 +644,10 @@ function BankRecTab() {
         <button className="btn" disabled={!bankId || busy} onClick={async () => {
           try {
             const r: any = await api.post(`/banks/${bankId}/statements/auto-match`, {});
-            alert(`مطابق آليًا: ${r?.matched ?? 0} · غامض: ${r?.ambiguous ?? 0} · بلا مرشح: ${r?.unmatched_left ?? 0}`);
+            toast(`مطابق آليًا: ${r?.matched ?? 0} · غامض: ${r?.ambiguous ?? 0} · بلا مرشح: ${r?.unmatched_left ?? 0}`);
             lines.reload();
             summary.reload();
-          } catch (e) { alert((e as Error).message); }
+          } catch (e) { toast((e as Error).message, "error"); }
         }}>⚡ مطابقة آلية</button>
       </div>
       {sm && (
@@ -823,11 +824,11 @@ function JournalsTab() {
   };
   const remove = async (j: JournalEntry) => {
     if (!confirm("حذف القيد؟")) return;
-    try { await api.del(`/journal-entries/${j.id}`); je.reload(); } catch (e) { alert((e as Error).message); }
+    try { await api.del(`/journal-entries/${j.id}`); je.reload(); } catch (e) { toast((e as Error).message, "error"); }
   };
   const decide = async (j: JournalEntry, approve: boolean) => {
     if (!confirm(approve ? "اعتماد القيد وترحيل أرصدته؟" : "رفض القيد وحذفه؟")) return;
-    try { await api.post(`/journal-entries/${j.id}/${approve ? "approve" : "reject"}`, {}); je.reload(); } catch (e) { alert((e as Error).message); }
+    try { await api.post(`/journal-entries/${j.id}/${approve ? "approve" : "reject"}`, {}); je.reload(); } catch (e) { toast((e as Error).message, "error"); }
   };
   const list = je.data ?? [];
   const accounts = coa.data ?? [];
@@ -1069,7 +1070,7 @@ function printReport(title: string, bodyHtml: string) {
   iframe.style.border = "none";
   document.body.appendChild(iframe);
   const doc = iframe.contentDocument || iframe.contentWindow?.document;
-  if (!doc) { document.body.removeChild(iframe); alert("تعذر الطباعة"); return; }
+  if (!doc) { document.body.removeChild(iframe); toast("تعذر الطباعة"); return; }
   doc.open();
   doc.write(html);
   doc.close();
@@ -1078,7 +1079,7 @@ function printReport(title: string, bodyHtml: string) {
     win.focus();
     setTimeout(() => { win.print(); }, 300);
   }
-  setTimeout(() => { try { document.body.removeChild(iframe); } catch {} }, 60000);
+  setTimeout(() => { try { document.body.removeChild(iframe); } catch { /* الإطار رُبما أُزيل بالفعل */ } }, 60000);
 }
 
 function ReportsTab() {

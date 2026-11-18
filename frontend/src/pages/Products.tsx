@@ -141,21 +141,34 @@ export default function Products() {
   return (
     <>
       <PageHeader title={t("products.title")}>
-        <button className="btn btn-primary" onClick={() => setEditing("new")}>
+        <button className="btn products-btn btn-primary" onClick={() => setEditing("new")}>
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+            <path d="M10 4v12M4 10h12" />
+          </svg>
           {t("products.new")}
         </button>
         <button
-          className="btn"
+          className="btn products-btn btn-export"
           disabled={action.busy}
           onClick={() => void action.run(() => api.download("/products/export/xlsx", "products.xlsx"))}
         >
-          {t("⬇ تصدير Excel")}
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M10 3v9m0 0l-3.5-3.5M10 12l3.5-3.5M4 14v2a1 1 0 001 1h10a1 1 0 001-1v-2" />
+          </svg>
+          {t("تصدير Excel")}
         </button>
-        <button className="btn" disabled={tmplBusy} onClick={() => void downloadTemplate()}>
-          {tmplBusy ? t("… جارٍ التنزيل") : t("⬇ نموذج رفع المنتجات")}
+        <button className="btn products-btn btn-template" disabled={tmplBusy} onClick={() => void downloadTemplate()}>
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M6 3h6l3 3v11a1 1 0 01-1 1H6a1 1 0 01-1-1V4a1 1 0 011-1z" />
+            <path d="M12 3v3h3M7.5 10h5M7.5 13h5" />
+          </svg>
+          {tmplBusy ? t("… جارٍ التنزيل") : t("نموذج رفع المنتجات")}
         </button>
-        <label className="btn" style={{ cursor: "pointer" }}>
-          {checking ? t("… جارٍ الاختبار") : t("⬆ استيراد Excel")}
+        <label className="btn products-btn btn-import" style={{ cursor: "pointer" }}>
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M10 12V3m0 0L6.5 6.5M10 3l3.5 3.5M4 14v2a1 1 0 001 1h10a1 1 0 001-1v-2" />
+          </svg>
+          {checking ? t("… جارٍ الاختبار") : t("استيراد Excel")}
           <input type="file" accept=".xlsx,.xls" style={{ display: "none" }} onChange={(e) => {
             const f = e.target.files?.[0];
             if (!f) return;
@@ -164,7 +177,7 @@ export default function Products() {
           }} />
         </label>
         <button className="btn" onClick={() => {
-          const w = window.open("", "_blank");
+          const f = document.createElement("iframe"); f.style.cssText = "position:fixed;right:0;bottom:0;border:0;width:0;height:0;"; document.body.appendChild(f); const w = f.contentWindow;
           if (!w) return;
           const rowsHtml = rows.map((p) => {
             const sup = suppliers.data?.find((s) => s.id === p.supplier_id);
@@ -196,9 +209,8 @@ export default function Products() {
               <tbody>${rowsHtml}</tbody>
             </table>
             </table>
-            <script>window.onload = () => { window.print(); };</script>
             </body></html>`);
-          w.document.close();
+          w.document.close(); w.focus(); setTimeout(() => { try { w.print(); } catch { /* ignore */ } }, 400); w.addEventListener("afterprint", () => setTimeout(() => f.remove(), 500)); setTimeout(() => f.remove(), 120000);
         }}>
           {t("🖨 طباعة")}
         </button>
@@ -266,15 +278,16 @@ export default function Products() {
       )}
 
       <div className="toolbar page-actions" style={{ marginBottom: 14 }}>
-        <input placeholder={t("products.search")} value={search} onChange={(e) => setSearch(e.target.value)} />
+        <input placeholder={t("products.search")} value={search} onChange={(e) => setSearch(e.target.value)} style={{ minWidth: 280 }} />
         <label className="check">
           <input type="checkbox" checked={lowOnly} onChange={(e) => setLowOnly(e.target.checked)} /> {t("products.lowStock")}
         </label>
-        <label className="check">
+        <label className="check" style={{ marginInlineStart: 28 }}>
           <input type="checkbox" checked={showInactive} onChange={(e) => setShowInactive(e.target.checked)} /> {t("products.showInactive")}
         </label>
         <button
           className={priceEdit ? "btn btn-primary" : "btn"}
+          style={{ marginInlineStart: "auto" }}
           onClick={() => togglePriceEdit(!priceEdit)}
         >
           {priceEdit ? t("✕ إغلاق وضع التعديل") : t("✏️ وضع تعديل الأسعار")}

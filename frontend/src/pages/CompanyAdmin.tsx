@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { toast } from "../toast";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api";
 import { useAuth } from "../auth";
@@ -282,7 +283,7 @@ export default function CompanyAdmin({ platform = false, onSaved }: { platform?:
       setNewEmployeeDepartment("");
       setNewEmployeeBranches([]);
       currentEmployees.reload();
-      window.alert(`تم إنشاء الموظف. رمز الموظف واسم الدخول: ${created.employee_code || created.username}`);
+      toast(`تم إنشاء الموظف. رمز الموظف واسم الدخول: ${created.employee_code || created.username}`);
     });
   };
 
@@ -609,7 +610,7 @@ export default function CompanyAdmin({ platform = false, onSaved }: { platform?:
                 await api.post("/currencies", { code: newCur.code, name: newCur.name, rate: newCur.rate });
                 setNewCur({ code: "", name: "", rate: "" });
                 setCurTick((t) => t + 1);
-              } catch (err) { alert((err as Error).message); }
+              } catch (err) { toast((err as Error).message, "error"); }
             }}>+ إضافة عملة</button>
           </div>
           <div className="table-wrap">
@@ -626,13 +627,13 @@ export default function CompanyAdmin({ platform = false, onSaved }: { platform?:
                         style={{ width: 110 }} onBlur={async (e) => {
                           if (Number(e.target.value) && Number(e.target.value) !== Number(cur.rate)) {
                             try { await api.patch(`/currencies/${cur.id}/rate`, { rate: e.target.value }); setCurTick((t) => t + 1); }
-                            catch (err) { alert((err as Error).message); }
+                            catch (err) { toast((err as Error).message, "error"); }
                           }
                         }} />
                     </td>
                     <td><button className="btn-delete" onClick={async () => {
                       if (!confirm(`إيقاف/حذف ${cur.code}؟`)) return;
-                      try { await api.del(`/currencies/${cur.id}`); setCurTick((t) => t + 1); } catch (err) { alert((err as Error).message); }
+                      try { await api.del(`/currencies/${cur.id}`); setCurTick((t) => t + 1); } catch (err) { toast((err as Error).message, "error"); }
                     }}>حذف</button></td>
                   </tr>
                 ))}
@@ -652,8 +653,8 @@ export default function CompanyAdmin({ platform = false, onSaved }: { platform?:
                 je_approval_threshold: jeThreshold === "" ? null : jeThreshold,
                 accounting_lock_date: lockDate === "" ? null : lockDate,
               });
-              alert("تم حفظ إعدادات الشركة بنجاح");
-            } catch (err) { alert((err as Error).message); }
+              toast("تم حفظ إعدادات الشركة بنجاح");
+            } catch (err) { toast((err as Error).message, "error"); }
           }} className="form-grid">
             <Field label="حد اعتماد القيود" hint="القيود فوق هذا المبلغ من الموظفين تنتظر اعتماد مدير — فارغ = معطّل">
               <input dir="ltr" type="number" step="0.01" min={0} value={jeThreshold} placeholder="معطّل" onChange={(e) => setJeThreshold(e.target.value)} />

@@ -6,6 +6,12 @@ import { AuthProvider } from "./auth";
 import { I18nProvider } from "./i18n";
 import "./styles.css";
 
+// الوضع الداكن: يُطبَّق قبل الرسم لمنع وميض الألوان عند فتح البرنامج
+const savedTheme = localStorage.getItem("theme");
+if (savedTheme === "dark" || savedTheme === "light") {
+  document.documentElement.dataset.theme = savedTheme;
+}
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <BrowserRouter>

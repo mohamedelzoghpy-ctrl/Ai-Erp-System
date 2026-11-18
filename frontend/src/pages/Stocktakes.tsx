@@ -245,7 +245,7 @@ function DetailDialog({ id, onClose, onChanged }: { id: number; onClose: () => v
               </button>
               <button className="btn" onClick={() => {
                 if (!s) return;
-                const w = window.open("", "_blank");
+                const f = document.createElement("iframe"); f.style.cssText = "position:fixed;right:0;bottom:0;border:0;width:0;height:0;"; document.body.appendChild(f); const w = f.contentWindow;
                 if (!w) return;
                 const rowsHtml = (s.lines ?? []).map((l) => `
                   <tr>
@@ -271,9 +271,8 @@ function DetailDialog({ id, onClose, onChanged }: { id: number; onClose: () => v
                     </tr></thead>
                     <tbody>${rowsHtml}</tbody>
                   </table>
-                  <script>window.onload = () => { window.print(); };</script>
                   </body></html>`);
-                w.document.close();
+                w.document.close(); w.focus(); setTimeout(() => { try { w.print(); } catch { /* ignore */ } }, 400); w.addEventListener("afterprint", () => setTimeout(() => f.remove(), 500)); setTimeout(() => f.remove(), 120000);
               }}>
                 🖨 طباعة
               </button>
@@ -295,7 +294,7 @@ export default function Stocktakes() {
       <PageHeader title={t("stocktakes.title")}>
         {list.data && list.data.length > 0 && (
           <button className="btn" onClick={() => {
-            const w = window.open("", "_blank");
+            const f = document.createElement("iframe"); f.style.cssText = "position:fixed;right:0;bottom:0;border:0;width:0;height:0;"; document.body.appendChild(f); const w = f.contentWindow;
             if (!w) return;
             const rowsHtml = (list.data ?? []).map((s) => `
               <tr>
@@ -321,9 +320,8 @@ export default function Stocktakes() {
                 </tr></thead>
                 <tbody>${rowsHtml}</tbody>
               </table>
-              <script>window.onload = () => { window.print(); };</script>
-              </body></html>`);
-            w.document.close();
+                            </body></html>`);
+            w.document.close(); w.focus(); setTimeout(() => { try { w.print(); } catch { /* ignore */ } }, 400); w.addEventListener("afterprint", () => setTimeout(() => f.remove(), 500)); setTimeout(() => f.remove(), 120000);
           }}>
             {t("stocktakes.print")}
           </button>

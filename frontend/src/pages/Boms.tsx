@@ -1,4 +1,5 @@
 import { useMemo, useState, type FormEvent } from "react";
+import { toast } from "../toast";
 import { api } from "../api";
 import { money, num } from "../format";
 import { useAction, useFetch } from "../hooks";
@@ -355,7 +356,7 @@ export default function Boms() {
                       try {
                         const r = await api.get<any>(`/boms/${bom.id}/cost-rollup`);
                         setRollup(r);
-                      } catch (err) { alert((err as Error).message); setRollupBom(null); }
+                      } catch (err) { toast((err as Error).message, "error"); setRollupBom(null); }
                       finally { setRollupLoading(false); }
                     }}>
                       💰 تكلفة مجمعة
@@ -367,7 +368,7 @@ export default function Boms() {
                       try {
                         const r = await api.get<any>(`/boms/${bom.id}/mrp-simulate?qty_planned=${simQty || "1"}`);
                         setSimResult(r);
-                      } catch (err) { alert((err as Error).message); }
+                      } catch (err) { toast((err as Error).message, "error"); }
                       finally { setSimLoading(false); }
                     }}>
                       ⚡ محاكي MRP
@@ -442,7 +443,7 @@ export default function Boms() {
                 try {
                   const r = await api.get<any>(`/boms/${simulatingBom.id}/mrp-simulate?qty_planned=${simQty || "1"}`);
                   setSimResult(r);
-                } catch (err) { alert((err as Error).message); }
+                } catch (err) { toast((err as Error).message, "error"); }
                 finally { setSimLoading(false); }
               }}
             >
@@ -544,7 +545,7 @@ export default function Boms() {
               </p>
               <div className="actions">
                 <button className="btn" onClick={() => {
-                  const w = window.open("", "_blank");
+                  const f = document.createElement("iframe"); f.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;"; document.body.appendChild(f); const w = f.contentWindow;
                   if (!w) return;
                   const rows = rollup.lines.map((l: any) => `<tr>
                     <td>${l.component_name ?? `#${l.component_id}`}</td>
@@ -571,9 +572,8 @@ export default function Boms() {
                       <thead><tr><th>المكوّن</th><th>لكل وحدة ناتج</th><th>هالك %</th><th>المصدر</th><th>تكلفة الوحدة</th><th>الإجمالي</th></tr></thead>
                       <tbody>${rows}</tbody>
                     </table>
-                    <script>window.onload = () => { window.print(); };</script>
                     </body></html>`);
-                  w.document.close();
+                  w.document.close(); w.focus(); setTimeout(() => { try { w.print(); } catch { /* ignore */ } }, 400); w.addEventListener("afterprint", () => setTimeout(() => f.remove(), 500)); setTimeout(() => f.remove(), 120000);
                 }}>
                   🖨 طباعة
                 </button>

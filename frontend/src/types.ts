@@ -151,6 +151,8 @@ export interface Order {
   total_amount: string;
   created_at: string;
   items: OrderItem[];
+  discount_amount?: string | null; // purchase orders
+  tax_amount?: string | null; // purchase orders
   currency_id?: number | null;
   currency_code?: string | null;
   exchange_rate?: string | null;
@@ -221,6 +223,57 @@ export interface InventoryValuationRow {
   units: number;
   cost_value: string;
   sale_value: string;
+}
+
+export interface InventoryDetailRow {
+  product_id: number;
+  sku: string;
+  name: string;
+  warehouse_id: number;
+  warehouse_name: string;
+  quantity: number;
+  cost_price: number;
+  sale_price: number;
+  cost_value: number;
+  sale_value: number;
+}
+
+export interface SmartAlert {
+  kind: string;
+  severity: "danger" | "warn" | "info";
+  title: string;
+  detail?: string | null;
+  count?: number | null;
+  link?: string | null;
+}
+
+export interface MrpRow {
+  product_id: number;
+  sku: string;
+  name: string;
+  level: number;
+  gross: number;
+  on_hand: number;
+  net: number;
+  action: "produce" | "purchase" | "none";
+  suggested_qty: number;
+  supplier_id?: number | null;
+  supplier_name?: string | null;
+  bom_id?: number | null;
+}
+
+export interface MrpSummary {
+  direct_shortages: number;
+  component_shortages: number;
+  produce_count: number;
+  purchase_count: number;
+}
+
+export interface MrpReport {
+  generated_at: string;
+  include_safety: boolean;
+  summary: MrpSummary;
+  rows: MrpRow[];
 }
 
 export interface DayTotal {
@@ -1044,6 +1097,8 @@ export interface HrPayrollRun extends ORMModel {
   journal_entry_id?: number | null;
   posted_at?: string | null;
   created_at: string;
+  /** سند الصرف النقدي (مشتق من وجود سند غير ملغي بمرجع HRPAY-{id}) — null = لم يُصرف */
+  paid_payment_id?: number | null;
 }
 export interface HrPayslipLine extends ORMModel {
   company_id: number;

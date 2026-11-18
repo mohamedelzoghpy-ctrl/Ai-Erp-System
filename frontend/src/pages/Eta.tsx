@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { toast } from "../toast";
 import { api, fetchBlob } from "../api";
 import { useAction, useFetch } from "../hooks";
 import type { EtaSubmission } from "../types";
@@ -38,14 +39,14 @@ export default function Eta() {
   const reloadOps = () => { queue.reload(); receipts.reload(); archive.reload(); subs.reload(); incoming.reload(); };
   const submitSelected = async () => {
     const ids = Object.entries(selected).filter(([, v]) => v).map(([k]) => Number(k));
-    if (!ids.length) { alert("حدّد فاتورة واحدة على الأقل"); return; }
+    if (!ids.length) { toast("حدّد فاتورة واحدة على الأقل"); return; }
     if (!confirm(`إرسال ${ids.length} فاتورة للمنظومة؟`)) return;
     void run(async () => {
       let okCount = 0;
       for (const id of ids) {
         try { await api.post(`/eta/submit/${id}`, {}); okCount++; } catch { /* التفاصيل في السجل */ }
       }
-      alert(`أُرسل ${okCount} من ${ids.length} — التفاصيل في تبويب الحالات`);
+      toast(`أُرسل ${okCount} من ${ids.length} — التفاصيل في تبويب الحالات`);
       setSelected({});
       reloadOps();
     });
@@ -54,21 +55,21 @@ export default function Eta() {
     if (!confirm("إرسال كل الفواتير غير المرسلة (دفعة واحدة حتى 100)؟")) return;
     void run(async () => {
       const r: any = await api.post("/eta/submit-pending", {});
-      alert(r?.submitted ? `أُرسل ${r.submitted} — ${JSON.stringify(r.statuses)}` : (r?.detail || "لا جديد"));
+      toast(r?.submitted ? `أُرسل ${r.submitted} — ${JSON.stringify(r.statuses)}` : (r?.detail || "لا جديد"));
       reloadOps();
     });
   };
   const refreshAll = async () => {
     void run(async () => {
       const r: any = await api.post("/eta/refresh-all", {});
-      alert(`فُحص ${r?.checked ?? 0} إرسال قيد الانتظار — حُسم ${r?.updated?.length ?? 0}`);
+      toast(`فُحص ${r?.checked ?? 0} إرسال قيد الانتظار — حُسم ${r?.updated?.length ?? 0}`);
       reloadOps();
     });
   };
   const submitReceiptOne = async (orderId: number) => {
     void run(async () => {
       const r: any = await api.post(`/eta/submit-receipt/${orderId}`, {});
-      alert(r?.status === "valid" ? "قُبل الإيصال ✓" : `الحالة: ${r?.status}`);
+      toast(r?.status === "valid" ? "قُبل الإيصال ✓" : `الحالة: ${r?.status}`);
       reloadOps();
     });
   };
@@ -76,7 +77,7 @@ export default function Eta() {
     if (!confirm("إرسال كل الإيصالات المؤكدة غير المرسلة (دفعة واحدة حتى 100)؟")) return;
     void run(async () => {
       const r: any = await api.post("/eta/submit-receipts-pending", {});
-      alert(r?.submitted ? `أُرسل ${r.submitted} إيصال — ${JSON.stringify(r.statuses)}` : (r?.detail || "لا إيصالات جديدة"));
+      toast(r?.submitted ? `أُرسل ${r.submitted} إيصال — ${JSON.stringify(r.statuses)}` : (r?.detail || "لا إيصالات جديدة"));
       reloadOps();
     });
   };
@@ -91,7 +92,7 @@ export default function Eta() {
     if (!confirm("أرشفة كل المستندات الجاهزة (المقبولة صادرًا + الواردة)؟")) return;
     void run(async () => {
       const r: any = await api.post("/eta/archive/run", {});
-      alert(r?.detail ? (r.detail as string) : `أُرشف ${r?.archived ?? 0} · قيد الانتظار ${r?.pending ?? 0}`);
+      toast(r?.detail ? (r.detail as string) : `أُرشف ${r?.archived ?? 0} · قيد الانتظار ${r?.pending ?? 0}`);
       reloadOps();
     });
   };
@@ -108,15 +109,15 @@ export default function Eta() {
   const incomingSync = () => {
     void run(async () => {
       const r: any = await api.post("/eta/incoming/sync", {});
-      alert(`فواتير مشتريات جديدة: ${r?.new ?? 0}`);
+      toast(`فواتير مشتريات جديدة: ${r?.new ?? 0}`);
       incoming.reload();
     });
   };
   const createPO = async (id: number) => {
-    if (!incomingWh) { alert("اختر مخزن الاستلام أولًا (أعلى الجدول)"); return; }
+    if (!incomingWh) { toast("اختر مخزن الاستلام أولًا (أعلى الجدول)"); return; }
     void run(async () => {
       const r: any = await api.post(`/eta/incoming/${id}/create-po`, { warehouse_id: Number(incomingWh) });
-      alert(`أُنشئت مسودة أمر شراء #${r?.purchase_order_id} — استلمها من أوامر الشراء`);
+      toast(`أُنشئت مسودة أمر شراء #${r?.purchase_order_id} — استلمها من أوامر الشراء`);
       incoming.reload();
     });
   };
@@ -164,11 +165,11 @@ export default function Eta() {
                 <button className="btn btn-sm" title="بعد رفعها يدويًا من البوابة — امنع تكرار إرسالها عبر الـ API"
                   onClick={async () => {
                     const ids = Object.entries(selected).filter(([, v]) => v).map(([k]) => Number(k));
-                    if (!ids.length) { alert("حدّد الفواتير المرفوعة خارجيًا"); return; }
+                    if (!ids.length) { toast("حدّد الفواتير المرفوعة خارجيًا"); return; }
                     const reference = prompt("مرجع الرفع الخارجي (رقم من البوابة إن وجد):", "") ?? "";
                     void run(async () => {
                       const r: any = await api.post("/eta/mark-external", { order_ids: ids, reference });
-                      alert(`وُسمت ${r?.marked ?? 0} فاتورة كمرفوعة خارجيًا`);
+                      toast(`وُسمت ${r?.marked ?? 0} فاتورة كمرفوعة خارجيًا`);
                       setSelected({});
                       reloadOps();
                     });
@@ -338,7 +339,7 @@ export default function Eta() {
                   const fd = new FormData();
                   fd.append("file", file);
                   const r: any = await api.post("/eta/incoming/import", fd);
-                  alert(`استُوردت ${r?.imported ?? 0} فاتورة${r?.errors?.length ? ` — أخطاء: ${r.errors.length}` : ""}`);
+                  toast(`استُوردت ${r?.imported ?? 0} فاتورة${r?.errors?.length ? ` — أخطاء: ${r.errors.length}` : ""}`);
                   incoming.reload();
                 });
               }} />
@@ -522,13 +523,13 @@ function EtaDevices({ busy, run }: { busy: boolean; run: (fn: () => Promise<void
       const r: any = await api.post("/eta/devices", nd);
       setNd({ name: "", serial: "" });
       setCsr(r?.csr ?? null);
-      alert("سُجّل الجهاز — انسخ الـ CSR وارفعه في بوابة المنظومة ثم فعّل الجهاز هنا");
+      toast("سُجّل الجهاز — انسخ الـ CSR وارفعه في بوابة المنظومة ثم فعّل الجهاز هنا");
       devices.reload();
     });
   const act = (id: number, path: "activate" | "revoke") =>
     void run(async () => {
       await api.post(`/eta/devices/${id}/${path}`, {});
-      alert(path === "activate" ? "تُفعّل الجهاز — إيصالات الكاشير ستُوقّع بمفاتيحه" : "أُلغي الجهاز — الإيصالات تعود لمفتاح الشركة");
+      toast(path === "activate" ? "تُفعّل الجهاز — إيصالات الكاشير ستُوقّع بمفاتيحه" : "أُلغي الجهاز — الإيصالات تعود لمفتاح الشركة");
       devices.reload();
     });
   const del = (id: number) =>

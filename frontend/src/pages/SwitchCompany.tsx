@@ -1,4 +1,5 @@
 import { useNavigate } from "react-router-dom";
+import { toast } from "../toast";
 import { useAuth } from "../auth";
 import { api } from "../api";
 import { useFetch } from "../hooks";
@@ -18,7 +19,7 @@ export default function SwitchCompany() {
       await api.post("/auth/switch-company", { company_id: id });
       window.location.href = "/";
     } catch (e) {
-      alert((e as Error).message);
+      toast((e as Error).message, "error");
     }
   };
 

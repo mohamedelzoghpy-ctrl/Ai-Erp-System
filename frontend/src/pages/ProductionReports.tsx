@@ -11,7 +11,7 @@ function escapeHtml(v: unknown): string {
 }
 
 function printReport(report: ManufacturingReportOut) {
-  const w = window.open("", "_blank");
+  const f = document.createElement("iframe"); f.style.cssText = "position:fixed;right:0;bottom:0;border:0;width:0;height:0;"; document.body.appendChild(f); const w = f.contentWindow;
   if (!w) return;
   const rowsHtml = report.lines.map((l) => `
     <tr>
@@ -70,9 +70,8 @@ function printReport(report: ManufacturingReportOut) {
       <thead><tr><th>المنتج</th><th>عدد الأوامر</th><th>الكمية المنتجة</th><th>الإجمالي</th></tr></thead>
       <tbody>${byProductHtml || '<tr><td colspan="4">—</td></tr>'}</tbody>
     </table>
-    <script>window.onload = () => { window.print(); };</script>
     </body></html>`);
-  w.document.close();
+  w.document.close(); w.focus(); setTimeout(() => { try { w.print(); } catch { /* ignore */ } }, 400); w.addEventListener("afterprint", () => setTimeout(() => f.remove(), 500)); setTimeout(() => f.remove(), 120000);
 }
 
 interface MrpAggregateRow {

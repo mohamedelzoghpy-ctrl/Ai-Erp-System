@@ -29,7 +29,7 @@ interface FilterDoc {
 }
 
 function printDoc(doc: FilterDoc) {
-  const w = window.open("", "_blank");
+  const f = document.createElement("iframe"); f.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;"; document.body.appendChild(f); const w = f.contentWindow;
   if (!w) return;
   const rowsHtml = doc.rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("");
   w.document.write(`<!doctype html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"><title>${doc.title}</title>
@@ -49,9 +49,8 @@ function printDoc(doc: FilterDoc) {
       <tbody>${rowsHtml || `<tr><td colspan="${doc.headers.length}">لا توجد بيانات</td></tr>`}</tbody>
       <tfoot><tr><td colspan="${doc.headers.length - 1}">${doc.totalLabel}</td><td>${doc.total}</td></tr></tfoot>
     </table>
-    <script>window.onload = () => { window.print(); };</script>
     </body></html>`);
-  w.document.close();
+  w.document.close(); w.focus(); setTimeout(() => { try { w.print(); } catch { /* ignore */ } }, 400); w.addEventListener("afterprint", () => setTimeout(() => f.remove(), 500)); setTimeout(() => f.remove(), 120000);
 }
 
 // ------------------------------------------------------------ record a receipt / payment
@@ -589,7 +588,7 @@ function SafeBalanceModal({ onClose }: { onClose: () => void }) {
 
   const printNow = () => {
     if (!stmt) return;
-    const w = window.open("", "_blank");
+    const f = document.createElement("iframe"); f.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;"; document.body.appendChild(f); const w = f.contentWindow;
     if (!w) return;
     const rowsHtml = stmt.lines.map((l) => `
       <tr>
@@ -626,9 +625,8 @@ function SafeBalanceModal({ onClose }: { onClose: () => void }) {
           <td class="num">${money(stmt.closing)}</td>
         </tr></tfoot>
       </table>
-      <script>window.onload = () => { window.print(); };</script>
-      </body></html>`);
-    w.document.close();
+            </body></html>`);
+    w.document.close(); w.focus(); setTimeout(() => { try { w.print(); } catch { /* ignore */ } }, 400); w.addEventListener("afterprint", () => setTimeout(() => f.remove(), 500)); setTimeout(() => f.remove(), 120000);
   };
 
   return (
@@ -713,7 +711,7 @@ function AccountTransactionsModal({ kind, onClose }: { kind: "safe" | "bank"; on
 
   const printNow = () => {
     if (!stmt || !valid) return;
-    const w = window.open("", "_blank");
+    const f = document.createElement("iframe"); f.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;"; document.body.appendChild(f); const w = f.contentWindow;
     if (!w) return;
     const rowsHtml = stmt.lines.map((l) => `
       <tr>
@@ -751,9 +749,8 @@ function AccountTransactionsModal({ kind, onClose }: { kind: "safe" | "bank"; on
           <td class="num">${money(stmt.closing)}</td>
         </tr></tfoot>
       </table>
-      <script>window.onload = () => { window.print(); };</script>
-      </body></html>`);
-    w.document.close();
+            </body></html>`);
+    w.document.close(); w.focus(); setTimeout(() => { try { w.print(); } catch { /* ignore */ } }, 400); w.addEventListener("afterprint", () => setTimeout(() => f.remove(), 500)); setTimeout(() => f.remove(), 120000);
   };
 
   return (

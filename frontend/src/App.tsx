@@ -1,4 +1,5 @@
 import { Navigate, Route, Routes } from "react-router-dom";
+import { ToastHost } from "./toast";
 import { useAuth } from "./auth";
 import { useI18n } from "./i18n";
 import Layout from "./Layout";
@@ -19,6 +20,7 @@ import Lots from "./pages/Lots";
 import Quality from "./pages/Quality";
 import { DataIOCustomers, DataIOSuppliers, DataIOWarehouses } from "./pages/DataIO";
 import Boms from "./pages/Boms";
+import Mrp from "./pages/Mrp";
 import ProductionOrders from "./pages/ProductionOrders";
 import ProductionReports from "./pages/ProductionReports";
 import ProductionFloor from "./pages/ProductionFloor";
@@ -127,7 +129,9 @@ export default function App() {
   if (!user) return <Login />;
 
   return (
-    <Routes>
+    <>
+      <ToastHost />
+      <Routes>
       <Route element={<Layout />}>
         <Route index element={<Dashboard />} />
         <Route path="products" element={<Guard perm="inventory.product.view"><Products /></Guard>} />
@@ -151,6 +155,7 @@ export default function App() {
         <Route path="stocktakes" element={<Guard perm="inventory.stocktake.view"><Stocktakes /></Guard>} />
         <Route path="shifts" element={<Guard perm="sales.shift.view"><Shifts /></Guard>} />
         <Route path="boms" element={<Guard perm="manufacturing.bom.view"><Boms /></Guard>} />
+        <Route path="mrp" element={<Guard perm="manufacturing.bom.view"><Mrp /></Guard>} />
         <Route path="production-orders" element={<Guard perm="manufacturing.order.view"><ProductionOrders /></Guard>} />
         <Route path="production-reports" element={<Guard perm="manufacturing.order.report_summary"><ProductionReports /></Guard>} />
         <Route path="work-centers" element={<Guard perm="manufacturing.work_center.view"><WorkCenters /></Guard>} />
@@ -194,5 +199,6 @@ export default function App() {
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>
+    </>
   );
 }

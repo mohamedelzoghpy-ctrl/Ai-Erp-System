@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { toast } from "../toast";
 import { api } from "../api";
 import { useAuth } from "../auth";
 import { useI18n } from "../i18n";
@@ -10,6 +11,9 @@ type ReturnMethod = PaymentMethod | "credit";
 import { useAction, useFetch, usePagedList } from "../hooks";
 import type { Order, Party, PaymentMethod, Product, ReturnDoc, SalesRep, Warehouse } from "../types";
 import { Alert, Empty, Field, Loading, Lookup, Modal, PageHeader, Pager } from "../ui";
+
+/** تهريب HTML لقيم المستخدم قبل حقنها في نافذة الطباعة */
+const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch] || ch));
 
 interface DialogCfg {
   returnPath: string;
@@ -153,14 +157,59 @@ export default function Returns({ defaultKind = "sales", lockKind }: { defaultKi
   const [kindState, setKindState] = useState<"sales" | "purchase">(lockKind ?? defaultKind);
   const kind = lockKind ?? kindState;
   const setKind = setKindState;
-  const list = usePagedList<ReturnDoc>(kind === "sales" ? "/sales-returns" : "/purchase-returns", {});
+  const [search, setSearch] = useState("");
+  const list = usePagedList<ReturnDoc>(kind === "sales" ? "/sales-returns" : "/purchase-returns", { search: search.trim() });
+  const warehouses = useFetch(() => api.get<Warehouse[]>("/warehouses?limit=500"), "returns-whs");
   const [open, setOpen] = useState<ReturnDoc | null>(null);
+  const [editing, setEditing] = useState<ReturnDoc | null>(null);
   const [creating, setCreating] = useState(false);
 
   return (
     <>
       <PageHeader title={lockKind ? (lockKind === "sales" ? t("returns.sales") : t("returns.purchases")) : t("returns.title")}>
-        <button className="btn btn-primary" onClick={() => setCreating(true)}>{t("+ تسجيل مرتجع جديد")}</button>
+        <input placeholder={t("بحث…")} value={search} onChange={(e) => setSearch(e.target.value)} style={{ width: 200 }} />
+        {list.data && list.data.length > 0 && (
+          <button className="btn btn-primary" onClick={() => {
+            const f = document.createElement("iframe"); f.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;"; document.body.appendChild(f); const w = f.contentWindow;
+            if (!w) return;
+            const printRows = list.data ?? [];
+            const listTitle = kind === "purchase" ? t("بيان مرتجعات المشتريات") : t("بيان مرتجعات المبيعات");
+            const prefix = kind === "purchase" ? "PR" : "SR";
+            const rowsHtml = printRows.map((r) => `
+              <tr>
+                <td>${esc(`${prefix}-${r.id}`)}</td>
+                <td>${esc(dateTime(r.created_at))}</td>
+                <td>${r.order_id ? esc(`#${r.order_id}`) : t("مرتجع حر")}</td>
+                <td>${esc(r.party_name ?? "—")}</td>
+                <td>${esc(money(r.total_amount))}</td>
+                <td>${esc(money(r.refund_amount))}</td>
+                <td>${esc(r.notes ?? "—")}</td>
+              </tr>`).join("");
+            const totalSum = printRows.reduce((s, r) => s + Number(r.total_amount), 0);
+            w.document.write(`<!doctype html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"><title>${esc(listTitle)}</title>
+              <style>
+                body { font-family: Tahoma, Arial, sans-serif; padding: 16px; }
+                h1 { text-align: center; }
+                .muted { color: #666; text-align: center; }
+                table { width: 100%; border-collapse: collapse; }
+                th, td { border: 1px solid #999; padding: 6px 8px; text-align: center; }
+                th { background: #eee; }
+                .total { text-align: center; font-weight: bold; margin-top: 12px; }
+              </style></head><body>
+              <h1>${esc(listTitle)}</h1>
+              <p class="muted">${esc(t("عدد المستندات: "))}${printRows.length} · ${esc(dateTime(new Date().toISOString()))}</p>
+              <table>
+                <thead><tr><th>${t("الرقم")}</th><th>${t("التاريخ")}</th><th>${t("الأمر")}</th><th>${kind === "sales" ? t("العميل") : t("المورد")}</th><th>${t("الإجمالي")}</th><th>${t("رد نقدي")}</th><th>${t("ملاحظات")}</th></tr></thead>
+                <tbody>${rowsHtml}</tbody>
+              </table>
+              <p class="total">${t("إجمالي المرتجعات: ")}${money(totalSum)}</p>
+              </body></html>`);
+            w.document.close(); w.focus(); setTimeout(() => { try { w.print(); } catch { /* ignore */ } }, 400); w.addEventListener("afterprint", () => setTimeout(() => f.remove(), 500)); setTimeout(() => f.remove(), 120000);
+          }}>
+            🖨 {t("طباعة")}
+          </button>
+        )}
+        <button className="btn btn-primary btn-page-primary" onClick={() => setCreating(true)}>{t("+ تسجيل مرتجع جديد")}</button>
       </PageHeader>
       {!lockKind && (
         <div className="tabs" role="tablist">
@@ -207,21 +256,264 @@ export default function Returns({ defaultKind = "sales", lockKind }: { defaultKi
                   <td className="num">{Number(r.refund_amount) ? money(r.refund_amount) : "—"}</td>
                   <td>{r.notes ?? ""}</td>
                   <td className="actions">
-                    <button className="btn btn-sm" onClick={() => setOpen(r)}>
+                    <button className="btn-view" onClick={() => setOpen(r)}>
                       {t("عرض")}
                     </button>
+                    {kind === "purchase" && (
+                      <>
+                        <button className="btn-edit" disabled={Number(r.refund_amount) > 0}
+                          title={Number(r.refund_amount) > 0 ? t("للمرجع مردود نقدي مُسجَّل — لا يمكن تعديله") : t("تعديل كميات المرتجع")}
+                          onClick={() => setEditing(r)}>
+                          {t("تعديل")}
+                        </button>
+                        <button className="btn-delete" disabled={Number(r.refund_amount) > 0}
+                          title={Number(r.refund_amount) > 0 ? t("للمرجع مردود نقدي مُسجَّل — لا يمكن حذفه") : t("حذف مع إرجاع المخزون وقيد عكسي")}
+                          onClick={async () => {
+                            if (!confirm(`${t("حذف المرتجع")} PR-${r.id}؟ ${t("سيُرجع المخزون ويُرحَّل قيد عكسي — ")}${t("لا يمكن التراجع.")}`)) return;
+                            try {
+                              await api.del(`/purchase-returns/${r.id}`);
+                              list.reload();
+                            } catch (e) { toast((e as Error).message, "error"); }
+                          }}>
+                          {t("حذف")}
+                        </button>
+                      </>
+                    )}
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
         ) : (
-          <Empty>{t("returns.empty")}</Empty>
+          <Empty>{search.trim() ? t("لا نتائج مطابقة") : t("returns.empty")}</Empty>
         )}
         <Pager list={list} />
       </div>
       {open && (
-        <Modal title={`${kind === "sales" ? "SR" : "PR"}-${open.id} — ${open.party_name ?? ""}`} onClose={() => setOpen(null)}>
+        kind === "purchase" ? (
+          <Modal title={`PR-${open.id} — ${open.party_name ?? ""}`} onClose={() => setOpen(null)} fullscreen>
+            <div className="purchase-order-editor">
+              <section className="quotation-editor" aria-label={t("بيانات مرتجع المشتريات")}>
+                <header className="quotation-editor-head">
+                  <h2>{t("فاتورة مرتجع مشتريات")}</h2>
+                  <div>{t("رقم المرتجع: ")}<strong>PR-{open.id}</strong>{open.order_id ? ` · ${t("الأمر")} #${open.order_id}` : ""}</div>
+                  <div>{t("التاريخ: ")}<strong>{dateTime(open.created_at)}</strong></div>
+                </header>
+                <div className="quotation-editor-meta pos-document-meta">
+                  <div className="quotation-meta-column">
+                    <Field label={t("اسم المورد")}>
+                      <input readOnly value={open.party_name ?? "—"} />
+                    </Field>
+                    <Field label={t("اسم المخزن")}>
+                      <input readOnly value={(warehouses.data ?? []).find((w) => w.id === open.warehouse_id)?.name ?? `#${open.warehouse_id}`} />
+                    </Field>
+                  </div>
+                  <div className="quotation-meta-column">
+                    <Field label={t("نوع المرتجع")}>
+                      <input readOnly value={open.order_id ? t("مرتجع على أمر شراء") : t("مرتجع مورد — بدون فاتورة شراء")} />
+                    </Field>
+                    <Field label={t("طريقة الرد")}>
+                      <input readOnly value={RETURN_METHODS[open.method as ReturnMethod]?.[lang] ?? open.method} />
+                    </Field>
+                  </div>
+                </div>
+              </section>
+
+              <div className="card card-pad pos-items-card purchase-order-items">
+                <table className="lines">
+                  <thead>
+                    <tr>
+                      <th>{t("المنتج")}</th>
+                      <th style={{ width: 90 }} className="num">{t("الكمية")}</th>
+                      <th style={{ width: 130 }} className="num">{t("تكلفة الوحدة")}</th>
+                      <th className="num">{t("الإجمالي")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {open.items.map((i) => (
+                      <tr key={i.id}>
+                        <td>{i.product_name ?? `#${i.product_id}`}</td>
+                        <td className="num">{num(i.quantity)}</td>
+                        <td className="num">{money(i.unit_price)}</td>
+                        <td className="num">{money(Number(i.unit_price) * i.quantity)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <section className="card card-pad pos-summary-card purchase-order-summary">
+                <div className="purchase-cost-breakdown">
+                  <div className="pos-summary-total">
+                    <span className="label">{t("إجمالي المرتجع")}</span>
+                    <strong>{money(open.total_amount)}</strong>
+                  </div>
+                  <div className="pos-summary-total">
+                    <span className="label">{t("المستلم نقداً من المورد")}</span>
+                    <strong>{money(open.refund_amount)}</strong>
+                  </div>
+                  <div className="pos-summary-total pos-summary-net">
+                    <span className="label">{t("المُخصم من رصيد المورد")}</span>
+                    <strong>{money(Math.max(Number(open.total_amount) - Number(open.refund_amount), 0))}</strong>
+                  </div>
+                </div>
+                {open.notes && (
+                  <Field label={t("ملاحظات / سبب الإرجاع")}>
+                    <textarea readOnly rows={2} value={open.notes} />
+                  </Field>
+                )}
+                <div className="form-actions" style={{ marginBottom: 0 }}>
+                  <button className="btn" onClick={async () => {
+                    try { await api.printPdf(`/purchase-returns/${open.id}/pdf`); } catch (e) { toast((e as Error).message, "error"); }
+                  }}>
+                    🖨 {t("طباعة")}
+                  </button>
+                  <button className="btn" onClick={async () => {
+                    try { await api.download(`/purchase-returns/${open.id}/pdf`, `purchase-return-PR-${open.id}.pdf`); } catch (e) { toast((e as Error).message, "error"); }
+                  }}>
+                    ⬇ {t("تنزيل PDF")}
+                  </button>
+                </div>
+              </section>
+            </div>
+          </Modal>
+        ) : (
+          <Modal title={`SR-${open.id} — ${open.party_name ?? ""}`} onClose={() => setOpen(null)} fullscreen>
+            <div className="purchase-order-editor">
+              <section className="quotation-editor" aria-label={t("بيانات مرتجع المبيعات")}>
+                <header className="quotation-editor-head">
+                  <h2>{t("فاتورة مرتجع مبيعات")}</h2>
+                  <div>{t("رقم المرتجع: ")}<strong>SR-{open.id}</strong>{open.order_id ? ` · ${t("الأمر")} #${open.order_id}` : ""}</div>
+                  <div>{t("التاريخ: ")}<strong>{dateTime(open.created_at)}</strong></div>
+                </header>
+                <div className="quotation-editor-meta pos-document-meta">
+                  <div className="quotation-meta-column">
+                    <Field label={t("اسم العميل")}>
+                      <input readOnly value={open.party_name ?? "—"} />
+                    </Field>
+                    <Field label={t("اسم المخزن")}>
+                      <input readOnly value={(warehouses.data ?? []).find((w) => w.id === open.warehouse_id)?.name ?? `#${open.warehouse_id}`} />
+                    </Field>
+                    {open.rep_name != null && (
+                      <Field label={t("مندوب المبيعات")}>
+                        <input readOnly value={open.rep_name} />
+                      </Field>
+                    )}
+                  </div>
+                  <div className="quotation-meta-column">
+                    <Field label={t("نوع المرتجع")}>
+                      <input readOnly value={open.order_id ? t("مرتجع على أمر بيع") : t("مرتجع حر — بدون أمر بيع")} />
+                    </Field>
+                    <Field label={t("طريقة الرد")}>
+                      <input readOnly value={RETURN_METHODS[open.method as ReturnMethod]?.[lang] ?? open.method} />
+                    </Field>
+                  </div>
+                </div>
+              </section>
+
+              <div className="card card-pad pos-items-card purchase-order-items">
+                <table className="lines">
+                  <thead>
+                    <tr>
+                      <th>{t("المنتج")}</th>
+                      <th style={{ width: 90 }} className="num">{t("الكمية")}</th>
+                      <th style={{ width: 130 }} className="num">{t("سعر البيع")}</th>
+                      <th className="num">{t("الإجمالي")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {open.items.map((i) => (
+                      <tr key={i.id}>
+                        <td>{i.product_name ?? `#${i.product_id}`}</td>
+                        <td className="num">{num(i.quantity)}</td>
+                        <td className="num">{money(i.unit_price)}</td>
+                        <td className="num">{money(Number(i.unit_price) * i.quantity)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <section className="card card-pad pos-summary-card purchase-order-summary">
+                <div className="purchase-cost-breakdown">
+                  <div className="pos-summary-total">
+                    <span className="label">{t("إجمالي المرتجع")}</span>
+                    <strong>{money(open.total_amount)}</strong>
+                  </div>
+                  <div className="pos-summary-total">
+                    <span className="label">{t("المردود نقداً للعميل")}</span>
+                    <strong>{money(open.refund_amount)}</strong>
+                  </div>
+                  <div className="pos-summary-total pos-summary-net">
+                    <span className="label">{t("المُضاف لرصيد العميل")}</span>
+                    <strong>{money(Math.max(Number(open.total_amount) - Number(open.refund_amount), 0))}</strong>
+                  </div>
+                </div>
+                {open.notes && (
+                  <Field label={t("ملاحظات / سبب الإرجاع")}>
+                    <textarea readOnly rows={2} value={open.notes} />
+                  </Field>
+                )}
+                <div className="form-actions" style={{ marginBottom: 0 }}>
+                  <button className="btn" onClick={async () => {
+                    try { await api.printPdf(`/sales-returns/${open.id}/pdf`); } catch (e) { toast((e as Error).message, "error"); }
+                  }}>
+                    🖨 {t("طباعة")}
+                  </button>
+                  <button className="btn" onClick={async () => {
+                    try { await api.download(`/sales-returns/${open.id}/pdf`, `sales-return-SR-${open.id}.pdf`); } catch (e) { toast((e as Error).message, "error"); }
+                  }}>
+                    ⬇ {t("تنزيل PDF")}
+                  </button>
+                </div>
+              </section>
+            </div>
+          </Modal>
+        )
+      )}
+
+      {creating && (
+        kind === "purchase"
+          ? <PurchaseReturnEditor onClose={() => setCreating(false)} onDone={() => { setCreating(false); list.reload(); }} />
+          : <FreeReturnDialog onClose={() => setCreating(false)} onDone={() => { setCreating(false); list.reload(); }} />
+      )}
+      {editing && (
+        <PurchaseReturnEditDialog ret={editing} onClose={() => setEditing(null)} onDone={() => { setEditing(null); list.reload(); }} />
+      )}
+    </>
+  );
+}
+
+/** تعديل مرتجع شراء: الكميات والملاحظات فقط — الأسعار من بنود الأمر الأصلي لا تُمس.
+ *  الحفظ يطبّق فرق المخزون فورًا (النقص يُرجع للرف والزيادة تُخصم) ويُعكس القيد ويُعاد ترحيله. */
+function PurchaseReturnEditDialog({ ret, onClose, onDone }: { ret: ReturnDoc; onClose: () => void; onDone: () => void }) {
+  const { t } = useI18n();
+  const { busy, error, run } = useAction();
+  const [qtys, setQtys] = useState<Record<number, string>>(() =>
+    Object.fromEntries(ret.items.map((i) => [i.id, String(Number(i.quantity))])),
+  );
+  const [notes, setNotes] = useState(ret.notes ?? "");
+  const lines = ret.items.map((i) => ({ i, qty: Number(qtys[i.id] ?? "0") }));
+  const invalid = lines.some((l) => !Number.isFinite(l.qty) || l.qty <= 0);
+  const total = lines.reduce((s, l) => s + (Number(l.i.unit_price) || 0) * (Number.isFinite(l.qty) ? l.qty : 0), 0);
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (invalid) return;
+    void run(async () => {
+      await api.put(`/purchase-returns/${ret.id}`, {
+        items: lines.map((l) => ({ return_item_id: l.i.id, quantity: l.qty })),
+        notes: notes.trim() || null,
+      });
+      onDone();
+    });
+  };
+
+  return (
+    <Modal title={`${t("تعديل المرتجع")} PR-${ret.id} — ${ret.party_name ?? ""}`} onClose={onClose}>
+      <form onSubmit={submit}>
+        <Alert>{error}</Alert>
+        <div className="table-wrap">
           <table>
             <thead>
               <tr>
@@ -232,28 +524,36 @@ export default function Returns({ defaultKind = "sales", lockKind }: { defaultKi
               </tr>
             </thead>
             <tbody>
-              {open.items.map((i) => (
-                <tr key={i.id}>
-                  <td>{i.product_name ?? `#${i.product_id}`}</td>
-                  <td className="num">{num(i.quantity)}</td>
-                  <td className="num">{money(i.unit_price)}</td>
-                  <td className="num">{money(Number(i.unit_price) * i.quantity)}</td>
+              {lines.map((l) => (
+                <tr key={l.i.id}>
+                  <td>{l.i.product_name ?? `#${l.i.product_id}`}</td>
+                  <td className="num">
+                    <input type="number" min="0.001" step="0.001" style={{ width: 100 }}
+                      value={qtys[l.i.id] ?? ""}
+                      aria-label={`${t("الكمية")} ${l.i.product_name ?? l.i.product_id}`}
+                      onChange={(e) => setQtys((q) => ({ ...q, [l.i.id]: e.target.value }))} />
+                  </td>
+                  <td className="num">{money(l.i.unit_price)}</td>
+                  <td className="num">{money((Number(l.i.unit_price) || 0) * (Number.isFinite(l.qty) ? l.qty : 0))}</td>
                 </tr>
               ))}
             </tbody>
           </table>
-          <p style={{ marginBottom: 0 }}>
-            الإجمالي: <b>{money(open.total_amount)}</b> · مردود نقداً: <b>{money(open.refund_amount)}</b> ({RETURN_METHODS[open.method as ReturnMethod]?.[lang] ?? open.method})
-          </p>
-        </Modal>
-      )}
-
-      {creating && (
-        kind === "purchase"
-          ? <PurchaseReturnEditor onClose={() => setCreating(false)} onDone={() => { setCreating(false); list.reload(); }} />
-          : <FreeReturnDialog onClose={() => setCreating(false)} onDone={() => { setCreating(false); list.reload(); }} />
-      )}
-    </>
+        </div>
+        <p className="muted" style={{ fontSize: 13, margin: "8px 0 0" }}>
+          {t("الإجمالي الجديد: ")}<b>{money(total)}</b> · {t("تعديل الكميات يطبَّق على المخزون والدفاتر فور الحفظ.")}
+        </p>
+        <Field label={t("ملاحظات")}>
+          <textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
+        </Field>
+        <div className="form-actions">
+          <button className="btn btn-primary" disabled={busy || invalid}>
+            {busy ? t("جارٍ الحفظ…") : t("حفظ التعديلات")}
+          </button>
+          <button type="button" className="btn" onClick={onClose}>{t("إلغاء")}</button>
+        </div>
+      </form>
+    </Modal>
   );
 }
 

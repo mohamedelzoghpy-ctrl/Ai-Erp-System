@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { toast } from "../toast";
 import { api, qs } from "../api";
 import { useI18n } from "../i18n";
 import { money, num } from "../format";
@@ -97,9 +98,9 @@ export default function LowStock() {
         supplier_id: supplierId,
         warehouse_id: scopeWarehouse ? Number(scopeWarehouse) : null,
       });
-      alert(`تم إنشاء مسودة أمر شراء #${r?.id} — استلمها من صفحة أوامر الشراء`);
+      toast(`تم إنشاء مسودة أمر شراء #${r?.id} — استلمها من صفحة أوامر الشراء`);
       suggestions.reload();
-    } catch (e) { alert((e as Error).message); }
+    } catch (e) { toast((e as Error).message, "error"); }
     finally { setCreatingPO(null); }
   };
 
@@ -151,9 +152,9 @@ export default function LowStock() {
   };
 
   const printNow = (html: string) => {
-    const w = window.open("", "_blank", "width=1020,height=760");
+    const f = document.createElement("iframe"); f.style.cssText = "position:fixed;right:0;bottom:0;border:0;width:0;height:0;"; document.body.appendChild(f); const w = f.contentWindow;
     if (!w) {
-      alert(t("افتح السماح بالنوافذ المنبثقة لتتمكن من الطباعة"));
+      toast(t("افتح السماح بالنوافذ المنبثقة لتتمكن من الطباعة"));
       return;
     }
     const css = Array.from(document.querySelectorAll('link[rel="stylesheet"]'))
@@ -169,9 +170,9 @@ export default function LowStock() {
         `.ls-preview-meta h1{font-size:18px;margin:0 0 4px}.ls-preview-meta p{margin:0 0 10px;color:#6b7686;font-size:12px}` +
         `.lowstock-table th{position:static}.lowstock-table tbody tr{break-inside:avoid}</style></head><body>` +
         html +
-        `<script>window.onload=function(){setTimeout(function(){window.print()},300)}<\/script></body></html>`
+        "</body></html>"
     );
-    w.document.close();
+    w.document.close(); w.focus(); setTimeout(() => { try { w.print(); } catch { /* ignore */ } }, 400); w.addEventListener("afterprint", () => setTimeout(() => f.remove(), 500)); setTimeout(() => f.remove(), 120000);
   };
 
   return (

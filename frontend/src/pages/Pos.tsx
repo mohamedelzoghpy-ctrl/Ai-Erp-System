@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { toast } from "../toast";
 import { api, ApiError } from "../api";
 import { useAuth } from "../auth";
 import { useI18n } from "../i18n";
@@ -31,6 +32,9 @@ interface Receipt {
 }
 
 const WAREHOUSE_KEY = "pos.warehouse";
+/** تهريب HTML لقيم المستخدم قبل حقنها في نافذة الطباعة */
+const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch] || ch));
+const PAYMENT_TEXT: Record<string, string> = { paid: "مدفوع", partial: "جزئي", unpaid: "غير مدفوع" };
 function remembered(): string {
   try {
     return localStorage.getItem(WAREHOUSE_KEY) ?? "";
@@ -53,10 +57,11 @@ export default function Pos() {
   const safes = useFetch(() => api.get<{ id: number; name: string; is_active: boolean }[]>("/safes"), "pos-safes");
   const [warehouse, setWarehouse] = useState(remembered());
   const [screen, setScreen] = useState<"history" | "new">("history");
+  const [invSearch, setInvSearch] = useState("");
   const [documentType, setDocumentType] = useState<DocumentType>("invoice");
   const [safeId, setSafeId] = useState("");
   const [bankId, setBankId] = useState("");
-  const invoices = usePagedList<Order>("/pos/invoices", {});
+  const invoices = usePagedList<Order>("/pos/invoices", { search: invSearch.trim() });
   const [cart, setCart] = useState<CartLine[]>([]);
   const [q, setQ] = useState("");
   const [hits, setHits] = useState<Product[]>([]);
@@ -82,7 +87,7 @@ export default function Pos() {
     localStorage.setItem(HELD_KEY, JSON.stringify([entry, ...heldCarts].slice(0, 10)));
     setCart([]);
     setCustomer(null);
-    alert(`عُلّقت الفاتورة (${entry.id}) — استرجعها من قائمة «معلّقة»`);
+    toast(`عُلّقت الفاتورة (${entry.id}) — استرجعها من قائمة «معلّقة»`);
   };
   const restoreHeld = (id: string) => {
     const entry = heldCarts.find((h) => h.id === id);
@@ -437,7 +442,48 @@ export default function Pos() {
     <>
       {screen === "history" ? (
         <PageHeader title={t("فواتير البيع")}>
-          <button className="btn btn-primary" onClick={startNewInvoice}>{t("+ إضافة فاتورة بيع جديدة")}</button>
+          <input placeholder={t("بحث…")} value={invSearch} onChange={(e) => setInvSearch(e.target.value)} style={{ width: 200 }} />
+          {invoices.data && invoices.data.length > 0 && (
+            <button className="btn btn-primary" onClick={() => {
+              const f = document.createElement("iframe"); f.style.cssText = "position:fixed;right:0;bottom:0;border:0;width:0;height:0;"; document.body.appendChild(f); const w = f.contentWindow;
+              if (!w) return;
+              const printRows = invoices.data ?? [];
+              const listTitle = t("بيان فواتير البيع");
+              const rowsHtml = printRows.map((o) => `
+                <tr>
+                  <td>${esc(`SO-${o.id}`)}</td>
+                  <td>${esc(dateTime(o.created_at))}</td>
+                  <td>${esc(o.party_name || "—")}</td>
+                  <td>${esc(warehouses.data?.find((item) => item.id === o.warehouse_id)?.name || `#${o.warehouse_id}`)}</td>
+                  <td>${esc(o.created_by_name || "—")}</td>
+                  <td>${esc(money(o.total_amount))}</td>
+                  <td>${o.payment_status ? esc(PAYMENT_TEXT[o.payment_status] || o.payment_status) : "—"}</td>
+                </tr>`).join("");
+              const totalSum = printRows.reduce((s, o) => s + Number(o.total_amount), 0);
+              w.document.write(`<!doctype html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"><title>${esc(listTitle)}</title>
+                <style>
+                  body { font-family: Tahoma, Arial, sans-serif; padding: 16px; }
+                  h1 { text-align: center; }
+                  .muted { color: #666; text-align: center; }
+                  table { width: 100%; border-collapse: collapse; }
+                  th, td { border: 1px solid #999; padding: 6px 8px; text-align: center; }
+                  th { background: #eee; }
+                  .total { text-align: center; font-weight: bold; margin-top: 12px; }
+                </style></head><body>
+                <h1>${esc(listTitle)}</h1>
+                <p class="muted">${esc(t("عدد الفواتير: "))}${printRows.length} · ${esc(dateTime(new Date().toISOString()))}</p>
+                <table>
+                  <thead><tr><th>${t("رقم الفاتورة")}</th><th>${t("التاريخ")}</th><th>${t("العميل")}</th><th>${t("المخزن")}</th><th>${t("الكاشير")}</th><th>${t("الإجمالي")}</th><th>${t("السداد")}</th></tr></thead>
+                  <tbody>${rowsHtml}</tbody>
+                </table>
+                <p class="total">${t("الإجمالي: ")}${money(totalSum)}</p>
+                </body></html>`);
+              w.document.close(); w.focus(); setTimeout(() => { try { w.print(); } catch { /* ignore */ } }, 400); w.addEventListener("afterprint", () => setTimeout(() => f.remove(), 500)); setTimeout(() => f.remove(), 120000);
+            }}>
+              🖨 {t("طباعة")}
+            </button>
+          )}
+          <button className="btn btn-primary btn-page-primary" onClick={startNewInvoice}>{t("+ إضافة فاتورة بيع جديدة")}</button>
         </PageHeader>
       ) : (
         <div className="pos-new-actions">
@@ -513,7 +559,7 @@ export default function Pos() {
                 <thead><tr><th>{t("رقم الفاتورة")}</th><th>{t("التاريخ")}</th><th>{t("العميل")}</th><th>{t("المخزن")}</th><th>{t("الكاشير")}</th><th className="num">{t("الإجمالي")}</th><th>{t("السداد")}</th><th>{t("المستندات")}</th></tr></thead>
                 <tbody>{invoices.data.map(invoiceFile)}</tbody>
               </table>
-            ) : <Empty>{t("لا توجد فواتير بيع سابقة.")}</Empty>}
+            ) : <Empty>{invSearch.trim() ? t("لا نتائج مطابقة") : t("لا توجد فواتير بيع سابقة.")}</Empty>}
             <Pager list={invoices} />
           </div>
           {dl.error && <Alert>{dl.error}</Alert>}

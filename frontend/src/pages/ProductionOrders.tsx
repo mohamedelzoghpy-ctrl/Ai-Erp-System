@@ -1122,10 +1122,19 @@ export default function ProductionOrders() {
         headers: getToken() ? { Authorization: `Bearer ${getToken()}` } : {},
       });
       const html = await res.text();
-      const win = window.open("", "_blank");
+      const f = document.createElement("iframe"); f.style.cssText = "position:fixed;right:0;bottom:0;border:0;width:0;height:0;"; document.body.appendChild(f); const win = f.contentWindow;
       if (win) {
         win.document.write(html);
         win.document.close();
+        // احتياط: لو سكريبت الطباعة الجاي من الخادم ما اشتغلش، الصفحة الأم تنادي الطباعة (بدون تكرار)
+        setTimeout(() => {
+          try {
+            const ww = win as Window & { printed?: boolean };
+            if (!ww.printed) { ww.printed = true; ww.print(); }
+          } catch { /* ignore */ }
+        }, 400);
+        win.addEventListener("afterprint", () => setTimeout(() => f.remove(), 500));
+        setTimeout(() => f.remove(), 120000);
       }
     })();
   };
