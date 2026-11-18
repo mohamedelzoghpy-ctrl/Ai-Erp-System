@@ -1,7 +1,11 @@
 """Sales returns (customer sends goods back) and purchase returns (we send goods back to a supplier).
 
-A return is final (no edit/void): it is tied to the original order lines, can never exceed what was sold/received
+A return is tied to the original order lines and can never exceed what was sold/received
 minus what was already returned, moves stock and changes the party's balance by (total - refund_amount).
+Purchase returns can be edited (quantities/notes only) or deleted: the stock movement is undone
+and the credit note is reversed with a reversing entry (books keep every entry).
+A return with a cash refund (money already left the safe via a payment voucher) can no longer
+be edited or deleted from the screen.
 """
 
 from decimal import Decimal
@@ -10,7 +14,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy.orm import Session
 
-from .. import models, schemas, stock
+from .. import exports, models, schemas, stock
 from ..accounting import seed_default_coa, link_party_coa
 from ..audit import audit
 from ..database import get_db
@@ -202,6 +206,10 @@ def _create(kind: str, payload: schemas.ReturnCreate, db: Session, user: models.
         gross = net_after + tax
         if kind == "sales":
             revenue_acc = db.query(models.ChartAccount).filter(models.ChartAccount.company_id == company_id, models.ChartAccount.code == "4101").first()
+            if party is not None and (not revenue_acc or not party.chart_account_id):
+                # مرتجع بطرف معروف وحسابات غير جاهزة بعد الزرع/الربط = عطل يُفشل بصوت عالٍ — لا تخطي صامت
+                db.rollback()
+                raise HTTPException(409, "تعذّر تجهيز حسابات قيد مرتجع البيع (الإيراد/العميل) — أكمل ربط شجرة الحسابات ثم أعد المحاولة")
             if revenue_acc and party and party.chart_account_id:
                 from ..accounting import AccountingEngine
                 # عكس فاتورة البيع: مدين الإيراد (الصافي بعد حصة الخصم) + مدين ضريبة المخرجات 2130
@@ -225,6 +233,10 @@ def _create(kind: str, payload: schemas.ReturnCreate, db: Session, user: models.
             _post_cogs_reversal(db, company_id, user, ret, cogs_total, c["prefix"])
         else:
             inventory_acc = db.query(models.ChartAccount).filter(models.ChartAccount.company_id == company_id, models.ChartAccount.code == "1101").first()
+            if party is not None and (not inventory_acc or not party.chart_account_id):
+                # نفس القاعدة: مورد معروف بحسابات غير جاهزة → فشل صاخب لا مرتجع بلا قيد
+                db.rollback()
+                raise HTTPException(409, "تعذّر تجهيز حسابات قيد مرتجع الشراء (المورد/المخزون) — أكمل ربط شجرة الحسابات ثم أعد المحاولة")
             if inventory_acc and party and party.chart_account_id:
                 from ..accounting import AccountingEngine
                 # عكس استلام الشراء: مدين المورد بالإجمالي / دائن المخزون (الصافي) + دائن مدخلات 1145
@@ -344,6 +356,10 @@ def _create_standalone(kind: str, payload: schemas.ReturnCreate, db: Session, us
     try:
         if kind == "sales":
             revenue_acc = db.query(models.ChartAccount).filter(models.ChartAccount.company_id == company_id, models.ChartAccount.code == "4101").first()
+            if party is not None and (not revenue_acc or not party.chart_account_id):
+                # مرتجع بطرف معروف وحسابات غير جاهزة بعد الزرع/الربط = عطل يُفشل بصوت عالٍ — لا تخطي صامت
+                db.rollback()
+                raise HTTPException(409, "تعذّر تجهيز حسابات قيد مرتجع البيع (الإيراد/العميل) — أكمل ربط شجرة الحسابات ثم أعد المحاولة")
             if revenue_acc and party and party.chart_account_id:
                 from ..accounting import AccountingEngine
                 AccountingEngine.create_entry(
@@ -359,6 +375,10 @@ def _create_standalone(kind: str, payload: schemas.ReturnCreate, db: Session, us
             _post_cogs_reversal(db, company_id, user, ret, cogs_total, c["prefix"])
         else:
             inventory_acc = db.query(models.ChartAccount).filter(models.ChartAccount.company_id == company_id, models.ChartAccount.code == "1101").first()
+            if party is not None and (not inventory_acc or not party.chart_account_id):
+                # نفس القاعدة: مورد معروف بحسابات غير جاهزة → فشل صاخب لا مرتجع بلا قيد
+                db.rollback()
+                raise HTTPException(409, "تعذّر تجهيز حسابات قيد مرتجع الشراء (المورد/المخزون) — أكمل ربط شجرة الحسابات ثم أعد المحاولة")
             if inventory_acc and party and party.chart_account_id:
                 from ..accounting import AccountingEngine
                 AccountingEngine.create_entry(
@@ -406,6 +426,7 @@ def _register(router: APIRouter, kind: str) -> None:
         response: Response,
         order_id: Optional[int] = None,
         party_id: Optional[int] = None,
+        search: Optional[str] = None,
         skip: int = 0,
         limit: int = 50,
         db: Session = Depends(get_db),
@@ -415,6 +436,18 @@ def _register(router: APIRouter, kind: str) -> None:
             q = q.filter(c["ret"].order_id == order_id)
         if party_id is not None:
             q = q.filter(getattr(c["ret"], party_filter) == party_id)
+        if search:
+            # محرك البحث كصفحة الموردين: اسم الطرف · ملاحظات المرتجع · رقم المرتجع/الأمر (أرقام)
+            from sqlalchemy import or_
+            like = f"%{search.strip()}%"
+            s = search.strip()
+            party_model = models.Customer if kind == "sales" else models.Supplier
+            rel = getattr(c["ret"], "customer" if kind == "sales" else "supplier")
+            conds: list = [party_model.name.ilike(like), c["ret"].notes.ilike(like)]
+            if s.isdigit():
+                conds.append(c["ret"].id == int(s))
+                conds.append(c["ret"].order_id == int(s))
+            q = q.join(rel).filter(or_(*conds))
         return paginate(q, response, skip, limit, c["ret"].id.desc())
 
     @router.get("/{return_id}", response_model=schemas.ReturnOut)
@@ -436,3 +469,277 @@ def _register(router: APIRouter, kind: str) -> None:
 
 _register(sales_returns, "sales")
 _register(purchase_returns, "purchase")
+
+
+# ======================= تعديل/حذف مرتجع شراء =======================
+# وفق دفاتر المشروع: القيود لا تُحذف — عكس المرتجع يُرحَّل بقيد عكسي بمرجع نفس المرتجع،
+# والمخزون يُرجَع للرف (خصم المرتجع يُنقض). المردود النقدي خرج من الخزينة بسند صرف فلا يُعكس من الشاشة.
+
+def _load_purchase_return(db: Session, return_id: int) -> models.PurchaseReturn:
+    company_id = db.info.get("company_id")
+    q = db.query(models.PurchaseReturn).filter(models.PurchaseReturn.id == return_id)
+    if company_id is not None:
+        q = q.filter(models.PurchaseReturn.company_id == company_id)  # type: ignore[attr-defined]
+    ret = q.with_for_update().first()
+    if ret is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Return {return_id} not found")
+    return ret
+
+
+def _purchase_return_cash_guard(ret) -> None:
+    if Decimal(str(ret.refund_amount or 0)) > 0:
+        raise HTTPException(409, "للمرجع مردود نقدي مُسجَّل بسند صرف — لا يمكن تعديله أو حذفه من الشاشة")
+
+
+def _post_purchase_return_entry(db: Session, ret, user: models.User, reversal: bool) -> None:
+    """إشعار المرتجع أو عكسه — مرآة قيد الإنشاء: مدين المورد بالإجمالي / دائن المخزون (الصافي) + دائن 1145.
+    reversal=True يقلب الأطراف (قيد عكسي).
+    مورد معروف بحسابات غير جاهزة يُصلَح lazyًا ثم يُفشل بصوت عالٍ — لا تخطي صامت يترك مرتجعًا بلا قيد؛
+    أما المرتجع المستقل بلا مورد فبلا قيد أصلًا (سلوك موثق) فلا شيء يُعكس."""
+    from ..accounting import AccountingEngine, link_party_coa, seed_default_coa
+    company_id = db.info["company_id"]
+    party = db.get(models.Supplier, ret.supplier_id) if ret.supplier_id is not None else None
+    if party is not None:
+        seed_default_coa(db, company_id)
+        link_party_coa(db, party, company_id, is_customer=False)
+    inventory_acc = db.query(models.ChartAccount).filter(models.ChartAccount.company_id == company_id, models.ChartAccount.code == "1101").first()
+    if party is not None and (not party.chart_account_id or inventory_acc is None):
+        db.rollback()
+        raise HTTPException(409, "تعذّر تجهيز حسابات قيد مرتجع الشراء (المورد/1101) — أكمل ربط شجرة الحسابات ثم أعد المحاولة")
+    if party is None or not party.chart_account_id or inventory_acc is None:
+        return
+    gross = Decimal(str(ret.gross_amount))
+    net = Decimal(str(ret.total_amount or 0)) - Decimal(str(ret.discount_share or 0))
+    tax = Decimal(str(ret.tax_amount or 0))
+    if reversal:
+        items = [
+            {"account_id": party.chart_account_id, "debit": 0, "credit": gross},
+            {"account_id": inventory_acc.id, "debit": net, "credit": 0},
+        ]
+        if tax > 0:
+            vat_in_acc = db.query(models.ChartAccount).filter(models.ChartAccount.company_id == company_id, models.ChartAccount.code == "1145").first()
+            if vat_in_acc is None or vat_in_acc.is_group:
+                raise HTTPException(409, "حساب ضريبة المدخلات (1145) غير موجود — حدّث شجرة الحسابات")
+            items.append({"account_id": vat_in_acc.id, "debit": tax, "credit": 0})
+        description = f"Purchase Return Reversal PR-{ret.id}"
+    else:
+        items = [
+            {"account_id": party.chart_account_id, "debit": gross, "credit": 0},
+            {"account_id": inventory_acc.id, "debit": 0, "credit": net},
+        ]
+        if tax > 0:
+            vat_in_acc = db.query(models.ChartAccount).filter(models.ChartAccount.company_id == company_id, models.ChartAccount.code == "1145").first()
+            if vat_in_acc is None or vat_in_acc.is_group:
+                raise HTTPException(409, "حساب ضريبة المدخلات (1145) غير موجود — حدّث شجرة الحسابات")
+            items.insert(1, {"account_id": vat_in_acc.id, "debit": 0, "credit": tax})
+        description = f"Purchase Return PR-{ret.id}"
+    AccountingEngine.create_entry(
+        db=db, company_id=company_id, user_id=user.id,
+        description=description, items=items, reference=f"PR-{ret.id}",
+    )
+
+
+@purchase_returns.put("/{return_id}", response_model=schemas.ReturnOut)
+def update_purchase_return(return_id: int, payload: schemas.PurchaseReturnUpdate, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
+    """تعديل مرتجع شراء (الكميات والملاحظات فقط): فرق المخزون يُطبَّق بحركة واحدة لكل صنف،
+    وقيد المرتجع يُعكس ثم يُعاد ترحيله بالقيم الجديدة — ذريًا في معاملة واحدة."""
+    ret = _load_purchase_return(db, return_id)
+    _purchase_return_cash_guard(ret)
+    old_items = {it.id: it for it in ret.items}
+    for ln in payload.items:
+        if ln.return_item_id not in old_items:
+            raise HTTPException(422, f"Return line {ln.return_item_id} does not exist")
+    new_qty = {it.id: Decimal(str(it.quantity)) for it in ret.items}
+    for ln in payload.items:
+        new_qty[ln.return_item_id] = Decimal(str(ln.quantity))
+
+    # سقف المرتجع لكل بند أمر: مرتجعات الأوامر الأخرى + الكمية الجديدة ≤ كمية بند الأمر
+    from sqlalchemy import func
+    for item_id, qty in new_qty.items():
+        it = old_items[item_id]
+        if it.order_item_id:
+            line = db.get(models.PurchaseOrderItem, it.order_item_id)
+            if line is not None:
+                others = db.query(func.coalesce(func.sum(models.PurchaseReturnItem.quantity), 0)).join(
+                    models.PurchaseReturn, models.PurchaseReturnItem.return_id == models.PurchaseReturn.id
+                ).filter(
+                    models.PurchaseReturnItem.order_item_id == it.order_item_id,
+                    models.PurchaseReturn.id != ret.id,
+                ).scalar()
+                left = Decimal(str(line.quantity)) - Decimal(str(others or 0))
+                if qty > left:
+                    product = db.get(models.Product, it.product_id)
+                    name = product.name if product else f"#{it.product_id}"
+                    raise HTTPException(409, f"الصنف «{name}»: يمكن إرجاع {stock.q3(left)} فقط إضافيًا لهذا البند")
+
+    # فرق المخزون لكل صنف: موجب (نقص الكمية) يرجع للرف · سالب (زيادة) خصم إضافي بفحص أرصدة
+    old_per: dict = {}
+    new_per: dict = {}
+    for it in ret.items:
+        old_per[it.product_id] = old_per.get(it.product_id, Decimal("0")) + Decimal(str(it.quantity))
+        new_per[it.product_id] = new_per.get(it.product_id, Decimal("0")) + new_qty[it.id]
+    delta = {pid: old_per[pid] - new_per[pid] for pid in old_per}
+    for pid in sorted(delta):
+        if delta[pid] < 0:
+            product = _locked_product(db, pid)
+            if stock.available(db, pid, ret.warehouse_id) < -delta[pid]:
+                db.rollback()
+                raise HTTPException(409, "Insufficient stock to return: " + stock.shortage_message(db, product, ret.warehouse_id, -delta[pid]))
+    _post_purchase_return_entry(db, ret, user, reversal=True)
+    for pid in sorted(delta):
+        product = _locked_product(db, pid)
+        if delta[pid] != 0:
+            stock.move_stock(db, product, ret.warehouse_id, delta[pid], "purchase_return_adjust", f"PR-{ret.id}")
+            if delta[pid] < 0:
+                stock.consume_lots(db, product, ret.warehouse_id, -delta[pid])
+
+    # تحديث البنود والإجماليات (الأسعار من بنود الأصل كما هي)
+    for it in ret.items:
+        it.quantity = new_qty[it.id]
+    total = sum((Decimal(str(it.unit_price)) * new_qty[it.id] for it in ret.items), Decimal("0"))
+    ret.notes = payload.notes
+    if ret.order_id:
+        order = db.get(models.PurchaseOrder, ret.order_id)
+        order_gross = sum((Decimal(str(x.quantity)) * x.unit_cost for x in order.items), Decimal("0")) if order else Decimal("0")
+        order_discount = Decimal(str(order.discount_amount or 0)) if order else Decimal("0")
+        discount_share = (order_discount * total / order_gross) if order_gross > 0 and order_discount else Decimal("0")
+        order_net = order_gross - order_discount
+        net_after = total - discount_share
+        tax = (Decimal(str(order.tax_amount or 0)) * net_after / order_net).quantize(Decimal("0.01")) if order and order_net > 0 else Decimal("0")
+    else:
+        discount_share, tax = Decimal("0"), Decimal("0")
+    ret.total_amount = total  # type: ignore
+    ret.discount_share = discount_share  # type: ignore
+    ret.tax_amount = tax  # type: ignore
+    _post_purchase_return_entry(db, ret, user, reversal=False)
+    audit(db, user, "update", "purchase_return", ret, f"PR-{ret.id} · تعديل كميات · إجمالي {total}")
+    db.commit()
+    db.refresh(ret)
+    return ret
+
+
+@purchase_returns.delete("/{return_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_purchase_return(return_id: int, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
+    """حذف مرتجع شراء: إرجاع كمياته للمخزن + قيد عكسي لإشعاره ثم حذفه — والمردود النقدي يمنع الحذف."""
+    ret = _load_purchase_return(db, return_id)
+    _purchase_return_cash_guard(ret)
+    per_product: dict = {}
+    for it in ret.items:
+        per_product[it.product_id] = per_product.get(it.product_id, Decimal("0")) + Decimal(str(it.quantity))
+    for pid in sorted(per_product):
+        product = _locked_product(db, pid)
+        stock.move_stock(db, product, ret.warehouse_id, per_product[pid], "purchase_return_reversal", f"PR-{ret.id}")
+    _post_purchase_return_entry(db, ret, user, reversal=True)
+    audit(db, user, "delete", "purchase_return", ret, f"PR-{ret.id} · حذف مرتجع مع إرجاع المخزون وقيد عكسي · إجمالي {ret.total_amount}")
+    db.delete(ret)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+METHOD_LABELS = {"cash": "نقدي", "bank": "بنكي", "wallet": "محفظة", "cheque": "شيك", "credit": "آجل"}
+
+
+@purchase_returns.get("/{return_id}/pdf")
+def purchase_return_pdf(return_id: int, db: Session = Depends(get_db)):
+    """فاتورة مرتجع المشتريات PDF — بنفس هوية مستندات النظام (للطباعة والتنزيل)."""
+    company_id = db.info.get("company_id")
+    q = db.query(models.PurchaseReturn).filter(models.PurchaseReturn.id == return_id)
+    if company_id is not None:
+        q = q.filter(models.PurchaseReturn.company_id == company_id)  # type: ignore[attr-defined]
+    ret = q.first()
+    if ret is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Return {return_id} not found")
+    warehouse = db.get(models.Warehouse, ret.warehouse_id)
+    total = Decimal(str(ret.total_amount or 0))
+    refund = Decimal(str(ret.refund_amount or 0))
+    doc = {
+        "number": f"PR-{ret.id}",
+        "screen_title": "فاتورة مرتجع مشتريات",
+        "number_line_rtl": f"رقم المرتجع: PR-{ret.id}" + (" · الأمر" if ret.order_id else ""),
+        "number_line_ltr": f"#{ret.order_id}" if ret.order_id else "",
+        "date": ret.created_at,
+        "meta_right": [
+            ("اسم المورد", ret.supplier.name if ret.supplier else None),
+            ("اسم المخزن", warehouse.name if warehouse else None),
+        ],
+        "meta_left": [
+            ("نوع المرتجع", "مرتجع على أمر شراء" if ret.order_id else "مرتجع حر — بدون أمر شراء"),
+            ("طريقة الرد", METHOD_LABELS.get(ret.method, ret.method)),
+        ],
+        "columns": [("المنتج", 215, "r"), ("الكمية", 70, "c"), ("تكلفة الوحدة", 105, "c"), ("الإجمالي", 125, "c")],
+        "rows": [
+            {
+                "name": it.product.name if it.product else f"#{it.product_id}",
+                "cells": [
+                    f"{exports.fmt_int(it.quantity)} {it.product.unit if it.product else ''}".strip(),
+                    exports.fmt_money(it.unit_price),
+                    exports.fmt_money(Decimal(str(it.unit_price)) * Decimal(str(it.quantity))),
+                ],
+            }
+            for it in ret.items
+        ],
+        "summary_blocks": [
+            ("إجمالي المرتجع", total, False),
+            ("المردود نقداً", refund, False),
+            ("المُخصم من رصيد المورد", total - refund, True),
+        ],
+        "notes": ret.notes,
+    }
+    return Response(
+        content=exports.build_purchase_return_pdf(doc),
+        media_type=exports.PDF_MIME,
+        headers={"Content-Disposition": f'inline; filename="purchase-return-PR-{ret.id}.pdf"', "Cache-Control": "no-store"},
+    )
+
+
+@sales_returns.get("/{return_id}/pdf")
+def sales_return_pdf(return_id: int, db: Session = Depends(get_db)):
+    """فاتورة مرتجع المبيعات PDF — الشكل الموحّد المطابق للشاشة."""
+    company_id = db.info.get("company_id")
+    q = db.query(models.SalesReturn).filter(models.SalesReturn.id == return_id)
+    if company_id is not None:
+        q = q.filter(models.SalesReturn.company_id == company_id)  # type: ignore[attr-defined]
+    ret = q.first()
+    if ret is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Return {return_id} not found")
+    warehouse = db.get(models.Warehouse, ret.warehouse_id)
+    total = Decimal(str(ret.total_amount or 0))
+    refund = Decimal(str(ret.refund_amount or 0))
+    meta_right: list = [("اسم العميل", ret.customer.name if ret.customer else None), ("اسم المخزن", warehouse.name if warehouse else None)]
+    if ret.rep is not None:
+        meta_right.append(("مندوب المبيعات", ret.rep.name))
+    doc = {
+        "number": f"SR-{ret.id}",
+        "screen_title": "فاتورة مرتجع مبيعات",
+        "number_line_rtl": f"رقم المرتجع: SR-{ret.id}" + (" · الأمر" if ret.order_id else ""),
+        "number_line_ltr": f"#{ret.order_id}" if ret.order_id else "",
+        "date": ret.created_at,
+        "meta_right": meta_right,
+        "meta_left": [
+            ("نوع المرتجع", "مرتجع على أمر بيع" if ret.order_id else "مرتجع حر — بدون أمر بيع"),
+            ("طريقة الرد", METHOD_LABELS.get(ret.method, ret.method)),
+        ],
+        "columns": [("المنتج", 215, "r"), ("الكمية", 70, "c"), ("سعر البيع", 105, "c"), ("الإجمالي", 125, "c")],
+        "rows": [
+            {
+                "name": it.product.name if it.product else f"#{it.product_id}",
+                "cells": [
+                    f"{exports.fmt_int(it.quantity)} {it.product.unit if it.product else ''}".strip(),
+                    exports.fmt_money(it.unit_price),
+                    exports.fmt_money(Decimal(str(it.unit_price)) * Decimal(str(it.quantity))),
+                ],
+            }
+            for it in ret.items
+        ],
+        "summary_blocks": [
+            ("إجمالي المرتجع", total, False),
+            ("المردود نقداً", refund, False),
+            ("المُضاف لرصيد العميل", total - refund, True),
+        ],
+        "notes": ret.notes,
+    }
+    return Response(
+        content=exports.build_document_pdf(doc),
+        media_type=exports.PDF_MIME,
+        headers={"Content-Disposition": f'inline; filename="sales-return-SR-{ret.id}.pdf"', "Cache-Control": "no-store"},
+    )

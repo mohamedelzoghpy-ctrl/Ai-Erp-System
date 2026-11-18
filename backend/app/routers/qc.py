@@ -239,7 +239,6 @@ def get_batch_results(batch_id: int, all_attempts: bool = False, db: Session = D
     """قياسات الدفعة — آخر محاولة افتراضياً، وكل المحاولات مع ?all_attempts=true (لإعادة الفحص)."""
     _batch_or_404(db, batch_id)
     attempts_count = _latest_attempt(db, batch_id)
-    attempt = attempts_count if not all_attempts else 0
     q = db.query(models.BatchQcResult).filter(models.BatchQcResult.batch_id == batch_id)
     if not all_attempts:
         q = q.filter(models.BatchQcResult.attempt == attempts_count)

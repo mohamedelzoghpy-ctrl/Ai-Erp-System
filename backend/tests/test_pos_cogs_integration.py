@@ -119,7 +119,7 @@ def test_pos_cash_sale_posts_full_ledger(api):
     t = trial(c)
     assert balance_of(t, "4101") == Decimal("100")   # sales revenue
     assert balance_of(t, "5100") == Decimal("30")    # COGS
-    assert balance_of(t, "1101") == Decimal("-30")   # inventory relieved
+    assert balance_of(t, "1101") == Decimal("270")   # opening 300 (10×30) − COGS 30 — books tie to physical
     # link_safe_coa gives each safe its own child account under 1111 ("Safe: <name>").
     safe_rows = [row for row in t.values() if row["name"] == "Safe: Main Safe"]
     assert safe_rows, "safe cash account missing from trial balance"
@@ -162,7 +162,7 @@ def test_pos_credit_sale_posts_revenue_and_cogs_without_cash(api):
     t = trial(c)
     assert balance_of(t, "1120") == Decimal("200")   # customer owes the full total (leaf, not group 1100)
     assert balance_of(t, "5100") == Decimal("60")
-    assert balance_of(t, "1101") == Decimal("-60")
+    assert balance_of(t, "1101") == Decimal("90")    # opening 150 (5×30) − COGS 60
 
 
 def test_pos_checkout_rejects_foreign_or_missing_safe(api):

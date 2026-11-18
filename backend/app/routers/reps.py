@@ -252,7 +252,7 @@ def me_profile(db: Session = Depends(get_db), user: models.User = Depends(get_cu
 def me_customers(db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
     """عملاء الشركة كما يراهم المندوب: الرصيد + الحد الائتماني + قائمة أسعار كل عميل."""
     from ..accounts import party_balances
-    rep = _rep_for_user(db, user)
+    _rep_for_user(db, user)  # بوابة الدور: يرفع 403 لغير المندوب
     customers = db.query(models.Customer).filter(
         models.Customer.company_id == db.info["company_id"], models.Customer.is_active.is_(True)
     ).order_by(models.Customer.name).all()
@@ -277,7 +277,6 @@ def me_summary(
     """ملخص اليوم والشهر للمندوب: فواتير اليوم، تحصيلات اليوم، عمولة الفترة."""
     from ..accounts import party_balances
     rep = _rep_for_user(db, user)
-    from ..accounting import local_today
     from ..exports import LOCAL_TZ
     from datetime import datetime as _dt, time as _time, timezone as _tz
     today = local_today()
@@ -642,7 +641,6 @@ def me_manager_summary(
 ):
     """ملخص إداري مختصر لشاشة المدير في تطبيق المندوبين:
     مبيعات اليوم/الشهر، تحصيلات اليوم، الأوردرات المعلقة، أفضل المنتجات، أعلى العملاء مديونية."""
-    from ..accounting import local_today
     from ..exports import LOCAL_TZ
     from datetime import datetime as _dt, time as _time, timezone as _tz
     company_id = db.info["company_id"]

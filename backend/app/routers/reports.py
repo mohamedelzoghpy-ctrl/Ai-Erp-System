@@ -354,6 +354,46 @@ def inventory_valuation(db: Session = Depends(get_db), _: models.User = Depends(
     return _valuation_rows(db)
 
 
+@router.get("/inventory-valuation/detail", response_model=List[schemas.InventoryDetailRow])
+def inventory_valuation_detail(
+    warehouse_id: Optional[int] = None,
+    supplier_id: Optional[int] = None,
+    product_id: Optional[int] = None,
+    db: Session = Depends(get_db),
+    _: models.User = Depends(require_manager),
+):
+    """صف تفصيلي لكل صنف×مخزن — يخدم فلاتر شريط البحث في تقرير المخزون (حتى 1000 صف)."""
+    P, W, S = models.Product, models.Warehouse, models.ProductStock
+    q = (
+        db.query(P.id, P.sku, P.name, W.id, W.name, S.quantity, P.cost_price, P.sale_price)
+        .join(S, S.product_id == P.id)
+        .join(W, W.id == S.warehouse_id)
+        .filter(P.is_active.is_(True), S.quantity > 0)
+    )
+    if warehouse_id is not None:
+        q = q.filter(W.id == warehouse_id)
+    if supplier_id is not None:
+        q = q.filter(P.supplier_id == supplier_id)
+    if product_id is not None:
+        q = q.filter(P.id == product_id)
+    rows = q.order_by(P.name, W.name).limit(1000).all()
+    return [
+        schemas.InventoryDetailRow(
+            product_id=pid,
+            sku=sku,
+            name=name,
+            warehouse_id=wid,
+            warehouse_name=wname,
+            quantity=float(qty),
+            cost_price=float(cp),
+            sale_price=float(sp),
+            cost_value=round(float(qty) * float(cp), 2),
+            sale_value=round(float(qty) * float(sp), 2),
+        )
+        for pid, sku, name, wid, wname, qty, cp, sp in rows
+    ]
+
+
 @router.get("/inventory-valuation/xlsx")
 def inventory_valuation_xlsx(db: Session = Depends(get_db), _: models.User = Depends(require_manager)):
     rows = _valuation_rows(db)
@@ -409,82 +449,95 @@ def _sales_summary(
     date_from,
     date_to,
     top: int,
+    kind: str = "sales",
     customer_id: Optional[int] = None,
     product_id: Optional[int] = None,
     supplier_id: Optional[int] = None,
     user_id: Optional[int] = None,
     rep_id: Optional[int] = None,
 ) -> schemas.SalesSummary:
+    """مبيعات مؤكدة أو مرتجعات مبيعات خلال فترة — مع فلاتر عميل وصنف (ومورد الصنف/البائع/المندوب) اختيارية."""
     start, end = _period(date_from, date_to)
-    SO, SI, P, C = models.SalesOrder, models.SalesOrderItem, models.Product, models.Customer
-    in_period = (SO.status == "confirmed", SO.updated_at >= start, SO.updated_at < end)
+    P = models.Product
+    if kind == "sales_returns":
+        R, RI, C = models.SalesReturn, models.SalesReturnItem, models.Customer
+        date_col = R.created_at
+        amount = R.total_amount
+        item_link, item_value = RI.return_id, RI.quantity * RI.unit_price
+    else:
+        R, RI, C = models.SalesOrder, models.SalesOrderItem, models.Customer
+        date_col = R.updated_at
+        amount = func.coalesce(R.subtotal, R.total_amount)
+        item_link, item_value = RI.order_id, RI.quantity * RI.unit_price
 
+    conds = [date_col >= start, date_col < end]
+    if kind == "sales":
+        conds.append(R.status == "confirmed")
     # classification filters: narrow the report to selected customer / product / product's supplier / sales rep / user
-    extra = []
     if customer_id:
-        extra.append(SO.customer_id == customer_id)
+        conds.append(R.customer_id == customer_id)
     if user_id:
-        extra.append(SO.created_by == user_id)
+        conds.append(R.created_by == user_id)
     if rep_id:
-        extra.append(SO.rep_id == rep_id)
+        conds.append(R.rep_id == rep_id)
     if product_id:
-        extra.append(SO.id.in_(db.query(SI.order_id).filter(SI.product_id == product_id)))
+        conds.append(R.id.in_(db.query(item_link).filter(RI.product_id == product_id)))
     if supplier_id:
-        extra.append(SO.id.in_(db.query(SI.order_id).join(P, P.id == SI.product_id).filter(P.supplier_id == supplier_id)))
+        conds.append(R.id.in_(db.query(item_link).join(P, P.id == RI.product_id).filter(P.supplier_id == supplier_id)))
 
-    orders, total = db.query(func.count(SO.id), func.coalesce(func.sum(func.coalesce(SO.subtotal, SO.total_amount)), 0)).filter(*in_period, *extra).one()
+    orders, total = db.query(func.count(R.id), func.coalesce(func.sum(amount), 0)).filter(*conds).one()
 
-    day = func.date(SO.updated_at)
+    day = func.date(date_col)
     by_day = (
-        db.query(day, func.count(SO.id), func.coalesce(func.sum(func.coalesce(SO.subtotal, SO.total_amount)), 0))
-        .filter(*in_period, *extra)
+        db.query(day, func.count(R.id), func.coalesce(func.sum(amount), 0))
+        .filter(*conds)
         .group_by(day)
         .order_by(day)
         .all()
     )
 
-    revenue = func.sum(SI.quantity * SI.unit_price)
+    revenue = func.sum(item_value)
     top_rows = (
-        db.query(P.id, P.sku, P.name, func.sum(SI.quantity), revenue)
-        .join(SI, SI.product_id == P.id)
-        .join(SO, SO.id == SI.order_id)
-        .filter(*in_period, *extra)
+        db.query(P.id, P.sku, P.name, func.sum(RI.quantity), revenue)
+        .join(RI, RI.product_id == P.id)
+        .join(R, R.id == item_link)
+        .filter(*conds)
         .group_by(P.id, P.sku, P.name)
         .order_by(revenue.desc(), P.id)
         .limit(top)
         .all()
     )
 
-    cust_total = func.sum(func.coalesce(SO.subtotal, SO.total_amount))  # الصافي بدون الضريبة
+    cust_total = func.sum(amount)
     cust_rows = (
-        db.query(C.id, C.name, func.count(SO.id), cust_total)
-        .join(SO, SO.customer_id == C.id)
-        .filter(*in_period, *extra)
+        db.query(C.id, C.name, func.count(R.id), cust_total)
+        .join(R, R.customer_id == C.id)
+        .filter(*conds)
         .group_by(C.id, C.name)
         .order_by(cust_total.desc(), C.id)
         .limit(top)
         .all()
     )
     U = models.User
-    cashier_total = func.sum(func.coalesce(SO.subtotal, SO.total_amount))
+    cashier_total = func.sum(amount)
     cashier_rows = (
-        db.query(U.username, func.count(SO.id), cashier_total)
-        .select_from(SO)
-        .outerjoin(U, U.id == SO.created_by)
-        .filter(*in_period, *extra)
+        db.query(U.username, func.count(R.id), cashier_total)
+        .select_from(R)
+        .outerjoin(U, U.id == R.created_by)
+        .filter(*conds)
         .group_by(U.username)
         .order_by(cashier_total.desc(), U.username)
         .all()
     )
     S = models.Supplier
-    sup_total = func.sum(SI.quantity * SI.unit_price)
+    sup_total = func.sum(item_value)
     sup_rows = (
-        db.query(S.id, S.name, func.count(func.distinct(SO.id)), sup_total)
-        .select_from(SI)
-        .join(SO, SO.id == SI.order_id)
-        .join(P, P.id == SI.product_id)
+        db.query(S.id, S.name, func.count(func.distinct(R.id)), sup_total)
+        .select_from(RI)
+        .join(R, R.id == item_link)
+        .join(P, P.id == RI.product_id)
         .outerjoin(S, S.id == P.supplier_id)
-        .filter(*in_period, *extra)
+        .filter(*conds)
         .group_by(S.id, S.name)
         .order_by(sup_total.desc(), S.id)
         .all()
@@ -517,6 +570,7 @@ def sales_summary(
     date_to: Optional[date] = None,
     days: Optional[int] = Query(None, ge=1, le=366),
     top: int = Query(5, ge=1, le=50),
+    kind: str = Query("sales", pattern="^(sales|sales_returns)$"),
     customer_id: Optional[int] = None,
     product_id: Optional[int] = None,
     supplier_id: Optional[int] = None,
@@ -525,10 +579,10 @@ def sales_summary(
     db: Session = Depends(get_db),
     _: models.User = Depends(require_manager),
 ):
-    """Confirmed sales in a period (default: last `days`=30 days): totals, per-day series, top products and customers."""
+    """مبيعات مؤكدة أو مرتجعات مبيعات في فترة (افتراضي: آخر 30 يومًا): إجماليات، سلسلة يومية، أفضل الأصناف والعملاء."""
     if days and date_from is None and date_to is None:
         date_from = date.today() - timedelta(days=days - 1)
-    return _sales_summary(db, date_from, date_to, top, customer_id=customer_id, product_id=product_id, supplier_id=supplier_id, user_id=user_id, rep_id=rep_id)
+    return _sales_summary(db, date_from, date_to, top, kind=kind, customer_id=customer_id, product_id=product_id, supplier_id=supplier_id, user_id=user_id, rep_id=rep_id)
 
 
 @router.get("/sales-summary/xlsx")
@@ -536,6 +590,7 @@ def sales_summary_xlsx(
     date_from: Optional[date] = None,
     date_to: Optional[date] = None,
     top: int = Query(50, ge=1, le=50),
+    kind: str = Query("sales", pattern="^(sales|sales_returns)$"),
     customer_id: Optional[int] = None,
     product_id: Optional[int] = None,
     supplier_id: Optional[int] = None,
@@ -544,33 +599,34 @@ def sales_summary_xlsx(
     db: Session = Depends(get_db),
     _: models.User = Depends(require_manager),
 ):
-    s = _sales_summary(db, date_from, date_to, top, customer_id=customer_id, product_id=product_id, supplier_id=supplier_id, user_id=user_id, rep_id=rep_id)
+    is_ret = kind == "sales_returns"
+    s = _sales_summary(db, date_from, date_to, top, kind=kind, customer_id=customer_id, product_id=product_id, supplier_id=supplier_id, user_id=user_id, rep_id=rep_id)
     tables = [
-        ("الملخص", ["البند", "القيمة"], [[("text", "عدد الأوامر المؤكدة"), ("int", s.orders)], [("text", "إجمالي المبيعات"), ("money", s.total)]]),
-        ("المبيعات اليومية", ["اليوم", "عدد الأوامر", "الإجمالي"], [[("text", d.day), ("int", d.orders), ("money", d.total)] for d in s.by_day]),
+        ("الملخص", ["البند", "القيمة"], [[("text", "عدد المرتجعات" if is_ret else "عدد الأوامر المؤكدة"), ("int", s.orders)], [("text", "إجمالي مرتجعات المبيعات" if is_ret else "إجمالي المبيعات"), ("money", s.total)]]),
+        ("المرتجعات اليومية" if is_ret else "المبيعات اليومية", ["اليوم", "العدد", "الإجمالي"], [[("text", d.day), ("int", d.orders), ("money", d.total)] for d in s.by_day]),
         (
             "المنتجات",
-            ["الكود", "المنتج", "الكمية المباعة", "الإيراد"],
+            ["الكود", "المنتج", "الكمية المرتجعة" if is_ret else "الكمية المباعة", "قيمة المرتجع" if is_ret else "الإيراد"],
             [[("text", p.sku), ("text", p.name), ("int", p.quantity_sold), ("money", p.revenue)] for p in s.top_products],
         ),
         (
             "العملاء",
-            ["العميل", "عدد الأوامر", "الإجمالي"],
+            ["العميل", "عدد المرتجعات" if is_ret else "عدد الأوامر", "الإجمالي"],
             [[("text", c.customer_name), ("int", c.orders), ("money", c.total)] for c in s.by_customer],
         ),
         (
             "الكاشير",
-            ["الكاشير", "عدد الأوامر", "الإجمالي"],
+            ["الكاشير", "عدد المرتجعات" if is_ret else "عدد الأوامر", "الإجمالي"],
             [[("text", c.username or "غير مسجّل"), ("int", c.orders), ("money", c.total)] for c in s.by_cashier],
         ),
         (
             "مورد الصنف",
-            ["المورد", "عدد الأوامر", "الإجمالي"],
+            ["المورد", "عدد المرتجعات" if is_ret else "عدد الأوامر", "الإجمالي"],
             [[("text", c.supplier_name), ("int", c.orders), ("money", c.total)] for c in s.by_product_supplier],
         ),
     ]
-    content = exports.build_tables_xlsx("تقرير المبيعات", _range_label(s), tables)
-    return _xlsx_response(content, f"report-sales-{_file_range(s)}.xlsx")
+    content = exports.build_tables_xlsx("تقرير مرتجعات المبيعات" if is_ret else "تقرير المبيعات", _range_label(s), tables)
+    return _xlsx_response(content, f"{'report-sales-returns' if is_ret else 'report-sales'}-{_file_range(s)}.xlsx")
 
 
 # ---------------------------------------------------------------- profit
@@ -711,39 +767,58 @@ def profit_xlsx(
 
 
 # ---------------------------------------------------------------- purchases
-def _purchases_summary(db: Session, date_from, date_to, top: int) -> schemas.PurchasesSummary:
+def _purchases_summary(
+    db: Session, date_from, date_to, top: int,
+    kind: str = "purchases", supplier_id: Optional[int] = None, product_id: Optional[int] = None,
+) -> schemas.PurchasesSummary:
+    """مشتريات مستلمة أو مرتجعات مشتريات خلال فترة — مع فلاتر مورد وصنف اختيارية."""
     start, end = _period(date_from, date_to)
-    PO, PI, P, S = models.PurchaseOrder, models.PurchaseOrderItem, models.Product, models.Supplier
-    in_period = (PO.status == "received", PO.updated_at >= start, PO.updated_at < end)
+    P, S = models.Product, models.Supplier
+    if kind == "purchase_returns":
+        R, RI = models.PurchaseReturn, models.PurchaseReturnItem
+        date_col, amount_col, owner_col = R.created_at, R.total_amount, R.supplier_id
+        item_link, item_cost = RI.return_id, RI.quantity * RI.unit_price
+    else:
+        R, RI = models.PurchaseOrder, models.PurchaseOrderItem
+        date_col, amount_col, owner_col = R.updated_at, R.total_amount, R.supplier_id
+        item_link, item_cost = RI.order_id, RI.quantity * RI.unit_cost
 
-    orders, total = db.query(func.count(PO.id), func.coalesce(func.sum(PO.total_amount), 0)).filter(*in_period).one()
+    conds = [date_col >= start, date_col < end]
+    if kind == "purchases":
+        conds.append(R.status == "received")
+    if supplier_id is not None:
+        conds.append(owner_col == supplier_id)
+    if product_id is not None:
+        conds.append(R.id.in_(db.query(item_link).filter(RI.product_id == product_id)))
 
-    day = func.date(PO.updated_at)
+    orders, total = db.query(func.count(R.id), func.coalesce(func.sum(amount_col), 0)).filter(*conds).one()
+
+    day = func.date(date_col)
     by_day = (
-        db.query(day, func.count(PO.id), func.coalesce(func.sum(PO.total_amount), 0))
-        .filter(*in_period)
+        db.query(day, func.count(R.id), func.coalesce(func.sum(amount_col), 0))
+        .filter(*conds)
         .group_by(day)
         .order_by(day)
         .all()
     )
 
-    spend = func.sum(PI.quantity * PI.unit_cost)
+    spend = func.sum(item_cost)
     top_rows = (
-        db.query(P.id, P.sku, P.name, func.sum(PI.quantity), spend)
-        .join(PI, PI.product_id == P.id)
-        .join(PO, PO.id == PI.order_id)
-        .filter(*in_period)
+        db.query(P.id, P.sku, P.name, func.sum(RI.quantity), spend)
+        .join(RI, RI.product_id == P.id)
+        .join(R, R.id == item_link)
+        .filter(*conds)
         .group_by(P.id, P.sku, P.name)
         .order_by(spend.desc(), P.id)
         .limit(top)
         .all()
     )
 
-    sup_total = func.sum(PO.total_amount)
+    sup_total = func.sum(amount_col)
     sup_rows = (
-        db.query(S.id, S.name, func.count(PO.id), sup_total)
-        .join(PO, PO.supplier_id == S.id)
-        .filter(*in_period)
+        db.query(S.id, S.name, func.count(R.id), sup_total)
+        .join(R, owner_col == S.id)
+        .filter(*conds)
         .group_by(S.id, S.name)
         .order_by(sup_total.desc(), S.id)
         .limit(top)
@@ -771,11 +846,14 @@ def purchases_summary(
     date_from: Optional[date] = None,
     date_to: Optional[date] = None,
     top: int = Query(5, ge=1, le=50),
+    kind: str = Query("purchases", pattern="^(purchases|purchase_returns)$"),
+    supplier_id: Optional[int] = None,
+    product_id: Optional[int] = None,
     db: Session = Depends(get_db),
     _: models.User = Depends(require_manager),
 ):
-    """Received purchases in a period (default: last 30 days): totals, per-day series, top products and suppliers."""
-    return _purchases_summary(db, date_from, date_to, top)
+    """مشتريات مستلمة أو مرتجعات مشتريات في فترة (افتراضي: آخر 30 يومًا): إجماليات، سلسلة يومية، أفضل الأصناف والموردين."""
+    return _purchases_summary(db, date_from, date_to, top, kind, supplier_id, product_id)
 
 
 @router.get("/purchases-summary/xlsx")
@@ -783,26 +861,39 @@ def purchases_summary_xlsx(
     date_from: Optional[date] = None,
     date_to: Optional[date] = None,
     top: int = Query(50, ge=1, le=50),
+    kind: str = Query("purchases", pattern="^(purchases|purchase_returns)$"),
+    supplier_id: Optional[int] = None,
+    product_id: Optional[int] = None,
     db: Session = Depends(get_db),
     _: models.User = Depends(require_manager),
 ):
-    s = _purchases_summary(db, date_from, date_to, top)
+    is_ret = kind == "purchase_returns"
+    s = _purchases_summary(db, date_from, date_to, top, kind, supplier_id, product_id)
     tables = [
-        ("الملخص", ["البند", "القيمة"], [[("text", "عدد الأوامر المستلمة"), ("int", s.orders)], [("text", "إجمالي المشتريات"), ("money", s.total)]]),
-        ("المشتريات اليومية", ["اليوم", "عدد الأوامر", "الإجمالي"], [[("text", d.day), ("int", d.orders), ("money", d.total)] for d in s.by_day]),
+        (
+            "الملخص",
+            ["البند", "القيمة"],
+            [
+                [("text", "عدد المرتجعات" if is_ret else "عدد الأوامر المستلمة"), ("int", s.orders)],
+                [("text", "إجمالي مرتجعات المشتريات" if is_ret else "إجمالي المشتريات"), ("money", s.total)],
+            ],
+        ),
+        ("المرتجعات اليومية" if is_ret else "المشتريات اليومية", ["اليوم", "العدد", "الإجمالي"], [[("text", d.day), ("int", d.orders), ("money", d.total)] for d in s.by_day]),
         (
             "المنتجات",
-            ["الكود", "المنتج", "الكمية المشتراة", "الإنفاق"],
+            ["الكود", "المنتج", "الكمية المرتجعة" if is_ret else "الكمية المشتراة", "الإنفاق"],
             [[("text", p.sku), ("text", p.name), ("int", p.quantity_bought), ("money", p.spend)] for p in s.top_products],
         ),
         (
             "الموردون",
-            ["المورد", "عدد الأوامر", "الإجمالي"],
+            ["المورد", "العدد", "الإجمالي"],
             [[("text", x.supplier_name), ("int", x.orders), ("money", x.total)] for x in s.by_supplier],
         ),
     ]
-    content = exports.build_tables_xlsx("تقرير المشتريات", _range_label(s), tables)
-    return _xlsx_response(content, f"report-purchases-{_file_range(s)}.xlsx")
+    title = "تقرير مرتجعات المشتريات" if is_ret else "تقرير المشتريات"
+    name = "report-purchase-returns" if is_ret else "report-purchases"
+    content = exports.build_tables_xlsx(title, _range_label(s), tables)
+    return _xlsx_response(content, f"{name}-{_file_range(s)}.xlsx")
 
 
 # ---------------------------------------------------------------- receivables / payables
@@ -1024,7 +1115,7 @@ def stock_analytics_xlsx(
         "الملخص",
         ["البند", "القيمة"],
         [
-            [("text", f"قيمة المخزون الإجمالية"), ("money", r["summary"]["total_value"])],
+            [("text", "قيمة المخزون الإجمالية"), ("money", r["summary"]["total_value"])],
             [("text", f"مبيعات الفترة ({r['days']} يوم)"), ("money", r["summary"]["sold_value_period"])],
             [("text", f"الأصناف الراكدة (بلا بيع {r['dead_days']} يوم)"), ("int", r["summary"]["dead_count"])],
             [("text", "قيمة الراكد"), ("money", r["summary"]["dead_value"])],
@@ -1647,3 +1738,110 @@ def dashboard(
         recurring_journals_due=recurring_journals_due,
         pending_journal_approvals=pending_journal_approvals,
     )
+
+
+@router.get("/dashboard/alerts", response_model=List[schemas.SmartAlert])
+def dashboard_alerts(db: Session = Depends(get_db), _: models.User = Depends(require_manager)):
+    """تنبيهات ذكية مجمعة للداشبورد: رخصة، شيكات متأخرة/قادمة، مخزون، تحويلات، دفعات، قيود، ورديات، نسخ احتياطي."""
+    from datetime import timedelta as _td
+    import os
+    import time as _time
+    from ..accounting import local_today
+
+    today = local_today()
+    P = models.Product
+    alerts: List[schemas.SmartAlert] = []
+
+    def add(kind: str, severity: str, title: str, detail: Optional[str] = None, link: Optional[str] = None, count: Optional[int] = None):
+        alerts.append(schemas.SmartAlert(kind=kind, severity=severity, title=title, detail=detail, count=count, link=link))
+
+    # 1) رخصة الشركة الحالية
+    company_id = db.info.get("company_id")
+    if company_id:
+        company = db.get(models.Company, company_id)
+        if company and company.license_until:
+            days = (company.license_until - today).days
+            if days < 0:
+                add("license", "danger", f"رخصة «{company.name}» منتهية منذ {abs(days)} يوم", "جميع العمليات متوقفة — جدّد الرخصة", link="/company")
+            elif days <= 3:
+                add("license", "danger", f"رخصة «{company.name}» تنتهي خلال {days} يوم", company.license_until.isoformat(), link="/company")
+            elif days <= 14:
+                add("license", "warn", f"رخصة «{company.name}» تنتهي خلال {days} يوم", company.license_until.isoformat(), link="/company")
+
+    # 2) شيكات: متأخرة (danger) ثم مستحقة خلال 7 أيام (warn)
+    overdue_cnt, overdue_amt = (
+        db.query(func.count(models.Cheque.id), func.coalesce(func.sum(models.Cheque.amount), 0))
+        .filter(models.Cheque.status == "under_collection", models.Cheque.due_date.isnot(None), models.Cheque.due_date < today)
+        .one()
+    )
+    if overdue_cnt:
+        add("cheque_overdue", "danger", f"{overdue_cnt} شيك تجاوز تاريخ استحقاقه ولم يُحصَّل", f"إجمالي {float(overdue_amt):,.2f} ج.م", count=int(overdue_cnt))
+    due_cnt, due_amt = (
+        db.query(func.count(models.Cheque.id), func.coalesce(func.sum(models.Cheque.amount), 0))
+        .filter(models.Cheque.status == "under_collection", models.Cheque.due_date.isnot(None), models.Cheque.due_date >= today, models.Cheque.due_date <= today + _td(days=7))
+        .one()
+    )
+    if due_cnt:
+        add("cheque_due", "warn", f"{due_cnt} شيك يستحق خلال 7 أيام", f"إجمالي {float(due_amt):,.2f} ج.م", count=int(due_cnt))
+
+    # 3) المخزون: تحت حد الطلب (warn) + قارب عليه خلال 25% (info)
+    under = db.query(func.count(P.id)).filter(P.is_active.is_(True), P.quantity <= P.reorder_level).scalar() or 0
+    if under:
+        add("low_stock", "warn", f"{under} صنف تحت حد إعادة الطلب", "راجع تنبيهات نقص المخزون", link="/low-stock", count=under)
+    near = (
+        db.query(func.count(P.id))
+        .filter(P.is_active.is_(True), P.reorder_level > 0, P.quantity > P.reorder_level, P.quantity <= P.reorder_level * 1.25)
+        .scalar() or 0
+    )
+    if near:
+        add("near_low_stock", "info", f"{near} صنف يقترب من حد إعادة الطلب", "ضمن 25% من الحد — خطط للشراء مبكرًا", link="/low-stock", count=near)
+
+    # 4) التحويلات: في الطريق + بانتظار الاعتماد
+    transit = db.query(func.count(models.StockTransfer.id)).filter(models.StockTransfer.status == "in_transit").scalar() or 0
+    if transit:
+        add("transfer_transit", "warn", f"{transit} تحويل في الطريق بانتظار الاستلام", link="/transfers", count=transit)
+    pending = db.query(func.count(models.StockTransfer.id)).filter(models.StockTransfer.status == "pending").scalar() or 0
+    if pending:
+        add("transfer_pending", "warn", f"{pending} تحويل بانتظار الاعتماد", link="/transfers?status=pending", count=pending)
+
+    # 5) دفعات تنتهي صلاحيتها خلال 30 يومًا
+    lots = (
+        db.query(func.count(models.StockLot.id))
+        .filter(models.StockLot.expiry_date.isnot(None), models.StockLot.expiry_date <= today + _td(days=30), models.StockLot.qty_remaining > 0)
+        .scalar() or 0
+    )
+    if lots:
+        add("lot_expiry", "info", f"{lots} دفعة تنتهي صلاحيتها خلال 30 يومًا", link="/lots", count=lots)
+
+    # 6) ورديات مفتوحة قديمة + قيود متكررة مستحقة + قيود بانتظار الاعتماد
+    stale = db.query(func.count(models.Shift.id)).filter(models.Shift.status == "open", models.Shift.opened_at < stale_cutoff()).scalar() or 0
+    if stale:
+        add("stale_shift", "warn", f"{stale} وردية مفتوحة منذ فترة طويلة", "راجع الورديات وسوِّها", link="/shifts", count=stale)
+    recurring = (
+        db.query(func.count(models.RecurringJournal.id))
+        .filter(models.RecurringJournal.is_active.is_(True), models.RecurringJournal.next_run_date <= today)
+        .scalar() or 0
+    )
+    if recurring:
+        add("recurring_journal", "info", f"{recurring} قيد متكرر مستحق الترحيل", "من المحاسبة ← القيود المتكررة", link="/accounting", count=recurring)
+    approvals = db.query(func.count(models.JournalEntry.id)).filter(models.JournalEntry.status == "pending_approval").scalar() or 0
+    if approvals:
+        add("journal_approval", "warn", f"{approvals} قيد بانتظار الاعتماد", "من المحاسبة ← القيود", link="/accounting", count=approvals)
+
+    # 7) نسخة احتياطية متأخرة (BACKUP_DIR = ./backups على المضيف)
+    backup_dir = os.getenv("BACKUP_DIR", "/srv/backups")
+    try:
+        files = [f for f in os.listdir(backup_dir) if f.startswith("auto-erp_db-") and f.endswith(".sql.gz")]
+        if files:
+            newest = max(files)
+            age_h = (_time.time() - os.path.getmtime(os.path.join(backup_dir, newest))) / 3600.0
+            if age_h >= 26:
+                add("backup", "danger", f"آخر نسخة احتياطية قبل {age_h:.0f} ساعة", "النسخ التلقائي متوقف؟ تحقق من حاوية db-backup", count=int(age_h))
+            elif age_h >= 3:
+                add("backup", "info", f"آخر نسخة احتياطية قبل {age_h:.0f} ساعة", "قد يكون الجهاز في وضع السبان — تُستأنف النسخ عند الاستيقاظ", count=int(age_h))
+    except OSError:
+        pass  # مجلد النسخ غير متاح في هذه البيئة
+
+    order = {"danger": 0, "warn": 1, "info": 2}
+    alerts.sort(key=lambda a: order.get(a.severity, 3))
+    return alerts

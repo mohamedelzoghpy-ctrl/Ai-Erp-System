@@ -3,9 +3,10 @@
 import os
 from datetime import datetime
 from decimal import Decimal
-from typing import List
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from .. import exports, models, schemas
@@ -51,10 +52,22 @@ def _load_checkout_products(db: Session, items) -> dict[int, models.Product]:
 
 
 @router.get("/invoices", response_model=List[schemas.SalesOrderOut])
-def list_pos_invoices(response: Response, skip: int = 0, limit: int = 50, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
+def list_pos_invoices(response: Response, search: Optional[str] = None, skip: int = 0, limit: int = 50, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
     query = db.query(models.SalesOrder).filter(models.SalesOrder.status == "confirmed")
     if user_role(user) not in ("admin", "manager"):
         query = query.filter(models.SalesOrder.created_by == user.id)
+    if search:
+        # محرك البحث كصفحة الموردين: اسم/كود/هاتف العميل · ملاحظات الفاتورة · رقم الفاتورة (أرقام)
+        like = f"%{search.strip()}%"
+        conds: list = [
+            models.Customer.name.ilike(like),
+            models.Customer.phone.ilike(like),
+            models.Customer.code.ilike(like),
+            models.SalesOrder.notes.ilike(like),
+        ]
+        if search.strip().isdigit():
+            conds.append(models.SalesOrder.id == int(search.strip()))
+        query = query.join(models.SalesOrder.customer).filter(or_(*conds))
     invoices = paginate(query, response, skip, min(limit, 100), models.SalesOrder.id.desc())
     from ..accounts import attach_settlement
     attach_settlement(db, "customer", invoices)
@@ -138,20 +151,29 @@ def checkout(payload: schemas.PosCheckout, request: Request, db: Session = Depen
     company_id = db.info["company_id"]
     seed_default_coa(db, company_id)
     link_party_coa(db, customer, company_id, is_customer=True)
+    # مركز التكلفة الاختياري: يُختم على قيود البيع وCOGS والصندوق (تدقيق 2026-11-18)
+    cc_id = None
+    if payload.cost_center_id:
+        cc_row = (
+            db.query(models.CostCenter)
+            .filter(models.CostCenter.company_id == company_id, models.CostCenter.id == payload.cost_center_id)
+            .first()
+        )
+        if cc_row is None:
+            raise HTTPException(422, "مركز التكلفة غير موجود في هذه الشركة")
+        cc_id = payload.cost_center_id
 
-    cash_acc_id = None
+    # التحقق من وجهة النقدية وربطها بشجرة الحسابات — القيد الفعلي لكل وسيلة يُرحَّل لاحقًا في حلقة السندات
     if payload.bank_id is not None:
         bank = db.get(models.Bank, payload.bank_id)
         if bank is None or bank.company_id != company_id or not bank.is_active:  # type: ignore
             raise HTTPException(422, "Bank is inactive or does not belong to the company")
         link_bank_coa(db, bank, company_id)
-        cash_acc_id = bank.chart_account_id
     elif payload.safe_id is not None:
         safe = db.get(models.Safe, payload.safe_id)
         if safe is None or safe.company_id != company_id or not safe.is_active:  # type: ignore
             raise HTTPException(422, "Safe is inactive or does not belong to the company")
         link_safe_coa(db, safe, company_id)
-        cash_acc_id = safe.chart_account_id
 
     # الدفع المقسّم: سطر لكل وسيلة (نقدًا خزينة + فيزا بنك في فاتورة واحدة)
     if payload.payments:
@@ -214,6 +236,9 @@ def checkout(payload: schemas.PosCheckout, request: Request, db: Session = Depen
             db.rollback()
             raise HTTPException(409, "حساب ضريبة القيمة المضافة (2130) غير موجود — حدّث شجرة الحسابات")
         sale_items.append({"account_id": vat_acc.id, "debit": 0, "credit": tax_amount})
+    if cc_id:
+        for it in sale_items:
+            it["cost_center_id"] = cc_id
     AccountingEngine.create_entry(
         db=db,
         company_id=company_id,
@@ -235,15 +260,22 @@ def checkout(payload: schemas.PosCheckout, request: Request, db: Session = Depen
         if not inventory_acc or not cogs_acc:
             db.rollback()
             raise HTTPException(409, "COGS accounting accounts could not be initialized")
+        if cc_id:
+            cogs_items = [
+                {"account_id": cogs_acc.id, "debit": cogs_total, "credit": 0, "cost_center_id": cc_id},
+                {"account_id": inventory_acc.id, "debit": 0, "credit": cogs_total, "cost_center_id": cc_id},
+            ]
+        else:
+            cogs_items = [
+                {"account_id": cogs_acc.id, "debit": cogs_total, "credit": 0},
+                {"account_id": inventory_acc.id, "debit": 0, "credit": cogs_total},
+            ]
         AccountingEngine.create_entry(
             db=db,
             company_id=company_id,
             user_id=user.id,
             description=f"COGS SO-{order.id}",
-            items=[
-                {"account_id": cogs_acc.id, "debit": cogs_total, "credit": 0},
-                {"account_id": inventory_acc.id, "debit": 0, "credit": cogs_total},
-            ],
+            items=cogs_items,
             reference=f"SO-{order.id}",
         )
 
@@ -266,15 +298,19 @@ def checkout(payload: schemas.PosCheckout, request: Request, db: Session = Depen
             leg_acc_id = safe.chart_account_id
             safe.balance = (safe.balance or 0) + pay.amount  # type: ignore[operator]
         if leg_acc_id and customer.chart_account_id:
+            receipt_items = [
+                {"account_id": leg_acc_id, "debit": pay.amount, "credit": 0},
+                {"account_id": customer.chart_account_id, "debit": 0, "credit": pay.amount},
+            ]
+            if cc_id:
+                for it in receipt_items:
+                    it["cost_center_id"] = cc_id
             AccountingEngine.create_entry(
                 db=db,
                 company_id=company_id,
                 user_id=user.id,
                 description=f"POS Receipt SO-{order.id}",
-                items=[
-                    {"account_id": leg_acc_id, "debit": pay.amount, "credit": 0},
-                    {"account_id": customer.chart_account_id, "debit": 0, "credit": pay.amount},
-                ],
+                items=receipt_items,
                 reference=f"SO-{order.id}-{leg_idx}" if len(payments_created) > 1 else f"SO-{order.id}",
             )
         else:

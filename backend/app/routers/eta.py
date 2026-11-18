@@ -323,7 +323,7 @@ def incoming_sync(
     """سحب فواتير المشتريات الجديدة من المنظومة وتسجيلها محليًا (من دون تخزين مكرر)."""
     company = _company(db)
     _require_ready(company, need_secret=False)
-    client = _client_for(company)
+    _client_for(company)  # يتحقق من جاهزية عميل ETA ويرفع خطأً إن لم تكتمل الإعدادات
     try:
         docs = eta.fetch_new_purchase_documents(
             env=company.eta_env, client_id=company.eta_client_id or "", client_secret=company.eta_client_secret or "",

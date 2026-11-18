@@ -27,7 +27,7 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
 from sqlalchemy.orm import Session
 
-from .. import models, stock
+from .. import accounting, models, stock
 from ..accounts import party_balances
 from ..audit import audit
 from ..codegen import unique_code
@@ -348,7 +348,7 @@ def _plan_parties(kind: str, db: Session, file, url: Optional[str], preview: boo
             {
                 "row": p["row"], "code": p["code"] or "", "name": p["name"],
                 "opening": str(p["opening"]) if p["opening"] is not None else None,
-                "result": f'يُنشأ جديد' if p.get("matched") is None else f'يُحدَّث «{p["matched_name"]}»',
+                "result": 'يُنشأ جديد' if p.get("matched") is None else f'يُحدَّث «{p["matched_name"]}»',
             }
             for p in plan if "error" not in p
         ][:10]
@@ -674,11 +674,15 @@ def _import_warehouse_stock(warehouse_id: int, file, url: Optional[str], db: Ses
 
     applied = 0
     batch = f"stock-import:{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
+    import_value = Decimal("0")
     for p in plan:
         product = _locked_product(db, p["product_id"])
         stock.move_stock(db, product, w.id, p["delta"], "stock_import", batch)
+        import_value += accounting.stock_movement_value(product, p["delta"])
         applied += 1
         audit(db, user, "stock_import", "warehouse", w, f"stock import «{p['product']}» في «{w.name}»: {p['current']} → {p['new']}")
+    # ترحيل قيمة الرفع على الدفاتر (مدين 1101 / دائن فروقات الجرد 5295) — تدقيق 2026-11-18
+    accounting.post_stock_variance(db, db.info["company_id"], user.id, import_value, batch[:100], f"استيراد أرصدة مخزون «{w.name}»")
     db.commit()
     return {"warehouse_id": w.id, "batch": batch, "applied": applied, "changed_qty": sum(p["delta"] for p in plan), "skipped": skips, "errors": errors}
 
@@ -722,12 +726,16 @@ def undo_warehouse_stock_xlsx(warehouse_id: int, db: Session = Depends(get_db), 
             )
     ts = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
     applied = 0
+    undo_value = Decimal("0")
     for pid in sorted(per_pid):
         product = _locked_product(db, pid)
         change = per_pid[pid]
         stock.move_stock(db, product, warehouse_id, change, "stock_import_undo", f"stock-undo:{ts}:{batch_ref}")
+        undo_value += accounting.stock_movement_value(product, change)
         applied += 1
         audit(db, user, "stock_import_undo", "warehouse", w, f"stock undo «{product.name}» في «{w.name}»: {stock.q3(change):+} (تراجع عن {batch_ref})")
+    # عكس قيمة الدفعة المرغوة على الدفاتر (اتجاه معاكس للاستيراد) — تدقيق 2026-11-18
+    accounting.post_stock_variance(db, db.info["company_id"], user.id, undo_value, f"stock-undo:{ts}"[:100], f"تراجع عن رفع مخزون «{w.name}» ({batch_ref})")
     db.commit()
     return {"warehouse_id": warehouse_id, "undone_batch": batch_ref, "products": applied, "changed_qty": sum(per_pid.values())}
 
@@ -735,7 +743,6 @@ def undo_warehouse_stock_xlsx(warehouse_id: int, db: Session = Depends(get_db), 
 # --------------------------------------------------------------------------- stock matrix (all warehouses)
 @router.get("/stock-matrix/xlsx")
 def export_stock_matrix_xlsx(db: Session = Depends(get_db)):
-    company_id = db.info["company_id"]
     warehouses = db.query(models.Warehouse).order_by(models.Warehouse.id).all()
     products = db.query(models.Product).filter(models.Product.is_active.is_(True)).order_by(models.Product.id).all()
     stocks = {
@@ -855,6 +862,7 @@ def _import_stock_matrix(file, url: Optional[str], db: Session, user: models.Use
     batch = f"stock-import:{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
     applied_products = 0
     movements = 0
+    import_value = Decimal("0")
     for pid, per_wh in products_in_plan.items():
         product = _locked_product(db, pid)
         product_changed = False
@@ -864,11 +872,14 @@ def _import_stock_matrix(file, url: Optional[str], db: Session, user: models.Use
             if delta == 0:
                 continue
             stock.move_stock(db, product, wid, delta, "stock_import", batch)
+            import_value += accounting.stock_movement_value(product, delta)
             movements += 1
             product_changed = True
         if product_changed:
             audit(db, user, "stock_import", "product", product, f"matrix import «{product.name}»: رفع أرصدة لكل المخازن ({batch})")
             applied_products += 1
+    # ترحيل قيمة الرفع على الدفاتر (مدين 1101 / دائن فروقات الجرد 5295) — تدقيق 2026-11-18
+    accounting.post_stock_variance(db, company_id, user.id, import_value, batch[:100], "استيراد مصفوفة أرصدة المخزون")
     db.commit()
     return {"batch": batch, "applied_products": applied_products, "movements": movements, "skipped": skips, "errors": errors}
 

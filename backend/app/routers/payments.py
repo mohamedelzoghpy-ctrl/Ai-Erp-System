@@ -42,17 +42,16 @@ def _out(p: models.Payment) -> models.Payment:
     return p
 
 
-def _get_or_404(db: Session, payment_id: int) -> models.Payment:
+def _get_or_404(db: Session, payment_id: int, lock: bool = False) -> models.Payment:
     # Session.get يتجاوز فلتر العزل التلقائي — التصفية الصريحة بالشركة خط الدفاع (تدقيق 2026-11-14)
     company_id = db.info.get("company_id")
-    p = (
-        db.query(models.Payment).filter(
-            models.Payment.id == payment_id,
-            models.Payment.company_id == company_id,  # type: ignore[attr-defined]
-        ).first()
-        if company_id is not None
-        else db.get(models.Payment, payment_id)
+    q = db.query(models.Payment).filter(
+        models.Payment.id == payment_id,
+        models.Payment.company_id == company_id,  # type: ignore[attr-defined]
     )
+    if lock:
+        q = q.with_for_update()
+    p = q.first() if company_id is not None else db.get(models.Payment, payment_id)
     if p is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Payment {payment_id} not found")
     return p
@@ -321,6 +320,17 @@ def create_payment(
         ]
 
     if post_je:
+        # مركز التكلفة الاختياري: تحقق انتمائه للشركة ثم ختمه على كل سطور القيد (تدقيق 2026-11-18)
+        if payload.cost_center_id:
+            cc_row = (
+                db.query(models.CostCenter)
+                .filter(models.CostCenter.company_id == db.info["company_id"], models.CostCenter.id == payload.cost_center_id)
+                .first()
+            )
+            if cc_row is None:
+                raise HTTPException(422, "مركز التكلفة غير موجود في هذه الشركة")
+            for it in items:
+                it["cost_center_id"] = payload.cost_center_id
         # الدفع بعملة أجنبية: النقدية بسعر السداد الفعلي، وتسوية الطرف بالسعر الموزون،
         # والفرق سطر ثالث في القيد نفسه (ربح صرف 4240 / خسارة 5350) — القيد موزون دائمًا.
         description = f"Payment {p.id}: {p.reference or 'No Ref'}"
@@ -465,7 +475,7 @@ def get_payment(payment_id: int, db: Session = Depends(get_db)):
 
 @payments.post("/{payment_id}/void", response_model=schemas.PaymentOut)
 def void_payment(payment_id: int, db: Session = Depends(get_db), user: models.User = Depends(require_manager)):
-    p = _get_or_404(db, payment_id)
+    p = _get_or_404(db, payment_id, lock=True)  # قفل الصف: منع سباق الإلغاء المزدوج (تدقيق 2026-11-18)
     if p.status == "voided":  # type: ignore
         raise HTTPException(status.HTTP_409_CONFLICT, "Payment is already voided")
     linked_cheque = db.query(models.Cheque).filter(models.Cheque.payment_id == p.id).first()
@@ -478,73 +488,55 @@ def void_payment(payment_id: int, db: Session = Depends(get_db), user: models.Us
     p.voided_by = user.id
     p.voided_at = datetime.now(timezone.utc)  # type: ignore
 
-    # Double Entry: Reverse the original entry
-    cash_acc_id = None
-    if p.method == "cheque":
-        # Cheque voucher: the original entry hit the portfolio accounts (1115 / 2111).
-        code = "1115" if p.kind == "receipt" else "2111"
-        acc = db.query(models.ChartAccount).filter(
-            models.ChartAccount.company_id == db.info["company_id"], models.ChartAccount.code == code
-        ).first()
-        cash_acc_id = acc.id if acc else None
-    elif p.safe_id is not None:
-        safe = db.get(models.Safe, p.safe_id)
-        cash_acc_id = safe.chart_account_id if safe else None
-    elif p.bank_id is not None:
-        bank = db.get(models.Bank, p.bank_id)
-        cash_acc_id = bank.chart_account_id if bank else None
-
-    counter_acc_id = None
-    if p.customer_id is not None:
-        cust = (
-            db.query(models.Customer)
-            .filter(models.Customer.id == p.customer_id, models.Customer.company_id == db.info["company_id"])
-            .first()
-        )
-        counter_acc_id = cust.chart_account_id if cust else None
-    elif p.supplier_id is not None:
-        supp = (
-            db.query(models.Supplier)
-            .filter(models.Supplier.id == p.supplier_id, models.Supplier.company_id == db.info["company_id"])
-            .first()
-        )
-        counter_acc_id = supp.chart_account_id if supp else None
-    else:
-        # Party-less voucher: reverse against the general income / misc expense account.
-        code = "4200" if p.kind == "receipt" else "5600"
-        acc = db.query(models.ChartAccount).filter(
-            models.ChartAccount.company_id == db.info["company_id"], models.ChartAccount.code == code
-        ).first()
-        counter_acc_id = acc.id if acc else None
-
-    if cash_acc_id and counter_acc_id:
-        # القيد الأصلي يحمل مرجع PAY-{id} الفريد؛ للسندات القديمة (قبل المرجع) نallback
-        # على مطابقة الوصف مع استبعاد قيود الإلغاء نفسها.
+    # Double Entry: اعكس القيد الأصلي — العكس يقلب أسطر القيد نفسه فلا يحتاج حسابات محلية.
+    # (تدقيق 2026-11-18: كان البحث مقفولًا ببوابة حسابات تُخطئ صمتًا إن فشل ربط الحسابات،
+    #  وحارس ~LIKE كان يستبعد القيود بمرجع NULL — أي بالضبط السندات القديمة المستهدفة بالعكس)
+    existing_je = db.query(models.JournalEntry).filter(
+        models.JournalEntry.company_id == db.info["company_id"],
+        models.JournalEntry.reference == f"PAY-{p.id}",
+    ).first()
+    if existing_je is None:
+        # السندات القديمة قبل المرجع الحتمي: وصف «Payment {id}: …» — المرساة تمنع مطابقة Payment 120.
+        # حارس VOID-% أُسقط عمدًا: قيود الإلغاء وصفها «Voiding …» لا يطابق المرساة أصلًا.
         existing_je = db.query(models.JournalEntry).filter(
             models.JournalEntry.company_id == db.info["company_id"],
-            models.JournalEntry.reference == f"PAY-{p.id}",
+            models.JournalEntry.description.like(f"Payment {p.id}:%"),
         ).first()
-        if existing_je is None:
-            existing_je = db.query(models.JournalEntry).filter(
-                models.JournalEntry.company_id == db.info["company_id"],
-                models.JournalEntry.description.like(f"Payment {p.id}:%"),
-                ~models.JournalEntry.reference.like("VOID-%"),
-            ).first()
-        if existing_je is not None:
-            # اقلب أسطر القيد الأصلي حرفيًا — يشمل سندات الخصم والإضافة (3 أسطر) والأجنبية موحّدًا
-            items = [
-                {"account_id": ji.account_id, "debit": ji.credit, "credit": ji.debit}
-                for ji in existing_je.items
-            ]
-            AccountingEngine.create_entry(
-                db=db,
-                company_id=db.info["company_id"],
-                user_id=user.id,
-                description=f"Voiding Payment {p.id}",
-                items=items,
-                reference=f"VOID-{p.id}",
-                date=p.paid_on,
-            )
+    if existing_je is None and p.kind == "receipt" and p.reference and p.reference.startswith("SO-"):
+        # سندات نقاط البيع (قديمة): قيد الصندوق يحمل مرجع الفاتورة SO-{id}[-{idx}] ووصف «POS Receipt …»
+        # — يميّزه عن قيد الإيراد (POS Sale) وقيد COGS بنفس المرجع. المرجع تطابق حرفي فلا يصيب VOID.
+        parts = p.reference.split("-")
+        order_ref = "-".join(parts[:-1]) if len(parts) >= 3 and parts[-1].isdigit() else p.reference
+        # SO-12 → SO-12 | SO-12-2 → SO-12 (الوصف لا يحمل رقم السطر)
+        existing_je = db.query(models.JournalEntry).filter(
+            models.JournalEntry.company_id == db.info["company_id"],
+            models.JournalEntry.reference == p.reference,
+            models.JournalEntry.description.like(f"POS Receipt {order_ref}%"),
+        ).first()
+    if existing_je is not None:
+        # اقلب أسطر القيد الأصلي حرفيًا — يشمل سندات الخصم والإضافة (3 أسطر) والأجنبية موحّدًا
+        items = [
+            {"account_id": ji.account_id, "debit": ji.credit, "credit": ji.debit}
+            for ji in existing_je.items
+        ]
+        AccountingEngine.create_entry(
+            db=db,
+            company_id=db.info["company_id"],
+            user_id=user.id,
+            description=f"Voiding Payment {p.id}",
+            items=items,
+            reference=f"VOID-{p.id}",
+            date=p.paid_on,
+        )
+    elif p.method == "cheque" or p.safe_id is not None or p.bank_id is not None:
+        # سند بوجهة نقدية بلا قيد أصلي قابل للعكس: رصيد النقدية سيعود دون قيد عكس = دفاتر كاذبة —
+        # نفس فلسفة الإنشاء («نفشل بصوت عالٍ بدل التخطي الصامت»). سندات الطرف-بالرصيد فقط بلا
+        # وجهة نقدية تمر بلا عكس (لا قيد لها أصلًا — سلوك موثق).
+        db.rollback()
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "لا يوجد قيد أصلي قابل للعكس لهذا السند رغم وجود وجهة نقدية — راجع شجرة الحسابات أو الدفاتر قبل الإلغاء",
+        )
 
     # Reverse legacy safe/bank balance.
     # (سند أجنبي: النقدية الفعلية = الأجنبي × سعره — قد تختلف عن amount التسوية)

@@ -2,6 +2,7 @@
 approval moves goods out of the source into a per-company transit warehouse,
 receipt (partial or full) at the destination completes the move."""
 
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from typing import List, Optional
 
@@ -12,12 +13,17 @@ from .. import exports, models, schemas, stock
 from ..audit import audit
 from ..database import get_db
 from ..deps import get_current_user
+from ..exports import LOCAL_TZ
 from ..pagination import paginate
 from .orders import _locked_product
 
 router = APIRouter(prefix="/stock-transfers", tags=["stock-transfers"])
 
 TRANSIT_WAREHOUSE_NAME = "مخزن عابر (In-Transit)"
+
+
+def _day_start_utc(d: date) -> datetime:
+    return datetime.combine(d, time.min, tzinfo=LOCAL_TZ).astimezone(timezone.utc)
 TRANSIT_WAREHOUSE_CODE = "TRANSIT"
 IN_TRANSIT_ACC_CODE = "1103"  # مخزون تحت النقل
 INVENTORY_ACC_CODE = "1101"
@@ -159,7 +165,6 @@ def create_transfer(payload: schemas.TransferCreate, db: Session = Depends(get_d
         db.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, "Insufficient stock: " + "; ".join(shortages))
 
-    ref = f"TR-{transfer.id}"
     for pid, qty in wanted.items():
         transfer.items.append(models.StockTransferItem(product_id=pid, quantity=qty))  # type: ignore
     audit(db, user, "create", "stock_transfer", transfer, f"{len(wanted)} صنف · {payload.from_warehouse_id}→{payload.to_warehouse_id} (pending)")
@@ -172,7 +177,11 @@ def create_transfer(payload: schemas.TransferCreate, db: Session = Depends(get_d
 def list_transfers(
     response: Response,
     warehouse_id: Optional[int] = None,
+    from_warehouse_id: Optional[int] = None,
+    to_warehouse_id: Optional[int] = None,
     status: Optional[str] = None,
+    date_from: Optional[date] = None,
+    date_to: Optional[date] = None,
     skip: int = 0,
     limit: int = 50,
     db: Session = Depends(get_db),
@@ -181,8 +190,16 @@ def list_transfers(
     q = db.query(models.StockTransfer).options(joinedload(models.StockTransfer.items))
     if warehouse_id is not None:
         q = q.filter((models.StockTransfer.from_warehouse_id == warehouse_id) | (models.StockTransfer.to_warehouse_id == warehouse_id))
+    if from_warehouse_id is not None:
+        q = q.filter(models.StockTransfer.from_warehouse_id == from_warehouse_id)
+    if to_warehouse_id is not None:
+        q = q.filter(models.StockTransfer.to_warehouse_id == to_warehouse_id)
     if status:
         q = q.filter(models.StockTransfer.status == status)
+    if date_from:
+        q = q.filter(models.StockTransfer.created_at >= _day_start_utc(date_from))
+    if date_to:
+        q = q.filter(models.StockTransfer.created_at < _day_start_utc(date_to + timedelta(days=1)))
     return paginate(q, response, skip, limit, models.StockTransfer.id.desc())
 
 
@@ -549,7 +566,6 @@ def edit_transfer(transfer_id: int, payload: schemas.TransferCreate, db: Session
     new_src = payload.from_warehouse_id
     new_dst = payload.to_warehouse_id
     old_src = t.from_warehouse_id
-    old_dst = t.to_warehouse_id
     transit = _transit_warehouse(db)
     shortages = []
     for pid, qty in new_wanted.items():
@@ -621,25 +637,37 @@ def edit_transfer(transfer_id: int, payload: schemas.TransferCreate, db: Session
 @router.get("/{transfer_id}/pdf")
 def transfer_pdf(transfer_id: int, db: Session = Depends(get_db)):
     t = _get(db, transfer_id)
-    # enrich items with product prices for valuation
-    pids = [i.product_id for i in t.items]
-    products = {p.id: p for p in db.query(models.Product).filter(models.Product.id.in_(pids)).all()} if pids else {}
-    use_sale = (t.valuation or "cost") == "sale"
-    total_value = 0.0
-    item_rows = []
-    for i in t.items:
-        p = products.get(i.product_id)
-        price = float(p.sale_price if (use_sale and p) else (p.cost_price if p else 0))  # type: ignore
-        total_value += price * float(i.quantity)  # الكمية Decimal والسعر float — نوحّد النوع
-        item_rows.append({"sku": i.sku, "name": i.product_name, "quantity": i.quantity, "price": price})
-    content = exports.build_transfer_pdf(
-        {
-            "id": t.id, "date": t.created_at, "from": t.from_warehouse_name, "to": t.to_warehouse_name, "notes": t.notes, "user": t.username,
-            "valuation": t.valuation or "cost",
-            "total_value": total_value,
-            "items": item_rows,
-        }
-    )
+    status_label = exports.STATUS_LABEL.get(t.status, t.status)
+    doc = {
+        "number": f"TR-{t.id}",
+        "screen_title": "سند تحويل مخزني",
+        "number_line_rtl": f"رقم السند: TR-{t.id}",
+        "date": t.created_at,
+        "meta_right": [("من مخزن", t.from_warehouse_name), ("إلى مخزن", t.to_warehouse_name)],
+        "meta_left": [
+            ("الحالة", status_label, exports.STATUS_PILL.get(t.status)),
+            ("تقييم التحويل", "سعر البيع" if (t.valuation or "cost") == "sale" else "سعر التكلفة"),
+            ("أنشأه", t.username or "—"),
+        ],
+        # الأعمدة بترتيب الشاشة: الكود في أقصى اليمين وعمود الصنف هو الملفوف (name_col=1)
+        "columns": [("الكود", 90, "c"), ("الصنف", 245, "r"), ("الكمية", 60, "c"), ("المُستلم", 60, "c"), ("في الطريق", 60, "c")],
+        "name_col": 1,
+        "rows": [
+            {
+                "name": i.product_name,
+                "cells": [
+                    i.sku or "—",
+                    exports.fmt_int(i.quantity),
+                    exports.fmt_int(i.received_quantity or 0),
+                    exports.fmt_int((i.quantity or 0) - (i.received_quantity or 0)),
+                ],
+            }
+            for i in t.items
+        ],
+        "notes": (t.notes or "") + (f" · سبب الرفض: {t.rejection_reason}" if getattr(t, "rejection_reason", None) else ""),
+        "signature_lines": ["توقيع المُرسِل", "توقيع المُستلِم"],
+    }
+    content = exports.build_document_pdf(doc)
     return Response(
         content=content,
         media_type=exports.PDF_MIME,

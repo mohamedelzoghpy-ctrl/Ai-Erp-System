@@ -94,6 +94,120 @@ def seed_default_cost_centers(db, company_id: int) -> int:
     return 1
 
 
+def _default_cost_center_id(db: Session, company_id: int) -> Optional[int]:
+    """مركز التكلفة العام للشركة (CC-GEN) — يُبذر lazyًا ويُستخدم للترحيل الآلي."""
+    seed_default_cost_centers(db, company_id)
+    return (
+        db.query(models.CostCenter.id)
+        .filter(models.CostCenter.company_id == company_id)
+        .order_by(models.CostCenter.id)
+        .limit(1)
+        .scalar()
+    )
+
+
+def _enforce_budgets(db: Session, company_id: int, entry_date, items: List[dict], exclude_entry_id: Optional[int] = None) -> None:
+    """تنفيذ الموازنة عند الترحيل حسب companies.budget_enforcement (تدقيق 2026-11-18).
+
+    off: لا شيء (الموازنة تقرير فقط — السلوك التاريخي) ·
+    warn: تسجيل تحذير في السجل مع استمرار الترحيل ·
+    hard: رفع 409 يمنع القيد المتجاوز (كل الفحوصات قبل الأرصدة — ذرية مع باقي المعاملة).
+
+    الإشارة المالية: فعلي المصروف = مدين − دائن، وفعلي الإيراد = دائن − مدين
+    (نفس دلالة تقرير الموازنة في budgets.py).
+    """
+    mode = (
+        db.query(models.Company.budget_enforcement)
+        .filter(models.Company.id == company_id)
+        .scalar()
+    ) or "off"
+    if mode not in ("warn", "hard") or not entry_date:
+        return
+    budget = (
+        db.query(models.Budget)
+        .filter(models.Budget.company_id == company_id, models.Budget.year == entry_date.year)
+        .first()
+    )
+    if budget is None:
+        return
+
+    acc_ids = list({item["account_id"] for item in items})
+    lines = (
+        db.query(models.BudgetLine.account_id, models.BudgetLine.month, models.BudgetLine.amount, models.ChartAccount.code, models.ChartAccount.name, models.ChartAccount.type)
+        .join(models.ChartAccount, models.ChartAccount.id == models.BudgetLine.account_id)
+        .filter(
+            models.BudgetLine.budget_id == budget.id,
+            models.BudgetLine.month == entry_date.month,
+            models.BudgetLine.account_id.in_(acc_ids),
+        )
+        .all()
+    )
+    if not lines:
+        return
+
+    # الفعلي القائم لهذا الشهر (قيود مرحّلة فقط — تطابق تقرير الموازنة)
+    JE, JI = models.JournalEntry, models.JournalItem
+    from sqlalchemy import extract
+    rows = (
+        db.query(JI.account_id, func.coalesce(func.sum(JI.debit), 0), func.coalesce(func.sum(JI.credit), 0))
+        .join(JE, JE.id == JI.entry_id)
+        .filter(
+            JE.company_id == company_id,
+            JE.status == "posted",
+            extract("year", JE.date) == entry_date.year,
+            extract("month", JE.date) == entry_date.month,
+            JI.account_id.in_([l.account_id for l in lines]),
+        )
+        .group_by(JI.account_id)
+        .all()
+    )
+    # القيد الحالي مُدخل بالجلسة (flushed) ويظهر في الفعلي أعلاه — نطرح فعليه لتجنب العد المزدوج
+    base_actual = {
+        acc_id: (Decimal(str(debit)) - Decimal(str(credit)))
+        for acc_id, debit, credit in rows
+    }
+    if exclude_entry_id:
+        current_rows = (
+            db.query(JI.account_id, func.coalesce(func.sum(JI.debit), 0), func.coalesce(func.sum(JI.credit), 0))
+            .filter(JI.entry_id == exclude_entry_id)
+            .group_by(JI.account_id)
+            .all()
+        )
+        for acc_id, debit, credit in current_rows:
+            base_actual[acc_id] = base_actual.get(acc_id, Decimal("0")) - (Decimal(str(debit)) - Decimal(str(credit)))
+
+    violations: List[str] = []
+    for line in lines:
+        budget_amount = Decimal(str(line.amount))
+        new_delta = sum(
+            (Decimal(str(it.get("debit", 0))) - Decimal(str(it.get("credit", 0))))
+            for it in items if it["account_id"] == line.account_id
+        )
+        base = base_actual.get(line.account_id, Decimal("0"))
+        if line.type == "expense":
+            projected = base + new_delta
+        else:  # revenue: الإشارة معكوسة
+            projected = -(base + new_delta)
+        if projected > budget_amount:
+            violations.append(
+                f"«{line.code} — {line.name}»: المخطط {budget_amount} · المتوقع بعد القيد {projected.quantize(Decimal('0.01'))}"
+            )
+
+    if not violations:
+        return
+    detail = " · ".join(violations)
+    if mode == "hard":
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"تجاوز الموازنة ({entry_date.year}-{int(entry_date.month):02d}): {detail} — ارفع الموازنة أو غيّر وضع التنفيذ",
+        )
+    # warn
+    import logging
+    logging.getLogger(__name__).warning(
+        "budget warning (company %s, %s-%02d): %s", company_id, entry_date.year, entry_date.month, detail
+    )
+
+
 def seed_default_fiscal_year(db, company_id: int) -> int:
     existing = db.query(models.FiscalYear).filter(models.FiscalYear.company_id == company_id).count()
     if existing:
@@ -179,6 +293,89 @@ def link_party_coa(db, party: "models.Supplier | models.Customer", company_id: i
     if acc is not None:
         party.chart_account_id = acc.id
 
+# ---- فروقات المخزون: كل حركة كمية خارج المستندات (تسوية/جرد/هالك/استيراد) يجب أن تلمس الدفاتر ----
+# (تدقيق 2026-11-18: كانت تسويات المخزون تغيّر الفعلي دون قيد — انفصال رصيد 1101 عن التقييم)
+INVENTORY_ACCOUNT_CODE = "1101"          # المخزون
+STOCK_VARIANCE_ACCOUNT_CODE = "5295"     # فروقات الجرد والمخزون (مصروف/عير)
+OPENING_BALANCE_ACCOUNT_CODE = "3900"    # أرصدة افتتاحية (حقوق ملكية) — مقعد أرصدة بداية المدة
+
+
+def _leaf_account_by_code(db, company_id: int, code: str) -> Optional["models.ChartAccount"]:
+    return (
+        db.query(models.ChartAccount)
+        .filter(models.ChartAccount.company_id == company_id, models.ChartAccount.code == code)
+        .first()
+    )
+
+
+def stock_movement_value(product: "models.Product", qty_delta) -> Decimal:
+    """القيمة المحاسبية لحركة مخزون: الكمية (3 منازل) × تكلفة المنتج الحالية (لقطة عند الحركة)."""
+    qty = Decimal(str(qty_delta)).quantize(Decimal("0.001"))
+    cost = Decimal(str(product.cost_price or 0))
+    return (qty * cost).quantize(Decimal("0.01"))
+
+
+def post_inventory_value_change(
+    db: Session,
+    company_id: int,
+    user_id: Optional[int],
+    value_delta: Decimal,
+    counter_code: str,
+    reference: str,
+    description: str,
+    date=None,
+) -> Optional["models.JournalEntry"]:
+    """ترحيل تغيّر قيمة مخزون على الدفاتر عبر المحرك (بلا commit — جزء من معاملة المستدعي).
+
+    value_delta > 0: مدين المخزون 1101 / دائن الحساب المقعد (counter_code)
+    value_delta < 0: مدين الحساب المقعد / دائن المخزون 1101
+    المقعد إما فروقات الجرد 5295 (تسويات/هالك) أو أرصدة افتتاحية 3900 (حقوق ملكية).
+    القيمة صفر (كمية بلا تكلفة) → بلا قيد.
+    """
+    value = Decimal(str(value_delta)).quantize(Decimal("0.01"))
+    if value == 0:
+        return None
+    seed_default_coa(db, company_id)
+    inv = _leaf_account_by_code(db, company_id, INVENTORY_ACCOUNT_CODE)
+    counter = _leaf_account_by_code(db, company_id, counter_code)
+    if inv is None or counter is None or inv.is_group or counter.is_group:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"حسابات قيد المخزون (1101/{counter_code}) غير موجودة أو مجموعية — هيّئ شجرة الحسابات أولًا",
+        )
+    if value > 0:
+        items: List[dict] = [
+            {"account_id": inv.id, "debit": value, "credit": Decimal("0"), "notes": description},
+            {"account_id": counter.id, "debit": Decimal("0"), "credit": value, "notes": description},
+        ]
+    else:
+        items = [
+            {"account_id": counter.id, "debit": -value, "credit": Decimal("0"), "notes": description},
+            {"account_id": inv.id, "debit": Decimal("0"), "credit": -value, "notes": description},
+        ]
+    return AccountingEngine.create_entry(
+        db=db, company_id=company_id, user_id=user_id,
+        description=description, items=items, reference=reference, date=date,
+    )
+
+
+def post_stock_variance(
+    db: Session,
+    company_id: int,
+    user_id: Optional[int],
+    value_delta: Decimal,
+    reference: str,
+    description: str,
+    date=None,
+) -> Optional["models.JournalEntry"]:
+    """ترحيل فرق قيمة مخزون (تسوية/جرد/هالك/استيراد) — المقعد فروقات الجرد 5295."""
+    return post_inventory_value_change(
+        db, company_id, user_id, value_delta,
+        counter_code=STOCK_VARIANCE_ACCOUNT_CODE,
+        reference=reference, description=description, date=date,
+    )
+
+
 class AccountingEngine:
     """
     Core accounting logic for MOZAD ERP.
@@ -195,6 +392,7 @@ class AccountingEngine:
         reference: Optional[str] = None,
         date = None,
         status: str = "posted",
+        strict_cost_center: bool = False,
     ):
         """
         Creates a balanced journal entry. With status="pending_approval" the rows are
@@ -242,10 +440,21 @@ class AccountingEngine:
             if (acc.requires_cost_center or acc.type == "expense") and not item.get("cost_center_id"):
                 # نتحقق إذا كان الحساب يتطلب صراحة مركز تكلفة
                 if acc.requires_cost_center:
-                    raise HTTPException(
-                        422,
-                        f"الحساب «{acc.name} ({acc.code})» يتطلب تحديد مركز تكلفة إلزاميًا",
-                    )
+                    # القيد اليدوي (strict_cost_center=True): إدخال مقصود — مركز إلزامي كما كان.
+                    # الترحيل الآلي (مبيعات/POS/رواتب/تسويات): مركز الشركة العام تلقائيًا
+                    # بدل فشل عمليات يومية بحساب يفرض مركزًا (تدقيق 2026-11-18)
+                    if strict_cost_center:
+                        raise HTTPException(
+                            422,
+                            f"الحساب «{acc.name} ({acc.code})» يتطلب تحديد مركز تكلفة إلزاميًا",
+                        )
+                    default_cc = _default_cost_center_id(db, company_id)
+                    if default_cc is None:
+                        raise HTTPException(
+                            422,
+                            f"الحساب «{acc.name} ({acc.code})» يتطلب تحديد مركز تكلفة إلزاميًا — ولا يوجد مركز عام للشركة",
+                        )
+                    item["cost_center_id"] = default_cc
             db_item = models.JournalItem(
                 entry_id=db_entry.id,
                 company_id=company_id,
@@ -267,6 +476,11 @@ class AccountingEngine:
             else:
                 acc.balance += delta
 
+        # تنفيذ الموازنة: قبل الإرجاع وبعد بناء البنود — القيد الحالي مستثنى من الفعلي
+        # (مُدخل بالجلسة) وإلا احتُسب مرتين. القيد pending_approval لا يُقيَّم (أثره لاحقًا).
+        if status != "pending_approval":
+            _enforce_budgets(db, company_id, date, items, exclude_entry_id=db_entry.id)
+
         db.flush()
         return db_entry
 
@@ -276,6 +490,11 @@ class AccountingEngine:
         if entry.status != "pending_approval":
             raise HTTPException(status.HTTP_409_CONFLICT, "القيد ليس في حالة انتظار اعتماد")
         ensure_fiscal_open(db, company_id, entry.date)
+        # الموازنة تُفحص عند الاعتماد أيضًا — القيد المعلق لم يُفحص عند الإنشاء
+        _enforce_budgets(
+            db, company_id, entry.date,
+            [{"account_id": ji.account_id, "debit": ji.debit, "credit": ji.credit} for ji in entry.items],
+        )  # القيد لا يزال pending → لا يظهر في الفعلي، بلا عد مزدوج
         for ji in entry.items:
             acc = postable_account(db, company_id, ji.account_id)
             delta = (ji.debit or Decimal("0")) - (ji.credit or Decimal("0"))
@@ -365,6 +584,7 @@ def seed_default_coa(db, company_id: int) -> int:
         ("3000", "حقوق الملكية", "equity", None, True),
         ("3100", "رأس المال (Capital)", "equity", "3000", False),
         ("3200", "الأرباح المبقاة (Retained Earnings)", "equity", "3000", False),
+        ("3900", "أرصدة افتتاحية (Opening Balances)", "equity", "3000", False),
         # --- Revenue ---
         ("4000", "الإيرادات", "revenue", None, True),
         ("4100", "إيرادات المبيعات", "revenue", "4000", True),
@@ -405,6 +625,7 @@ def seed_default_coa(db, company_id: int) -> int:
         ("5270", "التأمين", "expense", "5200", False),
         ("5280", "رسوم مهنية (قانونية/محاسبية)", "expense", "5200", False),
         ("5290", "سفر وضيافة", "expense", "5200", False),
+        ("5295", "فروقات الجرد والمخزون (Inventory Variance)", "expense", "5200", False),
         ("5320", "صيانة وإصلاح", "expense", "5200", False),
         ("5330", "رسوم جمركية", "expense", "5200", False),
         ("5340", "ديون معدومة (Bad Debt)", "expense", "5200", False),

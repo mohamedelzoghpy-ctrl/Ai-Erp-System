@@ -1,12 +1,13 @@
 """Stock-take (جرد): print a count sheet, enter what was counted, then apply the differences as stock adjustments."""
 
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy.orm import Session, joinedload
 
-from .. import exports, models, schemas, stock
+from .. import accounting, exports, models, schemas, stock
 from ..audit import audit
 from ..database import get_db
 from ..deps import get_current_user, require_manager, user_role
@@ -186,13 +187,25 @@ def apply(stocktake_id: int, db: Session = Depends(get_db), user: models.User = 
     if problems:
         raise HTTPException(status.HTTP_409_CONFLICT, "Would make stock negative (stock moved since the sheet was created): " + "; ".join(problems))
     changed = 0
+    surplus_value = Decimal("0")
+    shortage_value = Decimal("0")
     for l in counted:
         delta = l.counted_qty - l.system_qty
         if delta == 0:
             continue
         target = wid if wid is not None else stock.home_warehouse_id(db, products[l.product_id])
         stock.move_stock(db, products[l.product_id], target, delta, "stocktake", f"ST-{s.id}")  # type: ignore
+        value = accounting.stock_movement_value(products[l.product_id], delta)
+        if value > 0:
+            surplus_value += value
+        else:
+            shortage_value += -value
         changed += 1
+    # ترحيل فروقات الجرد على الدفاتر (فائض وعجز قيدان مستقلان بمرجع الجرد) — تدقيق 2026-11-18
+    if surplus_value > 0:
+        accounting.post_stock_variance(db, db.info["company_id"], user.id, surplus_value, f"ST-GL-{s.id}", f"فائض جرد ST-{s.id}")
+    if shortage_value > 0:
+        accounting.post_stock_variance(db, db.info["company_id"], user.id, -shortage_value, f"ST-GL-{s.id}", f"عجز جرد ST-{s.id}")
     s.status = "applied"  # type: ignore
     s.applied_at = datetime.now(timezone.utc)  # type: ignore
     s.applied_by = user.id
@@ -234,6 +247,8 @@ def adjust(stocktake_id: int, payload: schemas.StocktakeCounts, db: Session = De
     if problems:
         raise HTTPException(status.HTTP_409_CONFLICT, "Would make stock negative: " + "; ".join(problems))
     changed = 0
+    surplus_value = Decimal("0")
+    shortage_value = Decimal("0")
     for c in payload.counts:
         l = by_product.get(c.product_id)
         if l is None or c.counted_qty is None:
@@ -244,8 +259,18 @@ def adjust(stocktake_id: int, payload: schemas.StocktakeCounts, db: Session = De
             continue
         target = wid if wid is not None else stock.home_warehouse_id(db, products[c.product_id])  # type: ignore
         stock.move_stock(db, products[c.product_id], target, delta, "stocktake_adjust", f"ST-{s.id}")  # type: ignore
+        value = accounting.stock_movement_value(products[c.product_id], delta)
+        if value > 0:
+            surplus_value += value
+        else:
+            shortage_value += -value
         l.counted_qty = c.counted_qty
         changed += 1
+    # ترحيل التعديلات اللاحقة للجرد المعتمد على الدفاتر — تدقيق 2026-11-18
+    if surplus_value > 0:
+        accounting.post_stock_variance(db, db.info["company_id"], user.id, surplus_value, f"ST-GL-{s.id}-ADJ", f"تعديل بعد اعتماد جرد ST-{s.id}")
+    if shortage_value > 0:
+        accounting.post_stock_variance(db, db.info["company_id"], user.id, -shortage_value, f"ST-GL-{s.id}-ADJ", f"تعديل بعد اعتماد جرد ST-{s.id}")
     audit(db, user, "update", "stocktake", s, f"adjusted {changed} line(s) after approval")
     db.commit()
     db.refresh(s)

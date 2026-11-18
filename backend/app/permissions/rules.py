@@ -132,6 +132,8 @@ ROUTE_RULES: List[RouteRule] = [
     # ---------- الموازنات: موازنة سنوية مقابل الفعلي من القيود ----------
     _rule("GET", "/budgets", "accounting.budget.view"),
     _rule("POST", "/budgets", "accounting.budget.manage"),
+    _rule("PUT", "/budgets/settings", "accounting.budget.manage"),
+    _rule("GET", "/budgets/settings", "accounting.budget.view"),
     _rule("GET", "/budgets/{budget_id}", "accounting.budget.view"),
     _rule("PUT", "/budgets/{budget_id}", "accounting.budget.manage"),
     _rule("DELETE", "/budgets/{budget_id}", "accounting.budget.manage"),
@@ -340,6 +342,7 @@ ROUTE_RULES: List[RouteRule] = [
     _rule("DELETE", "/hr/payroll-runs/{run_id}", "hr.payroll.delete"),
     _rule("GET", "/hr/payroll-runs/{run_id}/payslips", "hr.payslip.view"),
     _rule("POST", "/hr/payroll-runs/{run_id}/post", "hr.payroll.post"),
+    _rule("POST", "/hr/payroll-runs/{run_id}/pay", "hr.payroll.post"),
     _rule("POST", "/sales-orders/{order_id}/convert", "sales.order.create"),
     _rule("POST", "/reps/commission-runs", "sales.rep.create"),
     _rule("GET", "/reps/commission-runs", "sales.rep.view"),

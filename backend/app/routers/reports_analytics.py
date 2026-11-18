@@ -349,7 +349,7 @@ def period_comparison(
     ps, pe = _month_bounds(py, pm)
     ys, ye = _month_bounds(y - 1, m)
 
-    SO, PO, PAY = models.SalesOrder, models.PurchaseOrder, models.Payment
+    PO, PAY = models.PurchaseOrder, models.Payment
 
     def sales(s, e): return _sales_total(db, s, e)
 

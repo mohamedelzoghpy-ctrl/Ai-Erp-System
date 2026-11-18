@@ -111,7 +111,7 @@ def create_cheque(
     user: models.User = Depends(get_current_user),
 ):
     company_id = db.info["company_id"]
-    bank = _bank_in_company(db, payload.bank_id)
+    _bank_in_company(db, payload.bank_id)  # التحقق فقط: البنك يجب أن يوجد ضمن الشركة
     if payload.direction == "received":
         _party_in_company(db, models.Customer, payload.customer_id, "العميل")
     else:

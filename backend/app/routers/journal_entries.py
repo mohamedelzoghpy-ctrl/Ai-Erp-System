@@ -105,6 +105,7 @@ def create_journal_entry(
             items=items,
             date=payload.date,
             status="pending_approval" if needs_approval else "posted",
+            strict_cost_center=True,  # القيد اليدوي: مركز التكلفة إلزامي صراحة (انضباط الإدخال)
         )
     except ValueError as exc:
         # بند بطرفين أو قيد غير متوازن — مدخل مستخدم فيُرد 422 لا 500

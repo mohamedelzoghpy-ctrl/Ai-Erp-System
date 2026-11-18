@@ -116,7 +116,7 @@ def crm_stale_leads(
 ):
     """إنذار القادة الراكدين: مفتوحون وبلا أي نشاط حديث — محتاجون تحريكًا."""
     company_id = db.info["company_id"]
-    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    # الركود يُحسب لاحقًا في الحلقة من آخر نشاط لكل قائد (stale_days >= days)
     leads = db.query(models.CrmLead).filter(
         models.CrmLead.company_id == company_id,
         models.CrmLead.status.notin_(("won", "lost")),

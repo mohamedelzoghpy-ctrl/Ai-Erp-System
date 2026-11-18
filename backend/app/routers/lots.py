@@ -153,6 +153,14 @@ def receive_lot(
         if payload.reference:
             lot.reference = payload.reference
         action = "receive"
+    # ترحيل قيمة الاستلام اليدوي على الدفاتر (مدين 1101 / دائن فروقات الجرد 5295) — تدقيق 2026-11-18
+    from ..accounting import post_stock_variance, stock_movement_value
+    post_stock_variance(
+        db, company_id, user.id,
+        stock_movement_value(product, payload.qty),
+        reference=f"LOT-RCV-{lot.id}",
+        description=f"استلام لوط {lot_code} — {product.name}",
+    )
     audit(db, user, "update" if action == "receive" else "create", "stock_lot", lot, f"لوط {lot_code} · {product.name} · +{payload.qty}")
     db.commit()
     db.refresh(lot)
@@ -195,6 +203,14 @@ def write_off_lot(lot_id: int, payload: LotWriteOff, db: Session = Depends(get_d
     # الحركة المخزنية أولًا (بوابة منع السالب للمنتج كله) ثم خصم اللوط — ذريًا
     stock.move_stock(db, product, lot.warehouse_id, -qty, "lot-writeoff", lot.lot_code)
     lot.qty_remaining = remaining - qty  # type: ignore[assignment]
+    # ترحيل قيمة الإعدام على الدفاتر (مدين فروقات الجرد 5295 / دائن المخزون 1101) — تدقيق 2026-11-18
+    from ..accounting import post_stock_variance, stock_movement_value
+    post_stock_variance(
+        db, company_id, user.id,
+        stock_movement_value(product, -qty),
+        reference=f"LOT-WO-{lot.id}",
+        description=f"إعدام لوط {lot.lot_code} — {product.name} ({payload.reason})",
+    )
     audit(db, user, "update", "stock_lot", lot, f"إعدام من لوط {lot.lot_code} · {product.name} · -{qty} · السبب: {payload.reason}")
     db.commit()
     db.refresh(lot)

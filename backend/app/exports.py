@@ -47,7 +47,7 @@ try:
 except Exception:  # unknown zone name or missing tzdata: fall back to UTC rather than failing exports
     LOCAL_TZ = timezone.utc
 
-STATUS_LABEL = {"draft": "مسودة", "received": "تم الاستلام", "confirmed": "مؤكد", "cancelled": "ملغي"}
+STATUS_LABEL = {"draft": "مسودة", "received": "تم الاستلام", "confirmed": "مؤكد", "cancelled": "ملغي", "partial": "استلام جزئي", "quotation": "عرض سعر", "pending": "بانتظار الاعتماد", "in_transit": "في الطريق", "rejected": "مرفوض"}
 KIND_TITLE = {"sales": "فاتورة بيع", "quotation": "بيان أسعار", "purchase": "فاتورة مشتريات"}
 
 PDF_MIME = "application/pdf"
@@ -192,71 +192,13 @@ class _Pdf:
         return self.buf.getvalue()
 
 
-def build_transfer_pdf(tr: Dict[str, Any]) -> bytes:
-    """Warehouse transfer note (A4): from/to, items table, signature lines for sender and receiver."""
-    pdf = _Pdf(f"سند تحويل TR-{tr['id']}")
-    c = pdf.c
-    pdf.text(RIGHT, pdf.y - 16, COMPANY_NAME, font="Amiri-Bold", size=19)
-    pdf.text(LEFT, pdf.y - 16, "سند تحويل مخزني", font="Amiri-Bold", size=19, align="l", color=ACCENT)
-    pdf.text(LEFT, pdf.y - 36, f"# TR-{tr['id']}", font="Amiri-Bold", size=13, align="l")
-    pdf.y -= 52
-    pdf.rule(pdf.y)
-    pdf.y -= 24
-    for label, value in (("من مخزن", tr["from"]), ("إلى مخزن", tr["to"]), ("التاريخ", fmt_dt(tr["date"])), ("أنشأه", tr.get("user") or "—")):
-        pdf.text(RIGHT, pdf.y, f"{label}:", font="Amiri-Bold", size=11.5, color=MUTED)  # type: ignore
-        pdf.text(RIGHT - 90, pdf.y, value or "—", size=11.5)  # type: ignore
-        pdf.y -= 19
-    pdf.y -= 10
-
-    cols = [("#", 28, "c"), ("الكود", 100, "c"), ("الصنف", 307, "r"), ("الكمية", 80, "c")]  # first = rightmost
-
-    def header() -> None:
-        c.setFillColor(HEAD_BG)
-        c.rect(LEFT, pdf.y - 6, CONTENT_W, 22, stroke=0, fill=1)
-        x = RIGHT
-        for name, w, align in cols:
-            pdf.text(x - 4 if align == "r" else x - w / 2, pdf.y, name, font="Amiri-Bold", size=10.5, align="r" if align == "r" else "c")  # type: ignore
-            x -= w
-        pdf.y -= 24
-
-    header()
-    total = 0
-    for i, it in enumerate(tr["items"], 1):
-        pdf.ensure(24, header)
-        x = RIGHT
-        for (name, w, align), value in zip(cols, (str(i), it["sku"] or "", it["name"] or "", fmt_int(it["quantity"]))):
-            if align == "r":
-                pdf.text(x - 4, pdf.y, value, size=10.5)  # type: ignore
-            else:
-                pdf.text(x - w / 2, pdf.y, value, size=10.5, align="c")  # type: ignore
-            x -= w
-        total += it["quantity"]
-        pdf.rule(pdf.y - 7)
-        pdf.y -= 22
-    pdf.text(RIGHT - 4, pdf.y - 4, f"إجمالي القطع: {fmt_int(total)}", font="Amiri-Bold", size=12)
-    pdf.y -= 30
-    if tr.get("notes"):
-        pdf.text(RIGHT, pdf.y, "ملاحظات:", font="Amiri-Bold", size=11, color=MUTED)
-        pdf.y -= 16
-        for ln in pdf.wrap(tr["notes"], "Amiri", 11, CONTENT_W):
-            pdf.ensure(16)
-            pdf.text(RIGHT, pdf.y, ln, size=11)
-            pdf.y -= 15
-    pdf.ensure(80)
-    pdf.y -= 40
-    for x, label in ((RIGHT, "توقيع المُسلِّم"), (LEFT + 190, "توقيع المستلم")):
-        c.setStrokeColor(RULE)
-        c.line(x - 170, pdf.y, x, pdf.y)
-        pdf.text(x, pdf.y - 16, label, size=10.5, color=MUTED)  # type: ignore
-    return pdf.finish()
-
-
 def build_shift_pdf(shift: Dict[str, Any]) -> bytes:
     """Shift closing report (A4): cash reconciliation plus signature lines."""
     pdf = _Pdf(f"تقرير وردية {shift['id']}")
-    pdf.text(RIGHT, pdf.y - 16, COMPANY_NAME, font="Amiri-Bold", size=19)
-    pdf.text(LEFT, pdf.y - 16, "تقرير إغلاق وردية", font="Amiri-Bold", size=19, align="l", color=ACCENT)
-    pdf.text(LEFT, pdf.y - 36, f"# {shift['id']}", font="Amiri-Bold", size=13, align="l")
+    c = pdf.c
+    # ---- ترويسة موحّدة في الوسط (مطابقة باقي المستندات)
+    _mixed_line(c, pdf, PAGE_W / 2, pdf.y - 24, "تقرير إغلاق وردية", size=20, font="Amiri-Bold")
+    _mixed_line(c, pdf, PAGE_W / 2, pdf.y - 42, f"رقم الوردية: {shift['id']}", size=10.5, color=MUTED)
     pdf.y -= 52
     pdf.rule(pdf.y)
     pdf.y -= 24
@@ -382,88 +324,120 @@ def build_receipt_pdf(doc: Dict[str, Any]) -> bytes:
     return buf.getvalue()
 
 
-def build_document_pdf(doc: Dict[str, Any]) -> bytes:
-    """Invoice (sales) or purchase order PDF. `doc` shape: see build_document_xlsx."""
-    pdf = _Pdf(f"{KIND_TITLE[doc['kind']]} {doc['number']}")
+# ---------- الشكل الموحّد المطابق للشاشة (pages/Orders.tsx و pages/Returns.tsx في العرض)
+STATUS_PILL = {
+    "draft": ("#fff4d6", "#9a5b00"), "partial": ("#fff4d6", "#9a5b00"),
+    "received": ("#e6f6ee", "#1a7f4b"), "confirmed": ("#e8f0fe", "#1f6feb"),
+    "quotation": ("#e8f0fe", "#1f6feb"), "cancelled": ("#eceff3", "#6b778a"),
+    "pending": ("#fff4d6", "#9a5b00"), "in_transit": ("#e8f0fe", "#1f6feb"), "rejected": ("#fdecea", "#c93c37"),
+}
+PAYMENT_PILL = {"paid": ("#e6f6ee", "#1a7f4b"), "partial": ("#fff4d6", "#9a5b00"), "unpaid": ("#fdecea", "#c93c37")}
+PAYMENT_LABEL = {"paid": "مدفوع", "partial": "جزئي", "unpaid": "غير مدفوع"}
+
+
+def _pill(c: canvas.Canvas, pdf: "_Pdf", x: float, y: float, text: str, bg: str, fg: str, align: str = "r") -> float:
+    """شارة ملونة بحواف دائرية كشارات الشاشة — تعيد عرضها."""
+    w = pdf.width(text, "Amiri-Bold", 10) + 18
+    x0 = x - w if align == "r" else x
+    c.setFillColor(colors.HexColor(bg))
+    c.roundRect(x0, y - 6, w, 20, 10, stroke=0, fill=1)
+    pdf.text(x0 + w / 2, y, text, font="Amiri-Bold", size=10, align="c", color=colors.HexColor(fg))
+    return w
+
+
+def _field_box(c: canvas.Canvas, pdf: "_Pdf", x_right: float, y: float, label: str, value: Any, box_w: float) -> float:
+    """حقل الشاشة: الملصق فوق الصندوق بمسافة واضحة، والقيمة ممركزة عموديًا داخل الصندوق — يعيد y أسفل الحقل."""
+    pdf.text(x_right, y, label, size=9.5, color=MUTED)
+    lines = pdf.wrap(str(value if value not in (None, "") else "—"), "Amiri", 10, box_w - 16)
+    box_h = max(24, len(lines) * 13 + 14)
+    box_top = y - 10  # مسافة واضحة بين الملصق وحافة الصندوق العلوية
+    c.setStrokeColor(RULE)
+    c.setFillColor(colors.white)
+    c.roundRect(x_right - box_w, box_top - box_h, box_w, box_h, 6, stroke=1, fill=1)
+    ly = box_top - 17  # أول سطر قيمة داخل الصندوق (ممركز مع هامش آمن لنزول الحروف)
+    for ln in lines:
+        pdf.text(x_right - 9, ly, ln, size=10)
+        ly -= 13
+    return box_top - box_h - 10
+
+
+def _mixed_line(c: canvas.Canvas, pdf: "_Pdf", cx: float, y: float, rtl_text: str, ltr_text: str = "", size: float = 10.5, font: str = "Amiri", color: Any = INK) -> None:
+    """سطر عربي يليه نص لاتيني/أرقام إلى يساره — يُرسمان منفصلين كي لا يقلب bidi مجموعات الأرقام
+    (نمط التذييل: التاريخ يُرسم منفصلًا عن النص العربي). يُوسَّط السطر المدموج حول cx."""
+    rtl_w = pdf.width(rtl_text, font, size) if rtl_text else 0
+    ltr_w = pdf.width(ltr_text, font, size) if ltr_text else 0
+    gap = 6 if rtl_w and ltr_w else 0
+    x_start = cx + (rtl_w + gap + ltr_w) / 2  # الحافة اليمنى للسطر المدموج
+    if rtl_text:
+        pdf.text(x_start, y, rtl_text, font=font, size=size, color=color)
+    if ltr_text:
+        # النص اللاتيني ينتهي عند حافته اليسرى (بلا bidi) — يمتد يسارًا لا يمينًا فوق العربي
+        pdf.text(x_start - rtl_w - gap, y, ltr_text, font=font, size=size, align="r", color=color)
+
+
+def _render_invoice_pdf(doc: Dict[str, Any]) -> bytes:
+    """الشكل الموحّد المطابق للشاشة:
+    ترويسة في الوسط (العنوان · الرقم · التاريخ) · حقول بعمودين · جدول بنود بشريط رأس ·
+    بطاقة ملخص بأرقام كبيرة · سطر السداد · ملاحظات في صندوق.
+    المفاتيح: screen_title (عربي) · title_number (اختياري: الرقم اللاتيني بجواره) ·
+    number_line_rtl / number_line_ltr (سطر الرقم) · date ·
+    meta_right/meta_left = [(label, value, pill(بج، نص) أو None)] · columns = [(name, w, align)] ·
+    rows = [{name, cells: [...]}] (العمود الأول اسم ملفوف) · summary_blocks = [(label, value, accent)] ·
+    payment_line · notes · eta_uuid/eta_long_id (فاتورة البيع) · currency_code/foreign_total/exchange_rate."""
+    pdf = _Pdf(f"{doc['screen_title']} {doc.get('number') or ''}".strip())
     c = pdf.c
 
-    # ---- header: company on the right, document title on the left
-    pdf.text(RIGHT, pdf.y - 16, COMPANY_NAME, font="Amiri-Bold", size=19)
-    sub_y = pdf.y - 34
-    for line in (COMPANY_ADDRESS, COMPANY_PHONE):
-        if line:
-            pdf.text(RIGHT, sub_y, line, size=9.5, color=MUTED)  # type: ignore
-            sub_y -= 13
-    pdf.text(LEFT, pdf.y - 16, KIND_TITLE[doc["kind"]], font="Amiri-Bold", size=19, align="l", color=ACCENT)
-    pdf.text(LEFT, pdf.y - 36, f"# {doc['number']}", font="Amiri-Bold", size=13, align="l")
-    # ---- حقول منظومة الضرائب (عند الإرسال): UUID + Long ID + QR للتحقق
+    # ---- ترويسة في الوسط (مطابقة quotation-editor-head على الشاشة)
+    # النص العربي والأرقام يُرسمان منفصلين كي لا يقلب bidi مجموعات الأرقام (نمط التذييل)
+    _mixed_line(c, pdf, PAGE_W / 2, pdf.y - 24, doc["screen_title"], doc.get("title_number") or "", size=20, font="Amiri-Bold")
+    _mixed_line(c, pdf, PAGE_W / 2, pdf.y - 42, doc.get("number_line_rtl") or "", doc.get("number_line_ltr") or "", size=10.5, color=MUTED)
+    _mixed_line(c, pdf, PAGE_W / 2, pdf.y - 57, "التاريخ:", fmt_dt(doc["date"]), size=10.5, color=MUTED)
+    pdf.y -= 70
+
+    # ---- حقول منظومة الضرائب (عند الإرسال): UUID + Long ID + QR للتحقق — متطلب على فاتورة البيع المرسلة
     if doc.get("eta_uuid"):
         from reportlab.graphics.barcode.qr import QrCodeWidget
         from reportlab.graphics.shapes import Drawing as _Drawing
         from reportlab.graphics.renderPDF import draw as _draw
-        qr_text = str(doc.get("eta_long_id") or doc["eta_uuid"])
-        qr = QrCodeWidget(qr_text)
-        qr_drawing = _Drawing(58, 58)
+        qr = QrCodeWidget(str(doc.get("eta_long_id") or doc["eta_uuid"]))
+        qr_drawing = _Drawing(52, 52)
         qr_drawing.add(qr)
-        qr_y = pdf.y - 64
-        _draw(qr_drawing, c, LEFT, qr_y)
-        pdf.text(LEFT + 64, qr_y + 44, "منظومة الفاتورة الإلكترونية", font="Amiri-Bold", size=9.5, align="l", color=MUTED)
-        pdf.text(LEFT + 64, qr_y + 28, f"UUID: {doc['eta_uuid']}", size=8.5, align="l", color=MUTED)
-        pdf.text(LEFT + 64, qr_y + 14, f"Long ID: {doc.get('eta_long_id') or '—'}", size=8.5, align="l", color=MUTED)
-    pdf.y = min(sub_y, pdf.y - 44) - 6
+        qr_y = pdf.y - 6
+        _draw(qr_drawing, c, LEFT, qr_y - 52)
+        pdf.text(LEFT + 60, qr_y - 8, "منظومة الفاتورة الإلكترونية", font="Amiri-Bold", size=9.5, align="l", color=MUTED)
+        pdf.text(LEFT + 60, qr_y - 22, f"UUID: {doc['eta_uuid']}", size=8.5, align="l", color=MUTED)
+        pdf.text(LEFT + 60, qr_y - 36, f"Long ID: {doc.get('eta_long_id') or '—'}", size=8.5, align="l", color=MUTED)
+        pdf.y -= 62
+
     pdf.rule(pdf.y)
-    pdf.y -= 22
+    pdf.y -= 16
 
-    # ---- parties and meta
-    party = doc["party"]
-    top = pdf.y
-    pdf.text(RIGHT, top, f"{doc['party_label']}:", font="Amiri-Bold", size=11, color=MUTED)
-    # The party block must stay right of the meta block (which starts near x = LEFT + 215).
-    party_w = 235
-    name_lines = pdf.wrap(party["name"], "Amiri-Bold", 13, party_w)
-    for i, ln in enumerate(name_lines):
-        pdf.text(RIGHT - 52, top - i * 16, ln, font="Amiri-Bold", size=13)
-    ry = top - 17 - (len(name_lines) - 1) * 16
-    for label, value in (("الهاتف", party.get("phone")), ("البريد", party.get("email")), ("العنوان", party.get("address"))):
-        if value:
-            for i, ln in enumerate(pdf.wrap(value, "Amiri", 10.5, party_w)):
-                if i == 0:
-                    pdf.text(RIGHT, ry, f"{label}:", size=10.5, color=MUTED)  # type: ignore
-                pdf.text(RIGHT - 52, ry, ln, size=10.5)  # type: ignore
-                ry -= 14
+    # ---- الحقول بعمودين كالشاشة (الأيمن أولًا في RTL)
+    col_w = (CONTENT_W - 24) / 2
+    x_left_col = RIGHT - col_w - 24
+    y_r, y_l = pdf.y, pdf.y
+    for entry in doc.get("meta_right") or []:
+        label, value, pill = entry[0], entry[1], entry[2] if len(entry) > 2 else None
+        if pill:
+            pdf.text(RIGHT, y_r, label, size=9.5, color=MUTED)  # type: ignore
+            _pill(c, pdf, RIGHT, y_r - 20, str(value), pill[0], pill[1], align="r")
+            y_r -= 44
+        else:
+            y_r = _field_box(c, pdf, RIGHT, y_r, label, value, col_w)
+    for entry in doc.get("meta_left") or []:
+        label, value, pill = entry[0], entry[1], entry[2] if len(entry) > 2 else None
+        if pill:
+            pdf.text(x_left_col, y_l, label, size=9.5, color=MUTED)  # type: ignore
+            _pill(c, pdf, x_left_col, y_l - 20, str(value), pill[0], pill[1], align="r")
+            y_l -= 44
+        else:
+            y_l = _field_box(c, pdf, x_left_col, y_l, label, value, col_w)
+    pdf.y = min(y_r, y_l) - 6
+    pdf.rule(pdf.y)
+    pdf.y -= 14
 
-    meta = [
-        ("التاريخ", fmt_dt(doc["date"])),
-        ("المخزن", doc.get("warehouse") or "—"),
-        ("الحالة", STATUS_LABEL.get(doc["status"], doc["status"])),
-    ]
-    # meta block on the left: label right-aligned at META_X, value right-aligned just left of it
-    meta_x, value_x = LEFT + 215, LEFT + 215 - 50
-    ly = top
-    for label, value in meta:
-        pdf.text(meta_x, ly, f"{label}:", size=10.5, color=MUTED)  # type: ignore
-        for i, ln in enumerate(pdf.wrap(value, "Amiri", 10.5, value_x - LEFT)):
-            pdf.text(value_x, ly, ln, size=10.5)  # type: ignore
-            ly -= 15
-    pdf.y = min(ry, ly) - 10
-
-    if doc["status"] in ("draft", "cancelled"):
-        note = "مسودة — لم يتم التنفيذ بعد ولم يتأثر المخزون" if doc["status"] == "draft" else "هذا المستند ملغي"
-        c.setFillColor(colors.HexColor("#fff4e5") if doc["status"] == "draft" else colors.HexColor("#eceff3"))
-        c.roundRect(LEFT, pdf.y - 20, CONTENT_W, 24, 5, stroke=0, fill=1)
-        pdf.text(PAGE_W / 2, pdf.y - 13, note, font="Amiri-Bold", size=11, align="c",
-                 color=colors.HexColor("#9a5b00") if doc["status"] == "draft" else MUTED)
-        pdf.y -= 34
-
-    # ---- items table (columns listed in logical RTL order: first = rightmost)
-    cols: List[Tuple[str, float, str]] = [
-        ("#", 26, "c"),
-        ("المنتج", 196, "r"),
-        ("الكود", 76, "c"),
-        ("الكمية", 56, "c"),
-        (doc["price_label"], 79, "c"),
-        ("الإجمالي", 82, "c"),
-    ]
+    # ---- جدول البنود (الأعمدة بترتيب RTL منطقي: الأول في أقصى اليمين) — العمود الأول اسم ملفوف
+    cols: List[Tuple[str, float, str]] = doc["columns"]
     assert abs(sum(w for _, w, _ in cols) - CONTENT_W) < 1, "column widths must fill the page"
     pad = 5
 
@@ -484,53 +458,93 @@ def build_document_pdf(doc: Dict[str, Any]) -> bytes:
 
     table_header()
     font, size, lead = "Amiri", 10.5, 14
-    for idx, it in enumerate(doc["items"], 1):
-        name_w = cols[1][1] - 2 * pad
-        name_lines = pdf.wrap(it["name"], font, size, name_w)
+    name_ci = int(doc.get("name_col", 0))  # عمود اسم الصنف الملفوف (الافتراضي أول عمود)
+    for row in doc["rows"]:
+        cells = row["cells"]
+        name_w = cols[name_ci][1] - 2 * pad
+        name_lines = pdf.wrap(row["name"], font, size, name_w)
         row_h = max(26, len(name_lines) * lead + 10)
         pdf.ensure(row_h + 4, on_new_page=table_header)
-        cells = [
-            str(idx),
-            None,  # product name drawn as wrapped lines
-            it.get("sku") or "—",
-            f"{fmt_int(it['quantity'])} {it.get('unit') or ''}".strip(),
-            fmt_money(it["price"]),
-            fmt_money(it["total"]),
-        ]
         base = pdf.y - 17
         for ci, ((_, _, align), (x0, x1)) in enumerate(zip(cols, col_spans())):
-            if ci == 1:
+            if ci == name_ci:
                 for li, ln in enumerate(name_lines):
                     pdf.text(x1 - pad, base - li * lead, ln, size=size)  # type: ignore
             elif align == "c":
-                pdf.text((x0 + x1) / 2, base, cells[ci], size=size, align="c")  # type: ignore
+                pdf.text((x0 + x1) / 2, base, cells[ci - 1 if ci > name_ci else ci], size=size, align="c")  # type: ignore
         pdf.y -= row_h
         pdf.rule(pdf.y)
 
-    # ---- total
-    pdf.ensure(70)
-    pdf.y -= 8
-    box_w = 230
-    c.setFillColor(HEAD_BG)
-    c.roundRect(LEFT, pdf.y - 30, box_w, 32, 5, stroke=0, fill=1)
-    pdf.text(LEFT + box_w - 10, pdf.y - 20, "الإجمالي", font="Amiri-Bold", size=12.5)  # type: ignore
-    pdf.text(LEFT + 10, pdf.y - 20, f"{fmt_money(doc['total'])} {CURRENCY}", font="Amiri-Bold", size=13, align="l", color=ACCENT)
+    # ---- بطاقة الملخص بأرقام كبيرة كالشاشة (pos-summary-total)
+    blocks = doc.get("summary_blocks") or []
+    if blocks:
+        pdf.ensure(96)
+        pdf.y -= 6
+        card_h = 62
+        c.setStrokeColor(RULE)
+        c.setFillColor(colors.white)
+        c.roundRect(LEFT, pdf.y - card_h, CONTENT_W, card_h, 8, stroke=1, fill=1)
+        n = len(blocks)
+        gap = 18
+        bw = (CONTENT_W - gap * (n - 1)) / n
+        top = pdf.y - 4
+        for i, (label, value, accent) in enumerate(blocks):
+            cx = RIGHT - bw / 2 - i * (bw + gap)
+            pdf.text(cx, top - 16, label, size=9.5, color=MUTED, align="c")
+            pdf.text(cx, top - 38, f"{fmt_money(value)} {CURRENCY}", font="Amiri-Bold", size=15, align="c", color=ACCENT if accent else INK)  # type: ignore
+        pdf.y -= card_h + 12
+
+    if doc.get("payment_line"):
+        pdf.text(PAGE_W / 2, pdf.y, doc["payment_line"], size=10, align="c", color=MUTED)
+        pdf.y -= 20
+
     # العملة الأجنبية (إن وجدت): المبلغ الأجنبي وسعر الصرف لحظة الإصدار
     if doc.get("currency_code") and doc.get("foreign_total"):
-        pdf.text(LEFT + 10, pdf.y - 38, f"{fmt_money(doc['foreign_total'])} {doc['currency_code']} @ {fmt_money(doc['exchange_rate'])}", size=11, align="l", color=MUTED)
-    pdf.y -= 46
+        pdf.text(PAGE_W / 2, pdf.y, f"{doc['currency_code']}: {fmt_money(doc['foreign_total'])} @ {fmt_money(doc['exchange_rate'])}", size=10, align="c", color=MUTED)
+        pdf.y -= 18
 
-    # ---- notes
+    # ---- ملاحظات في صندوق كحقل الشاشة
     if doc.get("notes"):
-        pdf.ensure(40)
-        pdf.text(RIGHT, pdf.y, "ملاحظات:", font="Amiri-Bold", size=11, color=MUTED)
-        pdf.y -= 16
-        for ln in pdf.wrap(doc["notes"], "Amiri", 10.5, CONTENT_W):
-            pdf.ensure(16)
-            pdf.text(RIGHT, pdf.y, ln, size=10.5)  # type: ignore
-            pdf.y -= 14
+        pdf.ensure(56)
+        pdf.text(RIGHT, pdf.y, "ملاحظات:", size=9.5, color=MUTED)
+        pdf.y -= 6
+        note_lines = pdf.wrap(doc["notes"], "Amiri", 10.5, CONTENT_W - 20)
+        h = max(32, len(note_lines) * 14 + 12)
+        c.setStrokeColor(RULE)
+        c.setFillColor(colors.white)
+        c.roundRect(LEFT, pdf.y - h, CONTENT_W, h, 6, stroke=1, fill=1)
+        ly = pdf.y - 16
+        for ln in note_lines:
+            pdf.text(RIGHT - 10, ly, ln, size=10.5)  # type: ignore
+            ly -= 14
+        pdf.y -= h + 8
+
+    # ---- خطوط توقيع (سندات الحركة المادية كالتحويلات)
+    sigs = doc.get("signature_lines") or []
+    if sigs:
+        pdf.ensure(64)
+        pdf.y -= 42
+        n = max(1, len(sigs))
+        slot = CONTENT_W / n
+        for i, label in enumerate(sigs):
+            x_end = RIGHT - i * slot
+            c.setStrokeColor(RULE)
+            c.line(x_end - slot + 40, pdf.y, x_end, pdf.y)
+            pdf.text(x_end, pdf.y - 16, label, size=10.5, color=MUTED)  # type: ignore
 
     return pdf.finish()
+
+
+def build_document_pdf(doc: Dict[str, Any]) -> bytes:
+    """فاتورة البيع/المشتريات PDF — الشكل الموحّد المطابق للشاشة.
+    المفاتيح تُجهَّز في `_document` (routers/orders.py) — التفاصيل في `_render_invoice_pdf`."""
+    return _render_invoice_pdf(doc)
+
+
+def build_purchase_return_pdf(doc: Dict[str, Any]) -> bytes:
+    """فاتورة مرتجع مشتريات PDF — الشكل الموحّد المطابق للشاشة.
+    المفاتيح تُجهَّز في routers/returns.py — التفاصيل في `_render_invoice_pdf`."""
+    return _render_invoice_pdf(doc)
 
 
 # ----------------------------------------------------------------------------- Excel
@@ -805,26 +819,13 @@ def build_statement_pdf(stmt: Dict[str, Any]) -> bytes:
     pdf = _Pdf(f"{title} - {stmt['party_name']}")
     c = pdf.c
 
-    pdf.text(RIGHT, pdf.y - 16, COMPANY_NAME, font="Amiri-Bold", size=19)
-    sub_y = pdf.y - 34
-    for line in (COMPANY_ADDRESS, COMPANY_PHONE):
-        if line:
-            pdf.text(RIGHT, sub_y, line, size=9.5, color=MUTED)  # type: ignore
-            sub_y -= 13
-    pdf.text(LEFT, pdf.y - 16, title, font="Amiri-Bold", size=19, align="l", color=ACCENT)
-    pdf.y = min(sub_y, pdf.y - 30) - 6
+    # ---- ترويسة موحّدة في الوسط (مطابقة باقي المستندات): العنوان · الطرف · الفترة
+    _mixed_line(c, pdf, PAGE_W / 2, pdf.y - 24, title, size=20, font="Amiri-Bold")
+    _mixed_line(c, pdf, PAGE_W / 2, pdf.y - 42, f"{party_label}: {stmt['party_name']}", size=11, font="Amiri-Bold")
+    _mixed_line(c, pdf, PAGE_W / 2, pdf.y - 57, _period_label(stmt), size=10.5, color=MUTED)
+    pdf.y -= 70
     pdf.rule(pdf.y)
-    pdf.y -= 22
-
-    top = pdf.y
-    pdf.text(RIGHT, top, f"{party_label}:", font="Amiri-Bold", size=11, color=MUTED)
-    name_lines = pdf.wrap(stmt["party_name"], "Amiri-Bold", 13, 330)
-    for i, ln in enumerate(name_lines):
-        pdf.text(RIGHT - 52, top - i * 16, ln, font="Amiri-Bold", size=13)
-    ry = top - 17 - (len(name_lines) - 1) * 16
-    pdf.text(RIGHT, ry, _period_label(stmt), size=10.5, color=MUTED)  # type: ignore
-    ry -= 15
-    pdf.y = ry - 6
+    pdf.y -= 16
 
     cols: List[Tuple[str, float, str]] = [
         ("التاريخ", 70, "c"),

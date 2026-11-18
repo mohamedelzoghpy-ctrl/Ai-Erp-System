@@ -14,7 +14,7 @@ services:
       timeout: 5s
       retries: 10
 
-  # نسخة احتياطية يومية مجدولة إلى ./backups (المجلد الدائم على المضيف) — تُحذف الأقدم من 14 يومًا
+  # نسخة احتياطية كل ساعة إلى ./backups (المجلد الدائم على المضيف) — تُحفظ أحدث 48 نسخة (يومين بالساعة)
   db-backup:
     image: postgres:16-alpine
     restart: unless-stopped
@@ -29,9 +29,9 @@ services:
       - sh
       - -c
       - |
-        echo "[db-backup] hourly pg_dump → /backups (keep latest 2)"
-        # كل ساعة: pg_dump → ملف مؤقت → فحص نجاح وحجم → ضغط → احتفظ بأحدث نسختين فقط
-        # عند الفشل: إعادة المحاولة بعد دقيقة
+        echo "[db-backup] hourly pg_dump → /backups (keep latest 48 ≈ يومين بالساعة)"
+        # كل ساعة: pg_dump → ملف مؤقت → فحص نجاح وحجم → ضغط → احتفظ بأحدث 48 نسخة (يومين)
+        # عند الفشل: إعادة المحاولة بعد دقيقة | الفجوات الطويلة = نوم الجهاز (الحاويات تتوقف معه)
         while true; do
           ts=$$(date +%Y%m%d-%H%M%S)
           tmp="/backups/.tmp-$ts.sql"
@@ -39,8 +39,8 @@ services:
           if pg_dump -h db -U erp -d erp_db > "$$tmp" && [ -s "$$tmp" ]; then
             gzip -c "$$tmp" > "$$out" && rm -f "$$tmp"
             echo "[$$(date)] backup OK: $$out"
-            # أقدم من أحدث نسختين يُحذف
-            ls -1t /backups/auto-erp_db-*.sql.gz 2>/dev/null | tail -n +3 | while read f; do rm -f "$$f"; done
+            # نُبقي أحدث 48 نسخة تلقائية (يومين بالساعة ≈ 4MB فقط) — الأقدم يُحذف
+            ls -1t /backups/auto-erp_db-*.sql.gz 2>/dev/null | tail -n +49 | while read f; do rm -f "$$f"; done
             sleep 3600
           else
             rm -f "$$tmp"

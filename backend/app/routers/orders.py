@@ -12,7 +12,7 @@ from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from ..accounts import attach_settlement
@@ -201,7 +201,8 @@ def _apply_po_receipt(db: Session, order, received: dict, products: dict) -> Dec
     يعيد القيمة الإجمالية المستلمة (Σ كمية مستلمة × تكلفة البند) لأساس القيد المحاسبي.
     """
     gross = Decimal("0")
-    # المتوسط المرجّح على الجزء المستلم فقط (بنود الصنف مجتمعة)
+    # المتوسط المرجّح على الجزء المستلم فقط (بنود الصنف مجتمعة).
+    # التقط تكلفة/كمية الصنف قبل أول استلام كي يمكن استعادة المتوسط عند العكس.
     per_product_value: dict = {}
     for item in order.items:
         qty = received.get(item.product_id, Decimal("0"))
@@ -209,6 +210,19 @@ def _apply_po_receipt(db: Session, order, received: dict, products: dict) -> Dec
             continue
         gross += item.unit_cost * qty
         per_product_value[item.product_id] = per_product_value.get(item.product_id, Decimal("0")) + item.unit_cost * qty
+    for pid in per_product_value:
+        matching = [it for it in order.items if it.product_id == pid]
+        already_received = any(Decimal(str(it.received_quantity or 0)) > 0 for it in matching)
+        if not already_received and all(it.cost_price_before_receipt is None for it in matching):
+            product = products[pid]
+            movement_id = db.query(func.max(models.StockMovement.id)).filter(
+                models.StockMovement.company_id == db.info["company_id"],
+                models.StockMovement.product_id == pid,
+            ).scalar() or 0
+            for it in matching:
+                it.cost_price_before_receipt = Decimal(str(product.cost_price or 0))
+                it.stock_quantity_before_receipt = Decimal(str(product.quantity or 0))
+                it.stock_movement_id_before_receipt = movement_id
     for pid, value in per_product_value.items():
         product = products[pid]
         qty = received[pid]
@@ -431,6 +445,7 @@ def list_purchase_orders(
     response: Response,
     status_filter: Optional[str] = None,
     supplier_id: Optional[int] = None,
+    search: Optional[str] = None,
     skip: int = 0,
     limit: int = 100,
     db: Session = Depends(get_db),
@@ -440,6 +455,18 @@ def list_purchase_orders(
         query = query.filter(models.PurchaseOrder.status == status_filter)
     if supplier_id is not None:
         query = query.filter(models.PurchaseOrder.supplier_id == supplier_id)
+    if search:
+        # محرك البحث كصفحة الموردين: اسم/كود/هاتف المورد · ملاحظات الأمر · رقم الأمر (أرقام)
+        like = f"%{search.strip()}%"
+        conds: list = [
+            models.Supplier.name.ilike(like),
+            models.Supplier.phone.ilike(like),
+            models.Supplier.code.ilike(like),
+            models.PurchaseOrder.notes.ilike(like),
+        ]
+        if search.strip().isdigit():
+            conds.append(models.PurchaseOrder.id == int(search.strip()))
+        query = query.join(models.PurchaseOrder.supplier).filter(or_(*conds))
     rows = paginate(query, response, skip, limit, models.PurchaseOrder.id.desc())
     attach_settlement(db, "supplier", rows)
     return rows
@@ -621,6 +648,235 @@ def cancel_purchase_order(order_id: int, db: Session = Depends(get_db), user: mo
     return order
 
 
+def _receipt_reversal_guards(db: Session, order) -> None:
+    """حراس عكس الاستلام: مرتجع مسجل · دفعة مسددة · أصناف متتبعة بالأرقام التسلسلية.
+    تخطئ 409 برسالة عربية واضحة — تستدعى قبل أي تعديل على الجلسة."""
+    if db.query(models.PurchaseReturn).filter(models.PurchaseReturn.order_id == order.id).first():
+        raise HTTPException(409, "سُجل مرتجع شراء على هذا الأمر — لا يمكن تعديله أو حذفه")
+    attach_settlement(db, "supplier", order)
+    if Decimal(str(order.paid_amount or 0)) > 0:
+        raise HTTPException(409, "سُددت دفعة على هذا الأمر — لا يمكن تعديله أو حذفه قبل إلغاء سند الدفع")
+    for it in order.items:
+        product = db.get(models.Product, it.product_id)
+        if product is not None and product.serial_tracking:
+            raise HTTPException(409, f"الصنف «{product.name}» متتبع بالأرقام التسلسلية — لا يمكن عكس استلامه من الشاشة")
+        if Decimal(str(it.received_quantity or 0)) > 0 and (
+            it.cost_price_before_receipt is None
+            or it.stock_quantity_before_receipt is None
+            or it.stock_movement_id_before_receipt is None
+        ):
+            raise HTTPException(409, "لا توجد لقطة تكلفة تاريخية لهذا الاستلام القديم — لا يمكن عكس متوسط التكلفة بأمان")
+    # حافظ على الحارس الصريح لنفاد البضاعة، قبل فحص بقية الحركات اللاحقة.
+    received_by_product: dict[int, Decimal] = {}
+    for it in order.items:
+        qty = Decimal(str(it.received_quantity or 0))
+        if qty > 0:
+            received_by_product[it.product_id] = received_by_product.get(it.product_id, Decimal("0")) + qty
+    for pid, qty in received_by_product.items():
+        if stock.available(db, pid, order.warehouse_id) < qty:
+            product = db.get(models.Product, pid)
+            raise HTTPException(409, f"الصنف «{product.name if product else pid}» تم صرفه من المخزون — لا يمكن عكس الاستلام")
+    # لا تستعد متوسطًا تاريخيًا إذا حدثت أي حركة أخرى بعد الاستلام؛ قد تكون
+    # مبيعات/تحويلات/استلامات لاحقة قد استهلكت أو أعادت تقييم المخزون.
+    for pid in sorted(received_by_product):
+        baseline = min(
+            it.stock_movement_id_before_receipt or 0
+            for it in order.items
+            if it.product_id == pid and Decimal(str(it.received_quantity or 0)) > 0
+        )
+        later = db.query(models.StockMovement.id).filter(
+            models.StockMovement.company_id == db.info["company_id"],
+            models.StockMovement.product_id == pid,
+            models.StockMovement.id > baseline,
+            or_(models.StockMovement.reference.is_(None), models.StockMovement.reference != f"PO-{order.id}"),
+        ).first()
+        if later is not None:
+            product = db.get(models.Product, pid)
+            raise HTTPException(409, f"حدثت حركة أخرى للصنف «{product.name if product else pid}» بعد استلام الأمر — لا يمكن عكس التكلفة بأمان")
+        product = db.get(models.Product, pid)
+        matching = [it for it in order.items if it.product_id == pid and Decimal(str(it.received_quantity or 0)) > 0]
+        received_qty = sum((Decimal(str(it.received_quantity or 0)) for it in matching), Decimal("0"))
+        baseline_qty = Decimal(str(matching[0].stock_quantity_before_receipt))
+        baseline_cost = Decimal(str(matching[0].cost_price_before_receipt))
+        expected_qty = baseline_qty + received_qty
+        expected_cost = (
+            (baseline_qty * baseline_cost + sum((Decimal(str(it.unit_cost)) * Decimal(str(it.received_quantity or 0)) for it in matching), Decimal("0")))
+            / expected_qty
+        ).quantize(Decimal("0.01")) if expected_qty > 0 else baseline_cost
+        if product is None or Decimal(str(product.quantity or 0)) != expected_qty or Decimal(str(product.cost_price or 0)) != expected_cost:
+            raise HTTPException(409, "تغير رصيد أو تكلفة الصنف منذ تسجيل لقطة الاستلام — لا يمكن عكس المتوسط بأمان")
+
+
+def _reverse_po_receipt(db: Session, order, user: models.User) -> None:
+    """عكس استلام أمر شراء مستلم: خصم الكميات المُستلمة من المخزن + حذف أرقامه التسلسلية + قيد عكسي.
+    بلا commit — المتصل يكمل أو يتراجع. ترفع 409 عند عدم كفاية الأرصدة (بضاعة تم صرفها)."""
+    received: dict = {}
+    for item in order.items:
+        qty = Decimal(str(item.received_quantity or 0))
+        if qty > 0:
+            received[item.product_id] = received.get(item.product_id, Decimal("0")) + qty
+    for pid in sorted(received):
+        product = _locked_product(db, pid)
+        qty = received[pid]
+        on_shelf = stock.available(db, pid, order.warehouse_id)
+        if on_shelf < qty:
+            db.rollback()
+            raise HTTPException(409, f"الصنف «{product.name}» تم صرفه من المخزون — لا يمكن عكس الاستلام (المتاح {stock.q3(on_shelf)} والمطلوب عكسه {stock.q3(qty)})")
+        stock.move_stock(db, product, order.warehouse_id, -qty, "purchase_reversal", f"PO-{order.id}", user_id=user.id)
+        stock.consume_lots(db, product, order.warehouse_id, qty)
+        # اللقطة واحدة لكل صنف داخل الأمر (تكرار الصنف في البنود لا يغيرها).
+        snapshot = next(it for it in order.items if it.product_id == pid and it.cost_price_before_receipt is not None)
+        product.cost_price = Decimal(str(snapshot.cost_price_before_receipt))  # type: ignore
+    db.query(models.ProductSerial).filter(  # أرقام الأمر المسجلة (in_stock بعد الحارس أعلاه)
+        models.ProductSerial.company_id == db.info["company_id"],
+        models.ProductSerial.source_ref == f"PO-{order.id}",
+        models.ProductSerial.status == "in_stock",
+    ).delete(synchronize_session=False)
+    # قيد عكسي وفق دفاتر المشروع (لا حذف قيود): مدين المورد · دائن المخزون (صافي) + دائن ضريبة المدخلات
+    # اعكس القيود المرحّلة الفعلية للاستلام (كاملة/جزئية/تعديلات سابقة) بندًا
+    # بندًا؛ لا تستخدم إجمالي الأمر لأن partial لا يرحّل إلا الجزء المستلم.
+    company_id = db.info["company_id"]
+    entries = db.query(models.JournalEntry).filter(
+        models.JournalEntry.company_id == company_id,
+        models.JournalEntry.reference == f"PO-{order.id}",
+        models.JournalEntry.description.like("Purchase Receipt%"),
+        models.JournalEntry.status == "posted",
+    ).all()
+    if not entries:
+        db.rollback()
+        raise HTTPException(409, "لا يوجد قيد استلام مرحّل يمكن عكسه — راجع الأستاذ العام قبل حذف الأمر")
+    net_by_account: dict[tuple[int, Optional[int]], Decimal] = {}
+    for entry in entries:
+        for line in entry.items:
+            key = (line.account_id, line.cost_center_id)
+            net_by_account[key] = net_by_account.get(key, Decimal("0")) + Decimal(str(line.debit or 0)) - Decimal(str(line.credit or 0))
+    rev_items = []
+    for (account_id, cost_center_id), net in sorted(net_by_account.items()):
+        if net > 0:
+            rev_items.append({"account_id": account_id, "debit": 0, "credit": net, "cost_center_id": cost_center_id})
+        elif net < 0:
+            rev_items.append({"account_id": account_id, "debit": -net, "credit": 0, "cost_center_id": cost_center_id})
+    if not rev_items:
+        db.rollback()
+        raise HTTPException(409, "صافي قيود الاستلام يساوي صفرًا — لا يمكن إنشاء قيد عكسي آمن")
+    AccountingEngine.create_entry(
+        db=db, company_id=company_id, user_id=user.id,
+        description=f"Purchase Receipt Reversal PO-{order.id}",
+        items=rev_items, reference=f"PO-{order.id}",
+    )
+
+
+@purchases.put("/{order_id}", response_model=schemas.PurchaseOrderOut)
+def update_purchase_order(order_id: int, payload: schemas.PurchaseOrderUpdate, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
+    """تعديل أمر شراء: المسودة تُعدَّل مباشرة · المستلم يُعكس استلامه ثم يُعاد استلام البيانات الجديدة
+    (متوسط التكلفة يُحسب من جديد وقيود الاستلام تُعكس بقيد عكسي ثم قيد جديد)."""
+    order = _locked_order_or_404(db, models.PurchaseOrder, order_id, "Purchase order")
+    if order.status == "cancelled":
+        raise HTTPException(409, "لا يمكن تعديل أمر شراء ملغاة — أنشئ أمرًا جديدًا")
+    if order.status == "partial":
+        raise HTTPException(409, "أكمل استلام الأمر أولًا ثم عدّله، أو استخدم مرتجع الشراء")
+    was_received = order.status != "draft"
+    if was_received:
+        _receipt_reversal_guards(db, order)
+        _reverse_po_receipt(db, order, user)
+    supplier = _require(db, models.Supplier, payload.supplier_id, "Supplier")
+    _require(db, models.Warehouse, payload.warehouse_id, "Warehouse")
+
+    total = Decimal("0")
+    converted: list = []
+    products: dict = {}
+    for item in payload.items:
+        if getattr(item, "uom", "piece") == "pack":
+            prod = db.get(models.Product, item.product_id)
+            if prod is not None:
+                item.quantity = float(Decimal(str(item.quantity)) * Decimal(str(prod.pack_qty or 1)))
+        product = _locked_product(db, item.product_id)
+        products[product.id] = product
+        converted.append(models.PurchaseOrderItem(
+            product_id=product.id, quantity=item.quantity, unit_cost=item.unit_cost  # type: ignore
+        ))
+        total += item.unit_cost * Decimal(str(item.quantity))
+    discount = total * payload.discount_value / Decimal("100") if payload.discount_mode == "percent" else payload.discount_value
+    if discount > total:
+        raise HTTPException(422, "Purchase discount cannot exceed the subtotal")
+    taxable = total - discount
+    tax = (taxable * payload.tax_rate / Decimal("100")).quantize(Decimal("0.01"))
+    total = taxable + tax
+
+    order.supplier_id = supplier.id  # type: ignore
+    order.warehouse_id = payload.warehouse_id  # type: ignore
+    order.total_amount = total  # type: ignore
+    order.discount_amount = discount  # type: ignore
+    order.tax_amount = tax  # type: ignore
+    from ..pricing import resolve_currency
+    _currency, _rate = resolve_currency(db, payload.currency_id)
+    if _currency is not None:
+        order.currency_id = _currency.id  # type: ignore
+        order.exchange_rate = _rate  # type: ignore
+        order.foreign_total = (total / _rate).quantize(Decimal("0.01"))  # type: ignore
+    else:
+        order.currency_id = None  # type: ignore
+        order.exchange_rate = None  # type: ignore
+        order.foreign_total = None  # type: ignore
+    order.notes = payload.notes  # type: ignore
+    if payload.discount_value or payload.tax_rate:
+        discount_note = f"الخصم: {discount:.2f}" + (f" ({payload.discount_value}%)" if payload.discount_mode == "percent" else "")
+        tax_note = f"ضريبة القيمة المضافة {payload.tax_rate}%: {tax:.2f}"
+        order.notes = " · ".join(x for x in (payload.notes, discount_note, tax_note) if x)  # type: ignore
+
+    order.items = converted  # type: ignore
+    if was_received:
+        # إعادة الاستلام بالبيانات الجديدة: متوسط مرجّح + حركة مخزون + لوط + قيد استلام جديد
+        received_qty: dict = {}
+        for item in converted:
+            received_qty[item.product_id] = received_qty.get(item.product_id, Decimal("0")) + Decimal(str(item.quantity))
+        _apply_po_receipt(db, order, received_qty, products)
+        order.status = "received"  # type: ignore
+        from ..accounting import VAT_INPUT_CODE, seed_default_coa
+        company_id = db.info["company_id"]
+        seed_default_coa(db, company_id)
+        inventory_acc = db.query(models.ChartAccount).filter(models.ChartAccount.company_id == company_id, models.ChartAccount.code == "1101").first()
+        if not inventory_acc or not supplier.chart_account_id:
+            db.rollback()
+            raise HTTPException(409, "حسابات قيد الاستلام غير متوفرة — حدّث شجرة الحسابات")
+        receipt_items = [
+            {"account_id": inventory_acc.id, "debit": total - tax, "credit": 0},
+            {"account_id": supplier.chart_account_id, "debit": 0, "credit": total},
+        ]
+        if tax > 0:
+            vat_in_acc = db.query(models.ChartAccount).filter(models.ChartAccount.company_id == company_id, models.ChartAccount.code == VAT_INPUT_CODE).first()
+            if vat_in_acc is None or vat_in_acc.is_group:
+                db.rollback()
+                raise HTTPException(409, "حساب ضريبة المشتريات (1145) غير موجود — حدّث شجرة الحسابات")
+            receipt_items.insert(1, {"account_id": vat_in_acc.id, "debit": tax, "credit": 0})
+        AccountingEngine.create_entry(
+            db=db, company_id=company_id, user_id=user.id,
+            description=f"Purchase Receipt PO-{order.id} (edited)",
+            items=receipt_items, reference=f"PO-{order.id}",
+        )
+        audit(db, user, "update", "purchase_order", order, f"تعديل أمر مستلم (عكس وإعادة استلام) · الإجمالي {total}")
+    else:
+        audit(db, user, "update", "purchase_order", order, f"تعديل مسودة · الإجمالي {total}")
+    db.commit()
+    db.refresh(order)
+    return order
+
+
+@purchases.delete("/{order_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_purchase_order(order_id: int, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
+    """حذف أمر شراء: المسودة/الملغاة تُحذف مباشرة · المستلم/الجزئي يُعكس استلامه (خصم مخزون + قيد عكسي) ثم يُحذف."""
+    order = _locked_order_or_404(db, models.PurchaseOrder, order_id, "Purchase order")
+    if order.status in ("received", "partial"):
+        _receipt_reversal_guards(db, order)
+        _reverse_po_receipt(db, order, user)
+        audit(db, user, "delete", "purchase_order", order, f"حذف أمر مستلم مع عكس الاستلام · {order.total_amount}")
+    else:
+        audit(db, user, "delete", "purchase_order", order, f"PO-{order.id} · {order.party_name} · {order.total_amount}")
+    db.delete(order)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 # ======================= Sales =======================
 def apply_sale_stock(db: Session, order, allow_expired: bool = False) -> None:
     """Locks the products, verifies stock for the whole order and deducts it (all-or-nothing).
@@ -742,6 +998,7 @@ def list_sales_orders(
     customer_id: Optional[int] = None,
     cashier: Optional[str] = None,
     rep_id: Optional[int] = None,
+    search: Optional[str] = None,
     skip: int = 0,
     limit: int = 100,
     db: Session = Depends(get_db),
@@ -757,6 +1014,18 @@ def list_sales_orders(
         query = query.filter(models.SalesOrder.customer_id == customer_id)
     if rep_id is not None:  # invoices handled by a sales rep
         query = query.filter(models.SalesOrder.rep_id == rep_id)
+    if search:
+        # محرك البحث: اسم/كود/هاتف العميل · ملاحظات الأمر · رقم الأمر (أرقام)
+        like = f"%{search.strip()}%"
+        conds: list = [
+            models.Customer.name.ilike(like),
+            models.Customer.phone.ilike(like),
+            models.Customer.code.ilike(like),
+            models.SalesOrder.notes.ilike(like),
+        ]
+        if search.strip().isdigit():
+            conds.append(models.SalesOrder.id == int(search.strip()))
+        query = query.join(models.SalesOrder.customer).filter(or_(*conds))
     rows = paginate(query, response, skip, limit, models.SalesOrder.id.desc())
     attach_settlement(db, "customer", rows)
     if rows:  # علم الحجز للمسودات (م3) — استعلام واحد لكل الصفحة
@@ -945,7 +1214,7 @@ def create_delivery(
     if fully and "مُسلَّمة كاملة" not in (order.notes or ""):
         order.notes = ((order.notes or "") + " · مُسلَّمة كاملة").strip(" ·")  # type: ignore
     audit(db, user, "deliver", "sales_order", order,
-          f"تسليم جزئي: " + "، ".join(f"{p}×{q}" for p, q in wanted.items()) + (" — اكتمل" if fully else ""))
+          "تسليم جزئي: " + "، ".join(f"{p}×{q}" for p, q in wanted.items()) + (" — اكتمل" if fully else ""))
     db.commit()
     db.refresh(order)
     return order
@@ -1061,35 +1330,99 @@ def release_sales_order_reservation(order_id: int, db: Session = Depends(get_db)
 
 # ======================= Document export (PDF / Excel) =======================
 def _document(kind: str, order) -> dict:
-    """Plain-dict snapshot of an order for the PDF/Excel builders."""
+    """Plain-dict snapshot of an order for the PDF/Excel builders — الشكل الموحّد المطابق للشاشة."""
     if kind == "sales":
         party, number, price_label = order.customer, f"SO-{order.id}", "سعر الوحدة"
         party_label, price_attr = "العميل", "unit_price"
+        screen_title, number_label = "المسودة", "رقم المسودة"
     else:
         party, number, price_label = order.supplier, f"PO-{order.id}", "تكلفة الوحدة"
         party_label, price_attr = "المورد", "unit_cost"
+        screen_title, number_label = "الفاتورة", "رقم الفاتورة"
     items = []
     for it in order.items:
         price = getattr(it, price_attr)
-        items.append(
+        row = {
+            "name": it.product.name,
+            "sku": it.product.sku,
+            "unit": it.product.unit,
+            "quantity": it.quantity,
+            "price": price,
+            "total": price * it.quantity,
+        }
+        if kind == "purchase":
+            row["received"] = it.received_quantity or 0
+        items.append(row)
+    # تفكيك الإجمالي كما يُخزَّن: الصافي = الإجمالي − الخصم + الضريبة
+    gross = Decimal(str(order.total_amount)) + Decimal(str(order.discount_amount or 0)) - Decimal(str(order.tax_amount or 0))
+    discount = Decimal(str(order.discount_amount or 0))
+    tax = Decimal(str(order.tax_amount or 0))
+    summary_blocks = [("إجمالي الأصناف", gross, False)]
+    if discount > 0:
+        summary_blocks.append(("الخصم", discount, False))
+    if tax > 0:
+        summary_blocks.append(("ضريبة القيمة المضافة", tax, False))
+    summary_blocks.append(("صافي قيمة الفاتورة", order.total_amount, True))
+    # حقول الشاشة بعمودين (الأيمن: الطرف والمخزن · الأيسر: الحالة والسداد)
+    meta_right: list = [(party_label, party.name if party else None), ("اسم المخزن", order.warehouse.name if order.warehouse else None)]
+    meta_left: list = [("الحالة", exports.STATUS_LABEL.get(order.status, order.status), exports.STATUS_PILL.get(order.status))]
+    payment_status = getattr(order, "payment_status", None)
+    if payment_status:
+        meta_left.append(("السداد", exports.PAYMENT_LABEL.get(payment_status, payment_status), exports.PAYMENT_PILL.get(payment_status)))
+    if kind == "sales":
+        rep_name = getattr(order, "rep_name", None)
+        if rep_name is not None:
+            meta_right.append(("مندوب المبيعات", rep_name or "—"))
+    payment_line = (
+        f"المسدد: {exports.fmt_money(order.paid_amount)} {exports.CURRENCY} · المتبقي: {exports.fmt_money(order.balance_due)} {exports.CURRENCY}"
+        if payment_status else None
+    )
+    if kind == "purchase":
+        columns = [("المنتج", 205, "r"), ("الكمية", 58, "c"), ("المُستلم", 58, "c"), ("تكلفة الوحدة", 88, "c"), ("الإجمالي", 106, "c")]
+        rows = [
             {
-                "name": it.product.name,
-                "sku": it.product.sku,
-                "unit": it.product.unit,
-                "quantity": it.quantity,
-                "price": price,
-                "total": price * it.quantity,
+                "name": it["name"],
+                "cells": [
+                    f"{exports.fmt_int(it['quantity'])} {it['unit'] or ''}".strip(),
+                    exports.fmt_int(it["received"]),
+                    exports.fmt_money(it["price"]),
+                    exports.fmt_money(it["total"]),
+                ],
             }
-        )
+            for it in items
+        ]
+    else:
+        columns = [("المنتج", 235, "r"), ("الكمية", 70, "c"), ("سعر الوحدة", 100, "c"), ("الإجمالي", 110, "c")]
+        rows = [
+            {
+                "name": it["name"],
+                "cells": [
+                    f"{exports.fmt_int(it['quantity'])} {it['unit'] or ''}".strip(),
+                    exports.fmt_money(it["price"]),
+                    exports.fmt_money(it["total"]),
+                ],
+            }
+            for it in items
+        ]
     return {
         "kind": kind,
         "number": number,
+        "screen_title": screen_title,
+        "title_number": f"#{order.id}",
+        "number_line_rtl": f"{number_label}:",
+        "number_line_ltr": f"#{order.id}",
         "date": order.created_at,
         "status": order.status,
         "party_label": party_label,
-        "party": {"name": party.name, "phone": party.phone, "email": party.email, "address": party.address},
+        "party": {"name": party.name if party else None, "phone": party.phone if party else None, "email": party.email if party else None, "address": party.address if party else None},
         "warehouse": order.warehouse.name if order.warehouse else None,
         "price_label": price_label,
+        "meta_right": meta_right,
+        "meta_left": meta_left,
+        "columns": columns,
+        "rows": rows,
+        "summary_blocks": summary_blocks,
+        "payment_line": payment_line,
         "items": items,
         "total": order.total_amount,
         "notes": order.notes,
@@ -1104,7 +1437,10 @@ def _download(content: bytes, media_type: str, filename: str) -> Response:
     )
 
 
-def _export(kind: str, fmt: str, order, stem: str) -> Response:
+def _export(kind: str, fmt: str, order, stem: str, db: Optional[Session] = None) -> Response:
+    if db is not None:
+        # السداد على المطبوع (كما في الشاشة): تُحسب الدفعات المرتبطة بالأمر
+        attach_settlement(db, "customer" if kind == "sales" else "supplier", order)
     doc = _document(kind, order)
     if fmt == "pdf":
         return _download(exports.build_document_pdf(doc), exports.PDF_MIME, f"{stem}-{doc['number']}.pdf")
@@ -1113,7 +1449,7 @@ def _export(kind: str, fmt: str, order, stem: str) -> Response:
 
 @purchases.get("/{order_id}/pdf")
 def purchase_order_pdf(order_id: int, db: Session = Depends(get_db)):
-    return _export("purchase", "pdf", _order_or_404(db, models.PurchaseOrder, order_id, "Purchase order"), "purchase-order")
+    return _export("purchase", "pdf", _order_or_404(db, models.PurchaseOrder, order_id, "Purchase order"), "purchase-order", db=db)
 
 
 @purchases.get("/{order_id}/xlsx")
@@ -1124,6 +1460,7 @@ def purchase_order_xlsx(order_id: int, db: Session = Depends(get_db)):
 @sales.get("/{order_id}/pdf")
 def sales_order_invoice_pdf(order_id: int, db: Session = Depends(get_db)):
     order = _order_or_404(db, models.SalesOrder, order_id, "Sales order")
+    attach_settlement(db, "customer", order)  # السداد على المطبوع كما في الشاشة
     doc = _document("sales", order)
     # حقول المنظومة على المطبوع (متطلب ETA): UUID + Long ID + QR
     valid_sub = (
@@ -1154,6 +1491,10 @@ def sales_order_quotation_pdf(order_id: int, db: Session = Depends(get_db)):
     order = _order_or_404(db, models.SalesOrder, order_id, "Sales order")
     doc = _document("sales", order)
     doc["kind"] = "quotation"
+    doc["screen_title"] = "بيان أسعار"
+    doc["title_number"] = f"#{order.id}"
+    doc["number_line_rtl"] = "رقم المستند:"
+    doc["number_line_ltr"] = f"SO-{order.id}"
     return _download(exports.build_document_pdf(doc), exports.PDF_MIME, f"quotation-SO-{order.id}.pdf")
 
 

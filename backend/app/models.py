@@ -71,6 +71,8 @@ class Company(Base):
     je_approval_threshold = Column(Numeric(14, 2), nullable=True)
     # قفل الفترات المحاسبية: أي قيد أو سند بتاريخ أقدم من أو يساوي هذا التاريخ ممنوع الترحيل
     accounting_lock_date = Column(Date, nullable=True)
+    # تنفيذ الموازنة عند الترحيل: off (تقرير فقط) | warn (تسجيل تحذير) | hard (منع التجاوز)
+    budget_enforcement = Column(String(6), nullable=False, default="off", server_default="off")
     is_active = Column(Boolean, nullable=False, default=True, server_default="true")
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(
@@ -353,6 +355,10 @@ class PurchaseOrder(TenantOwned, Base):
     """Order placed with a supplier. Stock increases when status becomes 'received'."""
 
     __tablename__ = "purchase_orders"
+    # قوائم/تقارير بالتاريخ — تدقيق 2026-11-18
+    __table_args__ = (
+        Index("ix_purchase_orders_company_created", "company_id", "created_at"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     supplier_id = Column(Integer, ForeignKey("suppliers.id"), nullable=False, index=True)
@@ -395,6 +401,10 @@ class PurchaseOrderItem(TenantOwned, Base):
     unit_cost = Column(Numeric(12, 2), nullable=False)
     # استلام جزئي: المُستلم فعليًا من الكمية المطلوبة (استلامات متعددة)
     received_quantity = Column(Numeric(12, 3), nullable=False, default=0, server_default="0")
+    # لقطة المتوسط والكمية قبل أول استلام للأمر؛ مطلوبة لعكس التكلفة المرجحة بدقة.
+    cost_price_before_receipt = Column(Numeric(12, 2), nullable=True)
+    stock_quantity_before_receipt = Column(Numeric(12, 3), nullable=True)
+    stock_movement_id_before_receipt = Column(Integer, nullable=True)
 
     order = relationship("PurchaseOrder", back_populates="items")
     product = relationship("Product")
@@ -420,6 +430,8 @@ class SalesOrder(TenantOwned, Base):
             sqlite_where=text("client_ref IS NOT NULL"),
             postgresql_where=text("client_ref IS NOT NULL"),
         ),
+        # قوائم/تقارير بالتاريخ — تدقيق 2026-11-18
+        Index("ix_sales_orders_company_created", "company_id", "created_at"),
     )
 
     id = Column(Integer, primary_key=True, index=True)
@@ -568,6 +580,10 @@ class StockMovement(TenantOwned, Base):
     """Audit trail of every quantity change on a product."""
 
     __tablename__ = "stock_movements"
+    # دفتر الحركة الزمني: تصفية بالفترة — تدقيق 2026-11-18
+    __table_args__ = (
+        Index("ix_stock_movements_company_created", "company_id", "created_at"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     product_id = Column(Integer, ForeignKey("products.id"), nullable=False, index=True)
@@ -679,6 +695,7 @@ class Payment(TenantOwned, Base):
     __table_args__ = (
         CheckConstraint("NOT (customer_id IS NOT NULL AND supplier_id IS NOT NULL)", name="ck_payment_party_shape"),
         CheckConstraint("amount > 0", name="ck_payment_amount_positive"),
+        Index("ix_payments_company_paid_on", "company_id", "paid_on"),
     )
 
     id = Column(Integer, primary_key=True, index=True)
@@ -1218,7 +1235,10 @@ class SalesReturn(TenantOwned, Base):
     """Goods a customer sends back: stock goes up, the customer's balance goes down by (total - refund)."""
 
     __tablename__ = "sales_returns"
-    __table_args__ = (CheckConstraint("refund_amount >= 0 AND refund_amount <= total_amount", name="ck_sales_return_refund"),)
+    __table_args__ = (
+        CheckConstraint("refund_amount >= 0 AND refund_amount <= total_amount", name="ck_sales_return_refund"),
+        Index("ix_sales_returns_company_created", "company_id", "created_at"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     order_id = Column(Integer, ForeignKey("sales_orders.id"), nullable=True, index=True)
@@ -1798,6 +1818,10 @@ class FixedAsset(TenantOwned, Base):
 
 class JournalEntry(TenantOwned, Base):
     __tablename__ = "journal_entries"
+    # أهم عمود استعلام محاسبي (ميزان مراجعة/أقفال فترات) — تدقيق 2026-11-18
+    __table_args__ = (
+        Index("ix_journal_entries_company_date", "company_id", "date"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     date = Column(Date, nullable=False, server_default=func.current_date())

@@ -112,6 +112,16 @@ def create_product(payload: schemas.ProductCreate, db: Session = Depends(get_db)
                 db.rollback()
                 raise HTTPException(422, "Create a warehouse before adding opening stock")
             stock.move_stock(db, product, home, opening, "adjustment", "opening balance")
+            # القيد الافتتاحي: مدين المخزون 1101 / دائن أرصدة افتتاحية 3900 (حقوق ملكية) —
+            # ليطابق حساب المخزون التقييم الفعلي من أول لحظة (تدقيق 2026-11-18: كان رصيدًا صامتًا خارج الدفاتر)
+            from ..accounting import OPENING_BALANCE_ACCOUNT_CODE, post_inventory_value_change, stock_movement_value
+            post_inventory_value_change(
+                db, db.info["company_id"], user.id,
+                stock_movement_value(product, opening),
+                counter_code=OPENING_BALANCE_ACCOUNT_CODE,
+                reference=f"OPEN-{product.id}",
+                description=f"رصيد افتتاحي للمخزون — {product.sku}",
+            )
         audit(db, user, "create", "product", product, f"{product.sku} · {product.name}")
         db.commit()
     except IntegrityError:
@@ -597,6 +607,14 @@ def adjust_stock(product_id: int, payload: schemas.StockAdjustment, db: Session 
         )
     note = (payload.note or "").strip() or reason.name
     stock.move_stock(db, product, warehouse_id, payload.change, "adjustment", payload.reference, user_id=user.id, reason_note=f"{reason.name}: {note}"[:200])
+    # ترحيل قيمة التسوية على الدفاتر (مدين/دائن 1101 مقابل فروقات الجرد 5295) — بلا قيمة (تكلفة صفر) بلا قيد
+    from ..accounting import post_stock_variance, stock_movement_value
+    post_stock_variance(
+        db, db.info["company_id"], user.id,
+        stock_movement_value(product, payload.change),
+        reference=f"ADJ-{product.id}",
+        description=f"تسوية مخزون {product.sku} ({stock.q3(payload.change):+}) — {reason.name}",
+    )
     audit(db, user, "adjust_stock", "product", product, f"{stock.q3(payload.change):+} → {product.quantity} ({reason.name}" + (f" — {payload.reference})" if payload.reference else ")"))  # q3 يوحّد النوع
     db.commit()
     db.refresh(product)

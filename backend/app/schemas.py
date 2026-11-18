@@ -346,6 +346,18 @@ class PurchaseOrderCreate(BaseModel):
     items: List[PurchaseItemIn] = Field(min_length=1)
 
 
+class PurchaseOrderUpdate(BaseModel):
+    """تعديل أمر شراء مسودة — استبدال كامل للبيانات والبنود (لا حركة مخزون قبل الاستلام)."""
+    supplier_id: int
+    warehouse_id: int
+    notes: Optional[str] = None
+    discount_mode: Literal["amount", "percent"] = "amount"
+    discount_value: Decimal = Field(default=Decimal("0"), ge=0)
+    tax_rate: Decimal = Field(default=Decimal("14"), ge=0, le=100)
+    currency_id: Optional[int] = None
+    items: List[PurchaseItemIn] = Field(min_length=1)
+
+
 class PartialReceiveItemIn(BaseModel):
     product_id: int
     quantity: float = Field(gt=0)
@@ -672,6 +684,57 @@ class InventoryValuationRow(BaseModel):
     sale_value: Decimal
 
 
+class InventoryDetailRow(BaseModel):
+    product_id: int
+    sku: str
+    name: str
+    warehouse_id: int
+    warehouse_name: str
+    quantity: float
+    cost_price: float
+    sale_price: float
+    cost_value: float
+    sale_value: float
+
+
+class SmartAlert(BaseModel):
+    kind: str  # license | cheque_overdue | cheque_due | low_stock | near_low_stock | transfer_transit | transfer_pending | lot_expiry | stale_shift | recurring_journal | journal_approval | backup
+    severity: str  # danger | warn | info
+    title: str
+    detail: Optional[str] = None
+    count: Optional[int] = None
+    link: Optional[str] = None
+
+
+class MrpRow(BaseModel):
+    product_id: int
+    sku: str
+    name: str
+    level: int  # 0 = طلب مباشر · 1+ = مكونات مفجّرة من قوائم المواد
+    gross: float
+    on_hand: float
+    net: float
+    action: str  # produce | purchase | none
+    suggested_qty: float
+    supplier_id: Optional[int] = None
+    supplier_name: Optional[str] = None
+    bom_id: Optional[int] = None
+
+
+class MrpSummary(BaseModel):
+    direct_shortages: int
+    component_shortages: int
+    produce_count: int
+    purchase_count: int
+
+
+class MrpReport(BaseModel):
+    generated_at: datetime
+    include_safety: bool
+    summary: MrpSummary
+    rows: List[MrpRow]
+
+
 class SalesByDay(BaseModel):
     day: str
     orders: int
@@ -831,6 +894,8 @@ class PaymentCreate(BaseModel):
     # ضريبة الخصم والإضافة: سندات الدفع للموردين فقط — المحتجز يُورَّد للمصلحة والنقدية = amount − المحتجز
     withholding_amount: Optional[Decimal] = Field(default=None, ge=0)
     withholding_code_id: Optional[int] = None
+    # مركز التكلفة: يُمرَّر لسطور قيد السند (للحسابات التي تتطلب مركزًا أو للتحليل)
+    cost_center_id: Optional[int] = None
 
     @model_validator(mode="after")
     def _party_shape(self):
@@ -1729,50 +1794,6 @@ class PosPaymentLeg(BaseModel):
     bank_id: Optional[int] = None
 
 
-class PosCheckout(BaseModel):  # type: ignore
-    warehouse_id: int
-    items: List[PosItem] = Field(min_length=1)
-    customer_id: Optional[int] = None  # default: the shared "walk-in" customer
-    rep_id: Optional[int] = None  # مندوب المبيعات المسجل على الفاتورة
-    pay_now: bool = True  # False = sale on the customer's account (needs customer_id)
-    method: PaymentMethod = "cash"
-    amount_paid: Optional[Decimal] = Field(default=None, ge=0)
-    safe_id: Optional[int] = None
-    bank_id: Optional[int] = None
-    payments: Optional[List[PosPaymentLeg]] = Field(default=None, max_length=4,
-        description="دفع مقسّم: مجموع الأسطر = المدفوع. إن حُدد تتجاهل method/amount_paid/safe/bank المفردة")
-    tax_rate: Decimal = Field(default=Decimal("0"), ge=0, le=100, description="ضريبة القيمة المضافة %")
-    notes: Optional[str] = None
-
-
-class PosReceiptLine(BaseModel):
-    name: str
-    sku: str
-    quantity: float
-    unit_price: Decimal
-    total: Decimal
-
-
-class PosReceipt(BaseModel):  # type: ignore
-    order_id: int
-    payment_id: Optional[int]
-    total: Decimal
-    paid: bool
-    customer_name: str
-    method: Optional[str]
-    created_at: datetime
-    cashier: str
-    lines: List[PosReceiptLine]
-
-
-class PosInfo(BaseModel):
-    company_name: str
-    company_phone: str
-    company_address: str
-    currency: str
-
-
-# ---------- Point of sale ----------
 class PosCheckout(BaseModel):
     warehouse_id: int
     customer_id: Optional[int] = Field(default=None, description="Omit for a walk-in cash customer (must pay in full).")
@@ -1785,6 +1806,7 @@ class PosCheckout(BaseModel):
     tax_rate: Decimal = Field(default=Decimal("0"), ge=0, le=100, description="ضريبة القيمة المضافة %")
     payments: Optional[List[PosPaymentLeg]] = Field(default=None, max_length=4,
         description="دفع مقسّم: مجموع الأسطر = المدفوع (تتجاهل method/amount_paid/safe/bank المفردة)")
+    cost_center_id: Optional[int] = Field(default=None, description="مركز التكلفة — يُمرَّر لقيود البيع والـ COGS والصندوق.")
     notes: Optional[str] = None
 
 
@@ -1815,6 +1837,17 @@ class ReturnCreate(BaseModel):
     items: List[ReturnItemIn] = Field(min_length=1)
     refund_amount: Decimal = Field(default=Decimal("0"), ge=0, description="Cash exchanged now; the rest changes the balance.")
     method: PaymentMethod = "cash"
+    notes: Optional[str] = None
+
+
+class PurchaseReturnLineQty(BaseModel):
+    return_item_id: int
+    quantity: float = Field(gt=0)
+
+
+class PurchaseReturnUpdate(BaseModel):
+    """تعديل مرتجع شراء: كميات بنوده وملاحظاته فقط — الأسعار من بنود الأمر الأصلي لا تُمس."""
+    items: List[PurchaseReturnLineQty] = Field(min_length=1)
     notes: Optional[str] = None
 
 
@@ -2783,6 +2816,14 @@ class HrPayrollRunPost(BaseModel):
     note: Optional[str] = None
 
 
+class HrPayrollRunPay(BaseModel):
+    """صرف مسير مُرحَّل نقديًا: خزينة أو بنك — القيد يقفل رواتب مستحقة 2140."""
+    safe_id: Optional[int] = None
+    bank_id: Optional[int] = None
+    paid_on: Optional[date] = None
+    note: Optional[str] = None
+
+
 class HrPayrollRunOut(ORMModel):
     id: int
     company_id: int
@@ -2797,6 +2838,8 @@ class HrPayrollRunOut(ORMModel):
     journal_entry_id: Optional[int] = None
     posted_at: Optional[datetime] = None
     created_at: datetime
+    # سند الصرف (مشتق من وجود سند غير ملغي بمرجع HRPAY-{run_id}) — attribute عابر تضبطه نقاط النهاية
+    paid_payment_id: Optional[int] = None
 
 
 class HrPayslipLineOut(ORMModel):

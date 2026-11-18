@@ -54,6 +54,7 @@ CATALOG: Dict[str, dict] = {
             "return": ("مرتجعات البيع", [
                 ("view", "عرض مرتجعات البيع", False, False),
                 ("create", "إنشاء مرتجع بيع", False, False),
+                ("pdf", "طباعة مرتجع بيع", False, False),
             ]),
             "customer": ("العملاء", [
                 ("view", "عرض العملاء", False, False),
@@ -87,6 +88,8 @@ CATALOG: Dict[str, dict] = {
             "order": ("أوامر الشراء", [
                 ("view", "عرض أوامر الشراء", False, False),
                 ("create", "إنشاء أمر شراء", False, False),
+                ("update", "تعديل أمر شراء", False, False),
+                ("delete", "حذف أمر شراء", False, False),
                 ("cancel", "إلغاء أمر شراء", False, False),
                 ("receive", "استلام أمر شراء", False, False),
                 ("over_receive", "استلام أكثر من الكمية المطلوبة", True, False),
@@ -96,6 +99,9 @@ CATALOG: Dict[str, dict] = {
             "return": ("مرتجعات الشراء", [
                 ("view", "عرض مرتجعات الشراء", False, False),
                 ("create", "إنشاء مرتجع شراء", False, False),
+                ("update", "تعديل مرتجع شراء", False, False),
+                ("delete", "حذف مرتجع شراء", False, False),
+                ("pdf", "طباعة مرتجع شراء", False, False),
             ]),
             "supplier": ("الموردون", [
                 ("view", "عرض الموردين", False, False),

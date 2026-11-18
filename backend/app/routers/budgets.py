@@ -4,7 +4,7 @@
 عزل الشركات تلقائي عبر جلسة القاعدة، وكل المسارات خلف بوابة صلاحيات مغلقة."""
 from datetime import datetime, timezone
 from decimal import Decimal
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from fastapi.responses import Response as FastResponse
@@ -13,6 +13,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from .. import exports, models
+from ..audit import audit
 from ..database import get_db
 from ..deps import get_current_user, require_manager
 
@@ -50,6 +51,11 @@ class BudgetCreate(BaseModel):
 class BudgetUpdate(BaseModel):
     name: Optional[str] = None
     lines: Optional[List[BudgetLineIn]] = None
+
+
+class BudgetSettingsIn(BaseModel):
+    """وضع تنفيذ الموازنة: off (تقرير فقط) | warn (تحذير والترحيل يتم) | hard (منع التجاوز)."""
+    mode: Literal["off", "warn", "hard"]
 
 
 def _validate_lines(db: Session, company_id: int, lines: List[BudgetLineIn]) -> None:
@@ -127,6 +133,28 @@ def create_budget(payload: BudgetCreate, db: Session = Depends(get_db), user: mo
     db.commit()
     db.refresh(budget)
     return {"id": budget.id, "year": budget.year, "name": budget.name, "lines_count": len(payload.lines)}
+
+
+@router.put("/settings", response_model=BudgetSettingsIn)
+def set_budget_enforcement(payload: BudgetSettingsIn, db: Session = Depends(get_db), user: models.User = Depends(require_manager)):
+    """ضبط تنفيذ الموازنة للشركة: off = تقرير فقط (الافتراضي) · warn = تحذير · hard = منع التجاوز.
+
+    مسار حرفي (قبل /{budget_id}) — يشترط التسجيل قبله في ترتيب الراوتر."""
+    company_id = db.info["company_id"]
+    company = db.get(models.Company, company_id)
+    if company is None:
+        raise HTTPException(404, "الشركة غير موجودة")
+    company.budget_enforcement = payload.mode
+    audit(db, user, "update", "budget_settings", None, f"تنفيذ الموازنة: {payload.mode}")
+    db.commit()
+    return BudgetSettingsIn(mode=payload.mode)
+
+
+@router.get("/settings", response_model=BudgetSettingsIn)
+def get_budget_enforcement(db: Session = Depends(get_db), _: models.User = Depends(get_current_user)):
+    """الوضع الحالي لتنفيذ الموازنة."""
+    row = db.query(models.Company.budget_enforcement).filter(models.Company.id == db.info["company_id"]).scalar()
+    return BudgetSettingsIn(mode=row or "off")
 
 
 @router.get("/{budget_id}")

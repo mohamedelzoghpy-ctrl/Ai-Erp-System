@@ -104,7 +104,9 @@ def test_full_tenant_isolation_matrix(env):
     assert b.delete(f"/reps/{rep['id']}").status_code == 404
 
     # حركات ب على كياناتها لا تمس أ: ب تنشئ صنفاً — أ لا تراه
-    b_product = b.post("/products", json={"sku": "B-1", "name": "صنف ب", "sale_price": "8", "cost_price": "4", "quantity": 3, "warehouse_id": b.get("/warehouses").json()[0]["id"]}).json()
+    # (الكمية صفر: الرصيد الافتتاحي يُرحَّل قيدًا افتتاحيًا على دفاتر ب نفسها منذ تدقيق 2026-11-18،
+    #  وفحص العزل هنا عن قيد أ — لا عن أرصدة ب الذاتية)
+    b_product = b.post("/products", json={"sku": "B-1", "name": "صنف ب", "sale_price": "8", "cost_price": "4", "quantity": 0, "warehouse_id": b.get("/warehouses").json()[0]["id"]}).json()
     assert all(p["id"] != b_product["id"] for p in a.get("/products").json())
 
     # شجرة الحسابات منفصلة: قيد أ لم يمس أرصدة ب (ب سليمة صفر)

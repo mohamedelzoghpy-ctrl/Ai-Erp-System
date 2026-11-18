@@ -28,6 +28,7 @@ from ..stock import dec, move_stock, q3
 boms = APIRouter(prefix="/boms", tags=["manufacturing"], dependencies=[Depends(get_current_user)])
 production_orders = APIRouter(prefix="/production-orders", tags=["manufacturing"], dependencies=[Depends(get_current_user)])
 work_centers = APIRouter(prefix="/work-centers", tags=["manufacturing"], dependencies=[Depends(get_current_user)])
+mrp = APIRouter(prefix="/mrp", tags=["manufacturing"], dependencies=[Depends(get_current_user)])
 
 WIP_CODE = "1130"       # إنتاج تحت التشغيل
 INVENTORY_CODE = "1101"  # المخزون
@@ -2415,7 +2416,7 @@ th{{background:#e2e8f0}}
 <span>إجمالي التكلفة: <b>{_total_cost(po):.2f} ج.م</b></span>
 </div>
 {('<p style="font-size:13px"><b>ملاحظات:</b> ' + esc(po.notes).replace(chr(10), '<br>') + '</p>') if po.notes else ''}
-<script>window.onload=function(){{window.print()}}</script>
+<script>window.onload=function(){{window.printed=true;window.print()}}</script>
 </body></html>"""
     return Response(content=html, media_type="text/html; charset=utf-8")
 
@@ -2696,3 +2697,128 @@ def lines_oee(
             open_downtimes=sum((1 for r in dts if r.ended_at is None), 0),
         ))
     return out
+
+
+# ==== تخطيط احتياجات المواد (MRP): طلب مؤكد − متاح → تفجير قوائم المواد → مقترحات إنتاج/شراء ====
+@mrp.get("", response_model=schemas.MrpReport)
+def mrp_plan(
+    include_safety: bool = False,
+    db: Session = Depends(get_db),
+    _: models.User = Depends(require_manager),
+):
+    """الطلب = الكميات غير المسلّمة من أوامر البيع المؤكدة. النقص الصافي يُفجَّر عبر قوائم المواد
+    (BOM) متعدد المستويات حتى عمق 6 مع حماية من الدوران — صنف له BOM ⇒ مقترح إنتاج، غير ذلك ⇒ مقترح شراء للمورد."""
+    company_id = db.info["company_id"]
+    MAX_LEVEL = 6
+
+    # 1) الطلب الإجمالي: أوامر بيع مؤكدة — الكمية غير المسلّمة فقط
+    demand_rows = (
+        db.query(
+            models.SalesOrderItem.product_id,
+            models.SalesOrderItem.quantity,
+            models.SalesOrderItem.delivered_quantity,
+        )
+        .join(models.SalesOrder, models.SalesOrder.id == models.SalesOrderItem.order_id)
+        .filter(models.SalesOrder.company_id == company_id, models.SalesOrder.status == "confirmed")
+        .all()
+    )
+    demand: dict[int, float] = {}
+    for pid, qty, delivered in demand_rows:
+        pending = float(qty) - float(delivered)
+        if pending > 0:
+            demand[pid] = demand.get(pid, 0.0) + pending
+
+    # 2) الأصناف النشطة: المتاح + حد الطلب + المورد
+    sup_names = {s.id: s.name for s in db.query(models.Supplier).filter(models.Supplier.company_id == company_id).all()}
+    prods = db.query(models.Product).filter(models.Product.company_id == company_id, models.Product.is_active.is_(True)).all()
+    info = {
+        p.id: {
+            "sku": p.sku,
+            "name": p.name,
+            "on_hand": float(p.quantity or 0),
+            "reorder": float(p.reorder_level or 0),
+            "supplier_id": p.supplier_id,
+        }
+        for p in prods
+    }
+
+    # 3) قوائم المواد النشطة (أحدث إصدار لكل منتج) + مكوناتها
+    boms = (
+        db.query(models.Bom)
+        .filter(models.Bom.company_id == company_id, models.Bom.is_active.is_(True))
+        .order_by(models.Bom.id.desc())
+        .all()
+    )
+    bom_by_product: dict[int, models.Bom] = {}
+    for b in boms:
+        bom_by_product.setdefault(b.product_id, b)
+    bom_items: dict[int, list[models.BomItem]] = {}
+    if bom_by_product:
+        for it in (
+            db.query(models.BomItem)
+            .filter(models.BomItem.company_id == company_id, models.BomItem.bom_id.in_([b.id for b in bom_by_product.values()]))
+            .all()
+        ):
+            bom_items.setdefault(it.bom_id, []).append(it)
+
+    # 4) التفجير: صافي الاحتياج يخصم من المتاح، ويُفجَّر للمكونات عند وجود BOM
+    on_hand = {pid: v["on_hand"] for pid, v in info.items()}
+    rows_by_key: dict[tuple[int, int], schemas.MrpRow] = {}
+
+    def process(pid: int, gross: float, level: int, path: frozenset) -> None:
+        if level > MAX_LEVEL or pid in path or pid not in info or gross <= 0:
+            return
+        path = path | {pid}
+        rec = info[pid]
+        available = on_hand.get(pid, 0.0)
+        on_hand[pid] = available - gross
+        net = max(0.0, gross - available)
+        bom = bom_by_product.get(pid)
+        action = "produce" if (net > 0 and bom) else ("purchase" if net > 0 else "none")
+        key = (pid, level)
+        existing = rows_by_key.get(key)
+        if existing is not None:
+            existing.gross = round(existing.gross + gross, 3)
+            existing.net = round(existing.net + net, 3)
+            existing.suggested_qty = existing.net
+            if action == "produce":
+                existing.action = "produce"
+                existing.bom_id = bom.id if bom else None
+                existing.supplier_id = None
+                existing.supplier_name = None
+            return
+        row = schemas.MrpRow(
+            product_id=pid,
+            sku=rec["sku"],
+            name=rec["name"],
+            level=level,
+            gross=round(gross, 3),
+            on_hand=round(available, 3),
+            net=round(net, 3),
+            action=action,
+            suggested_qty=round(net, 3),
+            supplier_id=rec["supplier_id"] if action == "purchase" else None,
+            supplier_name=sup_names.get(rec["supplier_id"]) if (action == "purchase" and rec["supplier_id"]) else None,
+            bom_id=bom.id if bom else None,
+        )
+        rows_by_key[key] = row
+        if net > 0 and bom:
+            batches = net / float(bom.output_qty or 1)
+            for it in bom_items.get(bom.id, []):
+                comp_gross = batches * float(it.qty_per_output) * (1 + float(it.scrap_pct or 0) / 100.0)
+                process(it.component_id, comp_gross, level + 1, path)
+
+    for pid, gross in list(demand.items()):
+        # خيار الأمان: ضم حد إعادة الطلب إلى الطلب المباشر كرصيد احتياطي مستهدف
+        safety = info[pid]["reorder"] if (include_safety and pid in info) else 0.0
+        process(pid, gross + safety, 0, frozenset())
+
+    rows = list(rows_by_key.values())
+    rows.sort(key=lambda r: (r.level, -r.net))
+    summary = schemas.MrpSummary(
+        direct_shortages=sum(1 for r in rows if r.level == 0 and r.net > 0),
+        component_shortages=sum(1 for r in rows if r.level > 0 and r.net > 0),
+        produce_count=sum(1 for r in rows if r.action == "produce"),
+        purchase_count=sum(1 for r in rows if r.action == "purchase"),
+    )
+    return schemas.MrpReport(generated_at=datetime.now(timezone.utc), include_safety=include_safety, summary=summary, rows=rows)
