@@ -108,6 +108,8 @@ ROUTE_RULES: List[RouteRule] = [
     _rule("GET", "/boms/{bom_id}/cost-rollup", "manufacturing.bom.view"),
     _rule("PATCH", "/boms/{bom_id}", "manufacturing.bom.update"),
     _rule("DELETE", "/boms/{bom_id}", "manufacturing.bom.delete"),
+    # تخطيط الاحتياجات MRP — نفس صلاحية قائمة المواد (الواجهة تقيّد القائمة بها)
+    _rule("GET", "/mrp", "manufacturing.bom.view"),
     # ---------- شجرة الحسابات ----------
     _rule("GET", "/chart-of-accounts", "accounting.account.view"),
     _rule("POST", "/chart-of-accounts", "accounting.account.create"),
@@ -499,13 +501,19 @@ ROUTE_RULES: List[RouteRule] = [
     _rule("GET", "/purchase-orders/{order_id}/pdf", "purchasing.order.pdf"),
     _rule("POST", "/purchase-orders/{order_id}/receive", "purchasing.order.receive"),
     _rule("POST", "/purchase-orders/{order_id}/receive-partial", "purchasing.order.receive"),
+    _rule("PUT", "/purchase-orders/{order_id}", "purchasing.order.update"),
+    _rule("DELETE", "/purchase-orders/{order_id}", "purchasing.order.delete"),
     _rule("GET", "/purchase-orders/{order_id}/xlsx", "purchasing.order.export"),
     # ---------- مرتجعات الشراء ----------
     _rule("GET", "/purchase-returns", "purchasing.return.view"),
     _rule("POST", "/purchase-returns", "purchasing.return.create"),
     _rule("GET", "/purchase-returns/{return_id}", "purchasing.return.view"),
+    _rule("PUT", "/purchase-returns/{return_id}", "purchasing.return.update"),
+    _rule("DELETE", "/purchase-returns/{return_id}", "purchasing.return.delete"),
+    _rule("GET", "/purchase-returns/{return_id}/pdf", "purchasing.return.pdf"),
     # ---------- التقارير ----------
     _rule("GET", "/reports/dashboard", "reports.dashboard.view"),
+    _rule("GET", "/reports/dashboard/alerts", "reports.dashboard.view"),
     _rule("GET", "/reports/financial/balance-sheet", "reports.financial.balance_sheet"),
     _rule("GET", "/reports/financial/profit-loss", "reports.financial.profit_loss"),
     _rule("GET", "/reports/financial/cash-flow-forecast", "reports.financial.profit_loss"),
@@ -528,6 +536,7 @@ ROUTE_RULES: List[RouteRule] = [
     _rule("GET", "/reports/financial/cash-flow", "reports.financial.balance_sheet"),
     _rule("GET", "/reports/financial/cash-flow/xlsx", "reports.financial.balance_sheet"),
     _rule("GET", "/reports/inventory-valuation", "reports.inventory.valuation"),
+    _rule("GET", "/reports/inventory-valuation/detail", "reports.inventory.valuation"),
     _rule("GET", "/reports/inventory-valuation/xlsx", "reports.inventory.valuation_export"),
     _rule("GET", "/reports/low-stock", "reports.inventory.low_stock"),
     _rule("GET", "/reports/reorder-forecast", "reports.inventory.low_stock"),
@@ -632,6 +641,7 @@ ROUTE_RULES: List[RouteRule] = [
     _rule("GET", "/sales-returns", "sales.return.view"),
     _rule("POST", "/sales-returns", "sales.return.create"),
     _rule("GET", "/sales-returns/{return_id}", "sales.return.view"),
+    _rule("GET", "/sales-returns/{return_id}/pdf", "sales.return.pdf"),
     # ---------- ورديات الكاشير ----------
     _rule("GET", "/shifts", "sales.shift.view"),
     _rule("GET", "/shifts/current", "sales.shift.view"),
