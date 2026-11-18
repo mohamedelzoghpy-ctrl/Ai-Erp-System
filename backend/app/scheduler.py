@@ -60,18 +60,33 @@ def _run_ops_digest(db, company_id: int) -> bool:
     from datetime import date as _date
 
     from . import models
+    from .exports import LOCAL_TZ
     from .notifications import notify_managers
     from sqlalchemy import func as _func
 
     today = _date.today()
     _now = datetime.now(timezone.utc)
     # مضاد للسبام: ملخص اليوم أُرسل بالفعل لهذه الشركة؟
-    sent_today = (
-        db.query(models.UserNotification.id)
-        .filter(models.UserNotification.kind == "ops_digest", _func.date(models.UserNotification.created_at) == today)
+    # المقارنة بالتاريخ المحلي للإشعار (created_at مخزن UTC — SQLite يعيده naive)
+    # بدل تاريخ UTC — كان يسمح بتكرار الملخص بين 00:00 و02:00 محليًا (تدقيق 2026-11-18)
+    last = (
+        db.query(models.UserNotification.created_at)
+        .filter(
+            models.UserNotification.kind == "ops_digest",
+            models.UserNotification.company_id == company_id,
+        )
+        .order_by(models.UserNotification.created_at.desc())
         .first()
     )
-    if sent_today:
+
+    def _local_date(dt):
+        if dt is None:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(LOCAL_TZ).date()
+
+    if last is not None and _local_date(last[0]) == today:
         return False
 
     lines: list[str] = []

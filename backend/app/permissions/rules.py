@@ -112,6 +112,7 @@ ROUTE_RULES: List[RouteRule] = [
     _rule("GET", "/mrp", "manufacturing.bom.view"),
     _rule("GET", "/mrp/time-phased", "manufacturing.bom.view"),  # MRP الزمني (المرحلة 1)
     _rule("POST", "/production-orders/{order_id}/fg-return", "manufacturing.order.produce"),  # مرتجع تامة الصنع
+    _rule("GET", "/production-orders/{order_id}/variances", "manufacturing.order.view"),  # تفكيك الانحرافات
     # ---------- شجرة الحسابات ----------
     _rule("GET", "/chart-of-accounts", "accounting.account.view"),
     _rule("POST", "/chart-of-accounts", "accounting.account.create"),

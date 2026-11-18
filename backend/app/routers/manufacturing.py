@@ -187,13 +187,17 @@ def _snapshot_items(db: Session, company_id: int, po: models.ProductionOrder, bo
     output_qty = max(dec(bom.output_qty), Decimal("1"))
     for item in bom.items:
         component = db.get(models.Product, item.component_id)
-        std_total += dec(item.qty_per_output) * (1 + dec(item.scrap_pct) / 100) * dec(component.cost_price if component else 0)  # type: ignore[union-attr]
+        comp_cost = dec(component.cost_price if component else 0)
+        # التكلفة القياسية لوحدة المكوّن — أساس تفكيك انحرافات السعر/الاستخدام (تدقيق 2026-11-18)
+        item_std_cost = (dec(item.qty_per_output) * (1 + dec(item.scrap_pct) / 100) * comp_cost).quantize(Decimal("0.0001"))
+        std_total += item_std_cost
         db.add(models.ProductionOrderItem(
             company_id=company_id,  # type: ignore
             order_id=po.id,  # type: ignore
             component_id=item.component_id,  # type: ignore
             qty_per_output=item.qty_per_output,  # type: ignore
             scrap_pct=item.scrap_pct,  # type: ignore
+            std_cost=item_std_cost,  # type: ignore
             operation_seq=item.operation_seq,  # type: ignore
             notes=item.notes,  # type: ignore
         ))
@@ -1834,6 +1838,100 @@ def fg_return(
     db.refresh(po)
     _consumptions_out(po)
     return _po_out(po)
+
+
+@production_orders.get("/{order_id}/variances", response_model=schemas.ProductionVariancesOut)
+def production_variances(
+    order_id: int,
+    db: Session = Depends(get_db),
+    _: models.User = Depends(get_current_user),
+):
+    """تفكيك انحرافات تكلفة أمر التصنيع (المرحلة 1 — خارطة SAP):
+
+    لكل مكوّن في قائمة الأمر: **انحراف الاستخدام** = (الكمية الفعلية − القياسية) × التكلفة
+    القياسية المجمدة، و**انحراف السعر** = الفعلي × (الفعلي − القياسي). المجموع = فعلي − قياسي
+    بالضبط (هوية محاسبية). القياسي = لقطة تكلفة المكوّن وقت إنشاء الأمر (std_cost)؛
+    والأمر القديم بلا لقطة يتحول للسعر الحالي مع توثيق. الاستهلاك خارج القائمة
+    والقيمة المتبقية تُعرض منفصلة. الأجور/الأعباء بلا معيارية في v1 — تُعرض كمصروف.
+    """
+    po = (
+        db.query(models.ProductionOrder)
+        .filter(
+            models.ProductionOrder.id == order_id,
+            models.ProductionOrder.company_id == db.info["company_id"],
+        )
+        .first()
+    )
+    if po is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "أمر التصنيع غير موجود")
+    if po.status == "draft":
+        raise HTTPException(status.HTTP_409_CONFLICT, "لا انحرافات قبل الصرف — ابدأ التشغيل أولًا")
+    produced = dec(po.qty_produced)
+
+    cons_by_comp: dict = {}
+    actual_value_total = Decimal("0")
+    for c in po.consumptions:
+        cons_by_comp.setdefault(c.component_id, []).append(c)
+        actual_value_total += dec(c.qty) * dec(c.unit_cost)
+
+    lines: list = []
+    std_total = Decimal("0")
+    actual_total = Decimal("0")
+    unplanned_value = Decimal("0")
+    seen = set()
+    for snap in po.item_snapshots:
+        seen.add(snap.component_id)
+        comp = db.get(models.Product, snap.component_id)
+        # القياسي: لقطة الإنشاء؛ القديم بلا لقطة يتحول للسعر الحالي (موثق)
+        std_unit = dec(snap.std_cost) if snap.std_cost is not None else dec(comp.cost_price if comp else 0)
+        std_qty = (dec(snap.qty_per_output) * (1 + dec(snap.scrap_pct) / 100) * produced).quantize(Decimal("0.001"))
+        rows = cons_by_comp.get(snap.component_id, [])
+        actual_qty = sum((dec(c.qty) for c in rows), Decimal("0"))
+        actual_value = sum((dec(c.qty) * dec(c.unit_cost) for c in rows), Decimal("0"))
+        actual_unit = (actual_value / actual_qty).quantize(Decimal("0.0001")) if actual_qty else Decimal("0")
+        usage_var = ((actual_qty - std_qty) * std_unit).quantize(Decimal("0.01"))
+        price_var = (actual_value - actual_qty * std_unit).quantize(Decimal("0.01"))
+        std_value = (std_qty * std_unit).quantize(Decimal("0.01"))
+        std_total += std_value
+        actual_total += actual_value
+        lines.append(schemas.ProductionVarianceLine(
+            component_id=snap.component_id,
+            sku=comp.sku if comp else None,
+            name=comp.name if comp else None,
+            std_qty=std_qty, actual_qty=actual_qty,
+            std_unit_cost=std_unit, actual_unit_cost=actual_unit,
+            usage_variance=usage_var, price_variance=price_var,
+            total_variance=(usage_var + price_var),
+            planned_in_bom=True,
+        ))
+    # استهلاك لمكونات خارج قائمة الأمر (بدائل مضافة/تسويات) — بلا قياسي
+    for comp_id, rows in cons_by_comp.items():
+        if comp_id in seen:
+            continue
+        value = sum((dec(c.qty) * dec(c.unit_cost) for c in rows), Decimal("0"))
+        unplanned_value += value
+        actual_total += value
+        comp = db.get(models.Product, comp_id)
+        lines.append(schemas.ProductionVarianceLine(
+            component_id=comp_id,
+            sku=comp.sku if comp else None,
+            name=comp.name if comp else None,
+            std_qty=Decimal("0"), actual_qty=sum((dec(c.qty) for c in rows), Decimal("0")),
+            std_unit_cost=Decimal("0"), actual_unit_cost=(value / sum((dec(c.qty) for c in rows), Decimal("0"))).quantize(Decimal("0.0001")) if sum((dec(c.qty) for c in rows), Decimal("0")) else Decimal("0"),
+            usage_variance=Decimal("0"), price_variance=value,
+            total_variance=value,
+            planned_in_bom=False,
+        ))
+    costs_spend = _costs_total(po)
+    actual_total += costs_spend
+    total_variance = (actual_total - std_total).quantize(Decimal("0.01"))
+    lines.sort(key=lambda l: l.total_variance, reverse=True)
+    return schemas.ProductionVariancesOut(
+        order_id=po.id, code=po.code, status=po.status,  # type: ignore[union-attr]
+        produced_qty=produced, std_unit_cost=po.std_unit_cost,
+        lines=lines, unplanned_value=unplanned_value, costs_spend=costs_spend,
+        std_total=std_total, actual_total=actual_total, total_variance=total_variance,
+    )
 
 
 @production_orders.post("/{order_id}/batches/{batch_id}/qc", response_model=schemas.ProductionOrderOut)

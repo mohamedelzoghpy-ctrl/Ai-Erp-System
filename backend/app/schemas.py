@@ -1133,6 +1133,35 @@ class ProductionOrderCreate(BaseModel):
     notes: Optional[str] = None
 
 
+class ProductionVarianceLine(BaseModel):
+    """سطر انحرافات مكوّن: الاستخدام (كمية) والسعر (تكلفة) — مجموعهما = فعلي − قياسي."""
+    component_id: int
+    sku: Optional[str] = None
+    name: Optional[str] = None
+    std_qty: Decimal  # الكمية القياسية للكمية المنتجة فعلاً
+    actual_qty: Decimal
+    std_unit_cost: Decimal
+    actual_unit_cost: Decimal
+    usage_variance: Decimal  # (فعلي − قياسي) × القياسي — موجب = استهلاك زائد
+    price_variance: Decimal  # فعلي × (الفعلي − القياسي) — موجب = تكلفة أعلى
+    total_variance: Decimal
+    planned_in_bom: bool = True
+
+
+class ProductionVariancesOut(BaseModel):
+    order_id: int
+    code: str
+    status: str
+    produced_qty: Decimal
+    std_unit_cost: Optional[Decimal] = None
+    lines: List[ProductionVarianceLine]
+    unplanned_value: Decimal  # استهلاك لمكونات خارج قائمة الأمر (بدائل/تسويات)
+    costs_spend: Decimal  # أجور/أعباء/خارجي مضافة (لا معيارية لها في v1)
+    std_total: Decimal
+    actual_total: Decimal
+    total_variance: Decimal
+
+
 class ProductionFgReturnIn(BaseModel):
     """مرتجع تامة الصنع: كمية منتجة تعود WIP لإعادة الشغل (Dr WIP / Cr المخزون)."""
     qty: float = Field(gt=0)

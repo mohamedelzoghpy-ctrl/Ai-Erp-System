@@ -971,6 +971,8 @@ class ProductionOrderItem(TenantOwned, Base):
     component_id = Column(Integer, ForeignKey("products.id"), nullable=False, index=True)
     qty_per_output = Column(Numeric(12, 3), nullable=False)
     scrap_pct = Column(Numeric(5, 2), nullable=False, default=0, server_default="0")
+    # التكلفة القياسية للوحدة المكوّنة وقت إنشاء الأمر — أساس تفكيك انحرافات (سعر/استخدام)
+    std_cost = Column(Numeric(14, 4), nullable=True)  # NULL = أوامر قديمة قبل التدقيق
     operation_seq = Column(Integer, nullable=True)
     notes = Column(String(200), nullable=True)
 
