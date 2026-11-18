@@ -16,7 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .. import models, schemas, stock
-from ..accounting import AccountingEngine, link_party_coa, seed_default_coa
+from ..accounting import AccountingEngine, link_party_coa, local_today, seed_default_coa
 from ..audit import audit
 from ..codegen import unique_code
 from ..database import get_db
@@ -757,6 +757,7 @@ def list_production_orders(
     scheduled_from: Optional[date] = Query(None, description="جدولة من تاريخ"),
     scheduled_to: Optional[date] = Query(None, description="جدولة إلى تاريخ"),
     line_id: Optional[int] = Query(None, description="خط إنتاج محدد"),
+    sort: Optional[str] = Query(None, pattern="^(priority|recent)$", description="الترتيب: priority (الأعلى أولوية أولًا) أو recent (الافتراضي)"),
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=1000),
     db: Session = Depends(get_db),
@@ -782,7 +783,11 @@ def list_production_orders(
         q = q.outerjoin(models.Product, models.ProductionOrder.product_id == models.Product.id).filter(
             models.ProductionOrder.code.ilike(term) | models.Product.name.ilike(term)
         )
-    rows = paginate(q, response, skip, limit, models.ProductionOrder.id.desc())
+    if sort == "priority":
+        # أولوية الجدولة: 1 أعلى — ثم الأحدث (قوائم التشغيل)
+        rows = paginate(q, response, skip, limit, models.ProductionOrder.priority.asc(), models.ProductionOrder.id.desc())
+    else:
+        rows = paginate(q, response, skip, limit, models.ProductionOrder.id.desc())
     # الدقائق المقدرة لكل أمر (Σ دقائق المراحل × الكمية المخططة) — استعلام واحد بدل N+1.
     ids = [po.id for po in rows]
     minutes_map: dict = {}
@@ -915,6 +920,7 @@ def create_production_order(
         production_line_id=payload.production_line_id,  # type: ignore
         sales_order_id=payload.sales_order_id,  # type: ignore
         cost_center_id=cost_center_id,  # type: ignore
+        priority=payload.priority,  # type: ignore
         scheduled_date=payload.scheduled_date,  # type: ignore
         notes=payload.notes,  # type: ignore
         created_by=user.id,  # type: ignore
@@ -1751,6 +1757,79 @@ def close_production_order(
     po.status = "completed"  # type: ignore
     po.completed_at = datetime.now(timezone.utc)  # type: ignore
     audit(db, user, "update", "production_order", po, f"إنهاء {po.code} — فروق {variance}")
+    db.commit()
+    db.refresh(po)
+    _consumptions_out(po)
+    return _po_out(po)
+
+
+@production_orders.post("/{order_id}/fg-return", response_model=schemas.ProductionOrderOut)
+def fg_return(
+    order_id: int,
+    payload: schemas.ProductionFgReturnIn,
+    db: Session = Depends(get_db),
+    user: models.User = Depends(require_manager),
+):
+    """مرتجع تامة الصنع (إعادة شغل): كمية منتجة تعود WIP — Dr WIP / Cr المخزون
+    بمتوسط تكلفة المنتج الحالي، وخصم لوط الدفعة المرجع منها، وتُعيد الأمر
+    لـ«قيد التنفيذ» إن كان مكتملاً (تدقيق 2026-11-18: المرتجعات كانت غائبة)."""
+    import os as _os
+    po = _locked_po_or_404(db, order_id)
+    if po.status not in ("in_progress", "completed"):
+        raise HTTPException(status.HTTP_409_CONFLICT, "المرتجع متاح لأوامر قيد التنفيذ أو المكتملة فقط")
+    qty = q3(payload.qty)
+    produced = dec(po.qty_produced)
+    if qty > produced:
+        raise HTTPException(422, f"المرتجع أكبر من المنتج ({q3(produced)})")
+
+    company_id = db.info["company_id"]
+    product = db.query(models.Product).filter(models.Product.id == po.product_id).with_for_update().first()
+    if product is None:
+        raise HTTPException(422, "المنتج النهائي غير موجود")
+    cost = (dec(product.cost_price) * qty).quantize(Decimal("0.01"))
+    if cost <= 0:
+        raise HTTPException(422, "تكلفة المنتج صفر — لا مرتجع بلا قيمة، صحّح تكلفة المنتج أولًا")
+
+    # خصم من مخزن الناتج (move_stock يمنع السالب) — السبب يوثق بالحركة
+    move_stock(db, product, po.output_warehouse_id, -qty, "production_fg_return", reference=po.code,
+               reason_note=(payload.reason or "")[:200] or None)
+    # خصم لوط الدفعة: المحدد بالمرجع أو آخر دفعة منتجة ذات رصيد — إعادة الشغل تستلم لوطًا جديدًا
+    lot_q = (
+        db.query(models.StockLot)
+        .filter(
+            models.StockLot.company_id == company_id,
+            models.StockLot.product_id == po.product_id,
+            models.StockLot.warehouse_id == po.output_warehouse_id,
+            models.StockLot.source == "production",
+        )
+    )
+    target_lot = (
+        lot_q.filter(models.StockLot.lot_code == payload.batch_no).first()
+        if payload.batch_no
+        else lot_q.filter(models.StockLot.qty_remaining > 0).order_by(models.StockLot.id.desc()).first()
+    )
+    if target_lot is not None:
+        target_lot.qty_remaining = max(Decimal("0"), Decimal(str(target_lot.qty_remaining or 0)) - qty)  # type: ignore
+
+    _wip, inventory_acc, _scrap, _var = _mfg_accounts(db, company_id)
+    AccountingEngine.create_entry(
+        db=db,
+        company_id=company_id,
+        user_id=user.id,
+        description=f"Production Order {po.code}: مرتجع تامة الصنع {q3(qty)}" + (f" — {payload.reason}" if payload.reason else ""),
+        items=_stamped(
+            [
+                {"account_id": _wip, "debit": cost, "credit": 0},
+                {"account_id": inventory_acc, "debit": 0, "credit": cost},
+            ],
+            po,
+        ),
+        reference=po.code,
+    )
+    po.qty_produced = produced - qty  # type: ignore[assignment]
+    if po.status == "completed" and dec(po.qty_produced) + dec(po.qty_scrapped) < dec(po.qty_planned):  # type: ignore[operator]
+        po.status = "in_progress"  # type: ignore[assignment]  # إعادة الشغل تُعيد الأمر للتنفيذ
+    audit(db, user, "fg_return", "production_order", po, f"مرتجع تامة الصنع {q3(qty)} — قيمة {cost}" + (f" · {payload.reason}" if payload.reason else ""))
     db.commit()
     db.refresh(po)
     _consumptions_out(po)
@@ -2948,3 +3027,150 @@ def mrp_plan(
         purchase_count=sum(1 for r in rows if r.action == "purchase"),
     )
     return schemas.MrpReport(generated_at=datetime.now(timezone.utc), include_safety=include_safety, summary=summary, rows=rows)
+
+
+@mrp.get("/time-phased", response_model=schemas.MrpTimePhasedReport)
+def mrp_time_phased(
+    horizon_days: int = Query(60, ge=7, le=365, description="أفق التقرير بالأيام من اليوم"),
+    db: Session = Depends(get_db),
+    _: models.User = Depends(require_manager),
+):
+    """MRP زمني (المرحلة 1 — خارطة SAP): صافي الاحتياجات مربوط بتواريخ —
+
+    الطلب من أوامر البيع المؤكدة بتاريخ حاجة العميل (`required_date`، الافتراضي اليوم)،
+    وترتيب التوريد/الإنتاج = تاريخ الحاجة **− زمن التسليم** لكل صنف، والأرضية
+    `min_order_qty` ترفع الكمية المقترحة، والدلاء أسبوعية (بداية الاثنين) للجدولة.
+    القيد مع safety في /mrp القديم غير مشمول — التقريران متكاملان: /mrp للفجوة
+    الكلية، /mrp/time-phased للجدولة بالتواريخ.
+    """
+    company_id = db.info["company_id"]
+    MAX_LEVEL = 6
+    today = local_today()
+
+    # 1) الطلب المؤرخ: أوامر بيع مؤكدة غير مسلّمة — بتاريخ حاجة العميل
+    demand_rows = (
+        db.query(
+            models.SalesOrderItem.product_id,
+            models.SalesOrderItem.quantity,
+            models.SalesOrderItem.delivered_quantity,
+            models.SalesOrder.required_date,
+            models.SalesOrder.created_at,
+        )
+        .join(models.SalesOrder, models.SalesOrder.id == models.SalesOrderItem.order_id)
+        .filter(models.SalesOrder.company_id == company_id, models.SalesOrder.status == "confirmed")
+        .all()
+    )
+    demand: dict[tuple[int, date], float] = {}
+    for pid, qty, delivered, req_date, created_at in demand_rows:
+        pending = float(qty) - float(delivered)
+        if pending <= 0:
+            continue
+        need_by = req_date or (created_at.date() if created_at else today)
+        if need_by < today:
+            need_by = today  # متأخر عن الأفق → يُجدول اليوم (الأولوية القصوى)
+        key = (pid, need_by)
+        demand[key] = demand.get(key, 0.0) + pending
+
+    # 2) بيانات الأصناف: متاح + زمن تسليم + أرضية كمية + مورد
+    sup_names = {s.id: s.name for s in db.query(models.Supplier).filter(models.Supplier.company_id == company_id).all()}
+    prods = db.query(models.Product).filter(models.Product.company_id == company_id, models.Product.is_active.is_(True)).all()
+    info = {
+        p.id: {
+            "sku": p.sku, "name": p.name, "on_hand": float(p.quantity or 0),
+            "supplier_id": p.supplier_id, "lead": int(p.lead_time_days or 0),
+            "floor": float(p.min_order_qty or 0),
+        }
+        for p in prods
+    }
+
+    # 3) قوائم المواد النشطة
+    boms = (
+        db.query(models.Bom)
+        .filter(models.Bom.company_id == company_id, models.Bom.is_active.is_(True))
+        .order_by(models.Bom.id.desc())
+        .all()
+    )
+    bom_by_product: dict[int, models.Bom] = {}
+    for b in boms:
+        bom_by_product.setdefault(b.product_id, b)
+    bom_items: dict[int, list[models.BomItem]] = {}
+    if bom_by_product:
+        for it in (
+            db.query(models.BomItem)
+            .filter(models.BomItem.company_id == company_id, models.BomItem.bom_id.in_([b.id for b in bom_by_product.values()]))
+            .all()
+        ):
+            bom_items.setdefault(it.bom_id, []).append(it)
+
+    def _week_start(d: date) -> date:
+        return d - timedelta(days=d.weekday())  # بداية الأسبوع (الاثنين)
+
+    # 4) التفجير المؤرخ: صافي بعد المتاح المشترك، بأرضية الكمية، والإزاحة بزمن التسليم
+    on_hand = {pid: v["on_hand"] for pid, v in info.items()}
+    rows_by_key: dict[tuple[int, date], schemas.MrpTimeBucketRow] = {}
+
+    def process(pid: int, gross: float, need_by: date, level: int, path: frozenset) -> None:
+        if level > MAX_LEVEL or pid in path or pid not in info or gross <= 0:
+            return
+        path = path | {pid}
+        rec = info[pid]
+        available = on_hand.get(pid, 0.0)
+        on_hand[pid] = available - gross
+        net = max(0.0, gross - available)
+        # أرضية الكمية ترفع كمية الطلب المرتبة (suggested) — الصافي يظل المتطلب الحقيقي
+        sugg = max(net, rec["floor"]) if net > 0 else 0.0
+        bom = bom_by_product.get(pid)
+        action = "produce" if (sugg > 0 and bom) else ("purchase" if sugg > 0 else "none")
+        lead = rec["lead"]
+        order_by = need_by - timedelta(days=lead)
+        if order_by < today:
+            order_by = today  # متأخر عن الأفق → ابدأ اليوم
+        week = _week_start(max(order_by, today))
+        key = (pid, week)
+        existing = rows_by_key.get(key)
+        if existing is not None:
+            existing.gross = round(existing.gross + gross, 3)
+            existing.net = round(existing.net + net, 3)
+            existing.suggested_qty = round(max(existing.net, rec["floor"]), 3)
+            if action == "produce":
+                existing.action = "produce"
+                existing.bom_id = bom.id if bom else None
+                existing.supplier_id = None
+                existing.supplier_name = None
+            existing.need_by = min(existing.need_by, need_by)
+            existing.order_by = min(existing.order_by, order_by)
+            return
+        rows_by_key[key] = schemas.MrpTimeBucketRow(
+            product_id=pid, sku=rec["sku"], name=rec["name"], level=level,
+            gross=round(gross, 3), on_hand=round(available, 3), net=round(net, 3),
+            action=action, suggested_qty=round(sugg, 3),
+            need_by=need_by, order_by=order_by, week_start=week,
+            lead_time_days=lead,
+            supplier_id=rec["supplier_id"] if action == "purchase" else None,
+            supplier_name=sup_names.get(rec["supplier_id"]) if (action == "purchase" and rec["supplier_id"]) else None,
+            bom_id=bom.id if bom else None,
+        )
+        if sugg > 0 and bom:
+            batches = sugg / float(bom.output_qty or 1)
+            for it in bom_items.get(bom.id, []):
+                comp_gross = batches * float(it.qty_per_output) * (1 + float(it.scrap_pct or 0) / 100.0)
+                comp_need = max(order_by, today)  # المكوّن يُحتاج عند بدء تشغيل الأب
+                process(it.component_id, comp_gross, comp_need, level + 1, path)
+
+    for (pid, need_by), gross in sorted(demand.items(), key=lambda kv: (kv[0][1], kv[0][0])):
+        process(pid, gross, need_by, 0, frozenset())
+
+    rows = sorted(
+        rows_by_key.values(),
+        key=lambda r: (r.week_start, r.level, -r.net),
+    )
+    # الأفق: أسابيع بعد horizon_days من اليوم تُحذف من التقرير (الطلب الأبعد يظل في /mrp الكلي)
+    horizon_end = today + timedelta(days=horizon_days)
+    rows = [r for r in rows if r.week_start <= horizon_end]
+    summary = schemas.MrpSummary(
+        direct_shortages=sum(1 for r in rows if r.level == 0 and r.net > 0),
+        component_shortages=sum(1 for r in rows if r.level > 0 and r.net > 0),
+        produce_count=sum(1 for r in rows if r.action == "produce"),
+        purchase_count=sum(1 for r in rows if r.action == "purchase"),
+    )
+    return schemas.MrpTimePhasedReport(generated_at=datetime.now(timezone.utc), rows=rows, summary=summary)

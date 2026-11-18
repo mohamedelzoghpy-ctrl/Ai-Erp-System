@@ -296,6 +296,9 @@ class Product(TenantOwned, Base):
     sale_price = Column(Numeric(12, 2), nullable=False, default=0, server_default="0")
     quantity = Column(Numeric(12, 3), nullable=False, default=0, server_default="0")
     reorder_level = Column(Integer, nullable=False, default=0, server_default="0")
+    # التخطيط الزمني (MRP): زمن التسليم بالأيام + أرضية كمية التوريد/الإنتاج
+    lead_time_days = Column(Integer, nullable=False, default=0, server_default="0")
+    min_order_qty = Column(Numeric(12, 3), nullable=False, default=0, server_default="0")
     # وحدة التعبئة: 1 كرتون = pack_qty قطعة (البيع والتخزين بالقطعة دائمًا)
     pack_qty = Column(Numeric(12, 3), nullable=False, default=1, server_default="1")
     pack_name = Column(String(30), nullable=True)  # اسم وحدة الحزمة (كرتون/درزن)
@@ -443,6 +446,8 @@ class SalesOrder(TenantOwned, Base):
     warehouse_id = Column(Integer, ForeignKey("warehouses.id"), nullable=False, index=True)
     status = Column(String(20), nullable=False, default="draft", server_default="draft", index=True)
     notes = Column(Text, nullable=True)
+    # تاريخ حاجة العميل للتسليم — أساس دلاء الجدولة في MRP الزمني (NULL = اليوم)
+    required_date = Column(Date, nullable=True)
     total_amount = Column(Numeric(14, 2), nullable=False, default=0, server_default="0")  # الإجمالي شامل الضريبة (مثل أوامر الشراء)
     subtotal = Column(Numeric(14, 2), nullable=True)  # الصافي قبل الضريبة (NULL للأوامر القديمة قبل نظام الـ VAT)
     tax_rate = Column(Numeric(5, 2), nullable=False, default=0, server_default="0")
@@ -906,6 +911,8 @@ class ProductionOrder(TenantOwned, Base):
     notes = Column(Text, nullable=True)
     # مركز التكلفة: يُختم على كل قيود الأمر (صرف/إنتاج/سكراب/فروق) للتحليل المحاسبي
     cost_center_id = Column(Integer, ForeignKey("cost_centers.id", ondelete="SET NULL"), nullable=True)
+    # أولوية الجدولة: 1 أعلى · 5 افتراضي · 9 أدنى — تُرتب بها قوائم التشغيل والجدولة
+    priority = Column(Integer, nullable=False, default=5, server_default="5")
     created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     completed_at = Column(DateTime(timezone=True), nullable=True)

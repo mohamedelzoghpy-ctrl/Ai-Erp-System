@@ -228,6 +228,9 @@ class ProductBase(BaseModel):
     cost_price: Decimal = Field(default=Decimal("0"), ge=0)
     sale_price: Decimal = Field(default=Decimal("0"), ge=0)
     reorder_level: int = Field(default=0, ge=0)
+    # التخطيط الزمني (MRP): زمن التسليم + أرضية كمية التوريد/الإنتاج
+    lead_time_days: int = Field(default=0, ge=0)
+    min_order_qty: Decimal = Field(default=Decimal("0"), ge=0)
     pack_qty: Decimal = Field(default=Decimal("1"), ge=0)
     pack_name: Optional[str] = Field(default=None, max_length=30)
     # مادة حساسة: مع بوابة PO_QC_GATE يستقبل لوطها «بانتظار الفحص» ولا يُصرف حتى الاعتماد
@@ -255,6 +258,8 @@ class ProductUpdate(BaseModel):
     cost_price: Optional[Decimal] = Field(default=None, ge=0)
     sale_price: Optional[Decimal] = Field(default=None, ge=0)
     reorder_level: Optional[int] = Field(default=None, ge=0)
+    lead_time_days: Optional[int] = Field(default=None, ge=0)
+    min_order_qty: Optional[Decimal] = Field(default=None, ge=0)
     qc_required: Optional[bool] = None
     serial_tracking: Optional[bool] = None
     warranty_months: Optional[int] = Field(default=None, ge=0, le=120)
@@ -451,6 +456,7 @@ class SalesOrderCreate(BaseModel):
     document_type: Optional[Literal["order", "quotation"]] = "order"  # عرض سعر = لا مخزون ولا تأكيد
     discount_mode: Optional[Literal["amount", "percent"]] = "amount"
     discount_value: Optional[Decimal] = Field(default=None, ge=0)
+    required_date: Optional[date] = None  # تاريخ حاجة العميل — أساس دلاء MRP الزمني
     items: List[SalesItemIn] = Field(min_length=1)
 
 
@@ -460,6 +466,7 @@ class SalesOrderOut(ORMModel):
     party_name: Optional[str] = None
     warehouse_id: int
     status: str
+    required_date: Optional[date] = None
     discount_amount: Optional[Decimal] = None
     notes: Optional[str]
     rep_id: Optional[int] = None
@@ -726,6 +733,32 @@ class MrpSummary(BaseModel):
     component_shortages: int
     produce_count: int
     purchase_count: int
+
+
+class MrpTimeBucketRow(BaseModel):
+    """صف MRP زمني: صافي الاحتياج مربوط بتاريخ — order_by = need_by − lead_time."""
+    product_id: int
+    sku: str
+    name: str
+    level: int
+    action: str  # produce | purchase | none
+    gross: float
+    on_hand: float
+    net: float
+    suggested_qty: float  # بعد أرضية min_order_qty
+    need_by: date  # تاريخ الحاجة (تسليم أمر البيع أو اليوم)
+    order_by: date  # تاريخ بدء التوريد/الإنتاج (need_by − lead_time_days)
+    week_start: date  # بداية أسبوع الجدولة (الاثنين)
+    lead_time_days: int
+    supplier_id: Optional[int] = None
+    supplier_name: Optional[str] = None
+    bom_id: Optional[int] = None
+
+
+class MrpTimePhasedReport(BaseModel):
+    generated_at: datetime
+    rows: List[MrpTimeBucketRow]
+    summary: MrpSummary
 
 
 class MrpReport(BaseModel):
@@ -1095,8 +1128,16 @@ class ProductionOrderCreate(BaseModel):
     production_line_id: Optional[int] = None  # خط الإنتاج
     sales_order_id: Optional[int] = None  # تصنيع حسب الطلب — أمر البيع المربوط
     cost_center_id: Optional[int] = None  # مركز التكلفة: يُختم على كل قيود الأمر
+    priority: int = Field(default=5, ge=1, le=9)  # أولوية الجدولة: 1 أعلى
     scheduled_date: Optional[date] = None
     notes: Optional[str] = None
+
+
+class ProductionFgReturnIn(BaseModel):
+    """مرتجع تامة الصنع: كمية منتجة تعود WIP لإعادة الشغل (Dr WIP / Cr المخزون)."""
+    qty: float = Field(gt=0)
+    reason: Optional[str] = Field(default=None, max_length=200)
+    batch_no: Optional[str] = Field(default=None, max_length=60, description="الدفعة المرجع منها — الافتراضي آخر دفعة")
 
 
 class ProductionConsumptionOut(ORMModel):
@@ -1141,6 +1182,7 @@ class ProductionOrderOut(ORMModel):
     qty_planned: float
     qty_produced: float
     status: str
+    priority: int = 5
     raw_warehouse_id: int
     raw_warehouse_name: Optional[str] = None
     output_warehouse_id: int

@@ -923,6 +923,7 @@ def create_sales_order(payload: schemas.SalesOrderCreate, request: Request, db: 
         customer_id=payload.customer_id, warehouse_id=payload.warehouse_id, notes=payload.notes, created_by=user.id,  # type: ignore
         rep_id=payload.rep_id if payload.rep_id and db.get(models.SalesRep, payload.rep_id) else None,
         lead_id=getattr(payload, "lead_id", None),
+        required_date=getattr(payload, "required_date", None),  # أساس دلاء MRP الزمني
     )
     # تحويل وحدة الحزمة: الطلب بالكرتون يُحوَّل للقطع (الكمية المخزنة دائمًا بالقطعة)
     for it in payload.items:

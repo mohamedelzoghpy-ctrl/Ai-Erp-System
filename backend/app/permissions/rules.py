@@ -110,6 +110,8 @@ ROUTE_RULES: List[RouteRule] = [
     _rule("DELETE", "/boms/{bom_id}", "manufacturing.bom.delete"),
     # تخطيط الاحتياجات MRP — نفس صلاحية قائمة المواد (الواجهة تقيّد القائمة بها)
     _rule("GET", "/mrp", "manufacturing.bom.view"),
+    _rule("GET", "/mrp/time-phased", "manufacturing.bom.view"),  # MRP الزمني (المرحلة 1)
+    _rule("POST", "/production-orders/{order_id}/fg-return", "manufacturing.order.produce"),  # مرتجع تامة الصنع
     # ---------- شجرة الحسابات ----------
     _rule("GET", "/chart-of-accounts", "accounting.account.view"),
     _rule("POST", "/chart-of-accounts", "accounting.account.create"),
