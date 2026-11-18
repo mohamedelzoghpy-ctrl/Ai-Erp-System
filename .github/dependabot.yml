@@ -1,0 +1,45 @@
+# تحديثات الاعتماديات الأوتوماتيكية — أمان الصناديق
+# نسخة الثغرات تُرفع تلقائيًا؛ الترقيات الرئيسية الكبيرة تُدار يدويًا.
+version: 2
+updates:
+  # ---- الخادم: مكتبات بايثون المثبتة في الإنتاج ----
+  - package-ecosystem: "pip"
+    directory: "/backend"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]
+    # الإصدارات مثبتة بإحكام عمدًا (انظر requirements.txt) — نرفع الأمان فقط
+    allow:
+      - dependency-type: "all"
+
+  # ---- واجهة الويب ----
+  - package-ecosystem: "npm"
+    directory: "/frontend"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]
+
+  # ---- تطبيق الموبايل ----
+  - package-ecosystem: "npm"
+    directory: "/mobile"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    # ترقية Expo الرئيسية خطوة مخططة يدويًا — نقيّدها
+    ignore:
+      - dependency-name: "expo"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "react-native"
+        update-types: ["version-update:semver-major"]
+
+  # ---- إجراءات GitHub نفسها ----
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
