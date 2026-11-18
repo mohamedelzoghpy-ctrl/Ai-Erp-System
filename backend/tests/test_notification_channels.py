@@ -148,3 +148,47 @@ def test_channels_require_authentication():
     c = TestClient(app)
     assert c.get("/notification-channels").status_code == 401
     assert c.post("/notification-channels", json={"kind": "webhook", "name": "x", "url": "https://x.test"}).status_code == 401
+
+
+def test_failure_streak_alerts_admins_once_then_reports_recovery(monkeypatch):
+    """3 إخفاقات متتالية = إنذار إداري واحد (بلا تكرار) · النجاح يصفّر ويُطمئن مرة واحدة."""
+    c, engine, factory = _client()
+    try:
+        ch = ok(_wh(c, name="قناة حرجة"), 201)
+        db = factory()
+        try:
+            cid = db.query(models.Company.id).scalar()
+            db.info["company_id"] = cid
+            row = db.get(models.NotificationChannel, ch["id"])
+
+            def boom(url, body, headers=None):
+                raise OSError("connection refused")
+
+            def alerts():
+                return db.query(models.UserNotification).filter(models.UserNotification.kind == "alert").all()
+
+            monkeypatch.setattr(channels, "_post_json", boom)
+            assert channels.deliver(db, row, "alert", "تنبيه", "خطر", cid)["ok"] is False
+            assert channels.deliver(db, row, "alert", "تنبيه", "خطر", cid)["ok"] is False
+            assert row.consecutive_failures == 2 and len(alerts()) == 0  # تعثّر عابر لا يُزعج
+
+            assert channels.deliver(db, row, "alert", "تنبيه", "خطر", cid)["ok"] is False
+            assert row.consecutive_failures == 3
+            msgs = alerts()
+            assert len(msgs) == 1 and "متعطلة" in msgs[0].title and "قناة حرجة" in msgs[0].title
+            assert msgs[0].ref == f"channel:{row.id}" and msgs[0].link == "/notifications"
+
+            channels.deliver(db, row, "alert", "تنبيه", "خطر", cid)  # الإخفاق الرابع
+            assert row.consecutive_failures == 4 and len(alerts()) == 1  # لا إنذار مكرر
+
+            monkeypatch.setattr(channels, "_post_json", lambda *a, **k: None)
+            assert channels.deliver(db, row, "alert", "تنبيه", "خطر", cid)["ok"] is True
+            assert row.consecutive_failures == 0 and row.last_status == "ok"
+            assert len(alerts()) == 2 and "عادت" in alerts()[-1].title
+            db.commit()
+        finally:
+            db.close()
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        engine.dispose()
+

@@ -3093,4 +3093,6 @@ class NotificationChannel(TenantOwned, Base):
     last_status = Column(String(20), nullable=True)  # ok | fail
     last_error = Column(String(300), nullable=True)
     last_sent_at = Column(DateTime(timezone=True), nullable=True)
+    # إخفاقات متتالية: نُنبّه الإدارة عند بلوغ حدّ الإنذار، ونُطمئنها عند التعافي
+    consecutive_failures = Column(Integer, nullable=False, default=0, server_default="0")
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)

@@ -51,6 +51,7 @@ interface Channel {
   last_status: string | null;
   last_error: string | null;
   last_sent_at: string | null;
+  consecutive_failures: number;
   created_at: string | null;
 }
 
@@ -263,6 +264,13 @@ export default function Notifications() {
             )}
           </div>
           {chMsg && <Alert kind={chMsg.kind === "info" ? "info" : "error"}>{chMsg.text}</Alert>}
+          {chans.data && chans.data.items.some((ch) => ch.consecutive_failures >= 3) && (
+            <div style={{ background: "#fef3c7", border: "1px solid #f59e0b", color: "#7c2d12", borderRadius: 8, padding: "8px 10px", fontSize: 12.5, marginBottom: 8 }}>
+              ⚠️ {t("قنوات متعطلة:")}{" "}
+              <b>{chans.data.items.filter((ch) => ch.consecutive_failures >= 3).map((ch) => ch.name).join(" · ")}</b>
+              {" — "}{t("فشلت 3 محاولات متتالية على الأقل. جرّبها الآن أو عدّل إعدادها (المدير وصله إنذار داخلي).")}
+            </div>
+          )}
 
           {chans.loading ? <Loading /> : chans.data && chans.data.items.length ? (
             <div className="table-wrap">
@@ -298,8 +306,11 @@ export default function Notifications() {
                       <td className="muted" style={{ fontSize: 12 }}>{ch.last_sent_at ? dateTime(ch.last_sent_at) : "—"}</td>
                       <td style={{ fontSize: 12 }} title={ch.last_error ?? undefined}>
                         {ch.last_status === "ok" ? <span style={{ color: "var(--ok, #15803d)" }}>✅ {t("ناجح")}</span>
-                          : ch.last_status === "fail" ? <span style={{ color: "var(--danger, #b91c1c)" }}>⛔ {t("فشل")}</span>
-                            : <span className="muted">{t("لم تُجرّب")}</span>}
+                          : ch.last_status === "fail" ? (
+                            <span style={{ color: "var(--danger, #b91c1c)" }}>
+                              ⛔ {t("فشل")}{ch.consecutive_failures > 1 ? ` ×${ch.consecutive_failures}` : ""}
+                            </span>
+                          ) : <span className="muted">{t("لم تُجرّب")}</span>}
                         {!ch.enabled && <div className="muted">{t("معطّلة")}</div>}
                       </td>
                       {canManageChannels && (

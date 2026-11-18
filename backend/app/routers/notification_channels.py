@@ -71,6 +71,7 @@ def _out(ch: "models.NotificationChannel") -> dict:
         "last_status": ch.last_status,
         "last_error": ch.last_error,
         "last_sent_at": ch.last_sent_at.isoformat() if ch.last_sent_at else None,
+        "consecutive_failures": int(ch.consecutive_failures or 0),
         "created_at": ch.created_at.isoformat() if ch.created_at else None,
     }
 
