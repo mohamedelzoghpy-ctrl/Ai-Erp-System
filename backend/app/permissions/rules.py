@@ -481,6 +481,8 @@ ROUTE_RULES: List[RouteRule] = [
     _rule("POST", "/products/{product_id}/image", "inventory.product.update"),
     _rule("DELETE", "/products/{product_id}/image", "inventory.product.update"),
     _rule("GET", "/products/{product_id}/movements", "inventory.product.movements"),
+    _rule("GET", "/documents/by-ref/journal", "accounting.journal.view"),
+    _rule("GET", "/documents/by-ref/movements", "inventory.product.movements"),
     _rule("GET", "/products/{product_id}/stock", "inventory.product.stock"),
     # ---------- أوامر الشراء ----------
     _rule("GET", "/purchase-orders", "purchasing.order.view"),

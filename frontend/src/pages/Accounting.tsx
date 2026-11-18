@@ -689,7 +689,97 @@ function BankRecTab() {
 }
 
 // ============================================================ Journal Entries tab
+/** حوار «ما خلف المرجع»: القيود المحاسبية + حركات المخزون لمستند واحد (SO-7 / PO-12…). */
+function RefLinksDialog({ docRef, onClose }: { docRef: string; onClose: () => void }) {
+  const { can } = useAuth();
+  const [activeRef, setActiveRef] = useState(docRef);
+  const [input, setInput] = useState(docRef);
+  const wantJes = can("accounting.journal.view");
+  const wantMovs = can("inventory.product.movements");
+  const jes = useFetch<{ ref: string; items: { id: number; date: string | null; description: string; reference: string | null; status: string; total: number; items: number }[] } | null>(
+    () => (wantJes ? api.get(`/documents/by-ref/journal?ref=${encodeURIComponent(activeRef)}`) : Promise.resolve(null)),
+    `doc-jes-${activeRef}-${wantJes}`,
+  );
+  const movs = useFetch<{ ref: string; items: { id: number; created_at: string | null; sku: string; product: string; warehouse: string; change: number; reason: string; reference: string | null }[] } | null>(
+    () => (wantMovs ? api.get(`/documents/by-ref/movements?ref=${encodeURIComponent(activeRef)}`) : Promise.resolve(null)),
+    `doc-movs-${activeRef}-${wantMovs}`,
+  );
+
+  return (
+    <Modal title={`🔗 روابط المستند: ${activeRef}`} onClose={onClose} wide>
+      <div style={{ display: "flex", gap: 8, marginBottom: 12, alignItems: "center" }}>
+        <input
+          style={{ padding: "6px 10px", borderRadius: 8, border: "1px solid var(--border, #e2e8f0)", width: 220 }}
+          value={input}
+          placeholder="SO-7 أو PO-12…"
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Enter") { setActiveRef(input.trim()); } }}
+        />
+        <button className="btn btn-sm" onClick={() => setActiveRef(input.trim())}>ابحث</button>
+      </div>
+      <Alert>{jes?.error || movs?.error}</Alert>
+
+      {wantJes && jes && (
+        <>
+          <b style={{ fontSize: 13 }}>📗 القيود المحاسبية</b>
+          {jes.loading ? <Loading /> : jes.data && jes.data.items.length ? (
+            <div className="table-wrap" style={{ margin: "6px 0 14px" }}>
+              <table>
+                <thead><tr><th>#</th><th>التاريخ</th><th>البيان</th><th>المرجع</th><th>الإجمالي</th><th>الحالة</th></tr></thead>
+                <tbody>
+                  {jes.data.items.map((j) => (
+                    <tr key={j.id}>
+                      <td>JE-{j.id}</td>
+                      <td>{j.date ?? "—"}</td>
+                      <td>{j.description}</td>
+                      <td>{j.reference ?? "—"}</td>
+                      <td>{money(j.total)}</td>
+                      <td>{j.status === "posted" ? "مُرحّل" : "بانتظار الاعتماد"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : <Empty>لا قيود بهذا المرجع — الدفتر مستقر.</Empty>}
+        </>
+      )}
+
+      {wantMovs && movs && (
+        <>
+          <b style={{ fontSize: 13 }}>📦 حركات المخزون</b>
+          {movs.loading ? <Loading /> : movs.data && movs.data.items.length ? (
+            <div className="table-wrap" style={{ margin: "6px 0" }}>
+              <table>
+                <thead><tr><th>الصنف</th><th>المخزن</th><th>التغيير</th><th>السبب</th><th>المرجع</th><th>التاريخ</th></tr></thead>
+                <tbody>
+                  {movs.data.items.map((m) => (
+                    <tr key={m.id}>
+                      <td><span className="muted">{m.sku}</span> {m.product}</td>
+                      <td>{m.warehouse}</td>
+                      <td style={{ color: m.change >= 0 ? "var(--ok, #15803d)" : "var(--danger, #b91c1c)", fontWeight: 700 }}>
+                        {m.change >= 0 ? "+" : ""}{numFmt(m.change)}
+                      </td>
+                      <td>{m.reason}</td>
+                      <td>{m.reference ?? "—"}</td>
+                      <td className="muted" style={{ fontSize: 12 }}>{(m.created_at ?? "").slice(0, 16).replace("T", " ")}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : <Empty>لا حركات مخزون بهذا المرجع (مستند بلا أثر مخزني).</Empty>}
+        </>
+      )}
+    </Modal>
+  );
+}
+
+function numFmt(v: number) {
+  return new Intl.NumberFormat("ar-EG", { maximumFractionDigits: 2 }).format(v);
+}
+
 function JournalsTab() {
+  const { can } = useAuth();
   const je = useFetch(() => api.get<JournalEntry[]>("/journal-entries"), "je");
   const coa = useFetch(() => api.get<ChartAccount[]>("/chart-of-accounts"), "coa2");
   const cc = useFetch(() => api.get<CostCenter[]>("/cost-centers"), "cc2");
@@ -697,6 +787,7 @@ function JournalsTab() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState({ date: "", description: "", reference: "" });
+  const [refLinks, setRefLinks] = useState<string | null>(null);
   const [items, setItems] = useState<{ account_id: string; debit: string; credit: string; cost_center_id: string; notes: string }[]>([
     { account_id: "", debit: "", credit: "", cost_center_id: "", notes: "" },
     { account_id: "", debit: "", credit: "", cost_center_id: "", notes: "" },
@@ -741,8 +832,24 @@ function JournalsTab() {
   const list = je.data ?? [];
   const accounts = coa.data ?? [];
   const centers = cc.data ?? [];
+  const [refSearch, setRefSearch] = useState("");
   return (
     <>
+      {/* بحث تشعبي بالمرجع: القيود + حركات المخزون لمستند واحد بضغطة */}
+      {(can("accounting.journal.view") || can("inventory.product.movements")) && (
+        <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 10, flexWrap: "wrap" }}>
+          <input
+            style={{ padding: "6px 10px", borderRadius: 8, border: "1px solid var(--border, #e2e8f0)", width: 200 }}
+            placeholder="بحث بالمرجع: SO-7 · PO-12…"
+            value={refSearch}
+            onChange={(e) => setRefSearch(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter" && refSearch.trim()) setRefLinks(refSearch.trim()); }}
+          />
+          <button className="btn btn-sm" disabled={!refSearch.trim()} onClick={() => setRefLinks(refSearch.trim())}>
+            🔗 ما خلف هذا المرجع
+          </button>
+        </div>
+      )}
       <div className="page-actions" style={{ marginBottom: 12 }}>
         <button className="btn btn-primary" onClick={() => {
           setForm({ date: "", description: "", reference: "" });
@@ -764,7 +871,12 @@ function JournalsTab() {
                   <td>
                     {j.status === "pending_approval" && <button className="btn btn-sm btn-primary" onClick={() => decide(j, true)}>اعتماد ✔</button>}{" "}
                     {j.status === "pending_approval" && <button className="btn btn-sm" onClick={() => decide(j, false)}>رفض ✖</button>}{" "}
-                    {j.status !== "pending_approval" && <button className="btn-delete" onClick={() => remove(j)}>حذف</button>}
+                    {j.status !== "pending_approval" && <button className="btn-delete" onClick={() => remove(j)}>حذف</button>}{" "}
+                    {j.reference && (can("inventory.product.movements") || can("accounting.journal.view")) && (
+                      <button className="btn btn-sm" title="القيد والحركات المرتبطة" onClick={() => setRefLinks(j.reference!)}>
+                        🔗 ما خلف المرجع
+                      </button>
+                    )}
                   </td>
                 </tr>
               ))}
@@ -827,6 +939,7 @@ function JournalsTab() {
           </form>
         </Modal>
       )}
+      {refLinks && <RefLinksDialog docRef={refLinks} onClose={() => setRefLinks(null)} />}
     </>
   );
 }

@@ -15,7 +15,7 @@ from . import models  # noqa: F401  (importing registers the tables on Base.meta
 from .database import Base, engine, get_db
 from .deps import get_current_user
 from .permissions import permission_gate, seed_all
-from .routers import access, attachments, backups, currencies, price_lists, audit as audit_router, auth, bank_statements, eta as eta_router, cheques, coa, cost_centers, crm, data_io, departments, fixed_assets, fiscal_years, general_ledger, hr, journal_entries, lots, manufacturing, pos, qc, recurring_journals, reports, reports_analytics, reports_fin, returns, reps, shifts, stocktakes, taxes, transfers, budgets, masterdata, notifications, orders, payments, products, tenancy, safes_banks, sync
+from .routers import access, attachments, backups, currencies, price_lists, audit as audit_router, auth, bank_statements, eta as eta_router, cheques, coa, cost_centers, crm, data_io, departments, documents, fixed_assets, fiscal_years, general_ledger, hr, journal_entries, lots, manufacturing, pos, qc, recurring_journals, reports, reports_analytics, reports_fin, returns, reps, shifts, stocktakes, taxes, transfers, budgets, masterdata, notifications, orders, payments, products, tenancy, safes_banks, sync
 
 
 @asynccontextmanager
@@ -102,6 +102,7 @@ app.include_router(manufacturing.boms, dependencies=_protected)
 app.include_router(manufacturing.production_orders, dependencies=_protected)
 app.include_router(manufacturing.lines, dependencies=_protected)
 app.include_router(manufacturing.work_centers, dependencies=_protected)
+app.include_router(documents.router, dependencies=_protected)
 app.include_router(payments.customer_accounts, dependencies=_protected)
 app.include_router(payments.supplier_accounts, dependencies=_protected)
 app.include_router(coa.router, dependencies=_protected)
