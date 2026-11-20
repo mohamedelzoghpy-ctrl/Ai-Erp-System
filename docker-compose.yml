@@ -29,8 +29,8 @@ services:
       - sh
       - -c
       - |
-        echo "[db-backup] hourly pg_dump → /backups (keep latest 48 ≈ يومين بالساعة)"
-        # كل ساعة: pg_dump → ملف مؤقت → فحص نجاح وحجم → ضغط → احتفظ بأحدث 48 نسخة (يومين)
+        echo "[db-backup] hourly pg_dump → /backups (احتفاظ بيوم كامل — الأقدم من 24 ساعة يُحذف)"
+        # كل ساعة: pg_dump → ملف مؤقت → فحص نجاح وحجم → ضغط → احتفاظ زمني بيوم (طلب 2026-11-19)
         # عند الفشل: إعادة المحاولة بعد دقيقة | الفجوات الطويلة = نوم الجهاز (الحاويات تتوقف معه)
         while true; do
           ts=$$(date +%Y%m%d-%H%M%S)
@@ -39,8 +39,8 @@ services:
           if pg_dump -h db -U erp -d erp_db > "$$tmp" && [ -s "$$tmp" ]; then
             gzip -c "$$tmp" > "$$out" && rm -f "$$tmp"
             echo "[$$(date)] backup OK: $$out"
-            # نُبقي أحدث 48 نسخة تلقائية (يومين بالساعة ≈ 4MB فقط) — الأقدم يُحذف
-            ls -1t /backups/auto-erp_db-*.sql.gz 2>/dev/null | tail -n +49 | while read f; do rm -f "$$f"; done
+            # نُبقي التلقائية الأحدث من 24 ساعة (يوم كامل بالساعة) — الأقدم يُحذف بالوقت لا بالعدد
+            find /backups -name "auto-erp_db-*.sql.gz" -mmin +1440 -delete 2>/dev/null
             sleep 3600
           else
             rm -f "$$tmp"

@@ -4,6 +4,7 @@ import { useAuth } from "../auth";
 import { useI18n } from "../i18n";
 import { dateTime, money, num, reasonLabel } from "../format";
 import { useAction, useFetch, usePagedList } from "../hooks";
+import { ImportProgress, useImportProgress } from "../importProgress";
 import type { Party, Product, SerialRow, StockMovement, ProductStockRow, Warehouse } from "../types";
 import { Alert, Empty, Field, Loading, Modal, PageHeader, Pager, ProductThumb } from "../ui";
 
@@ -24,8 +25,9 @@ export default function Products() {
   const action = useAction();
   const [tmplBusy, setTmplBusy] = useState(false);
   const [tmplNote, setTmplNote] = useState<string | null>(null);
-  type ImportSummary = { updated: number; created: number; errors: string[] };
+  type ImportSummary = { updated: number; created: number; errors: string[]; duplicates?: number; rows?: number };
   type ImportCheck = ImportSummary & { file: File };
+  const prog = useImportProgress();
   const [pending, setPending] = useState<ImportCheck | null>(null);
   const [checking, setChecking] = useState(false);
   const [importNote, setImportNote] = useState<string | null>(null);
@@ -111,9 +113,16 @@ export default function Products() {
     setChecking(true);
     setImportNote(null);
     try {
-      const res = await api.upload<ImportSummary>("/products/import/xlsx?dry_run=true", f);
-      setPending({ file: f, ...res });
+      const res = await prog.runJob<ImportSummary>({
+        path: "/products/import/jobs",
+        fields: { dry_run: true },
+        file: f,
+        poll: (id) => `/products/import/jobs/${id}`,
+      });
+      prog.reset();
+      if (res) setPending({ file: f, ...res });
     } catch (e) {
+      prog.reset();
       setImportNote((e as Error).message);
     } finally {
       setChecking(false);
@@ -124,7 +133,15 @@ export default function Products() {
     if (!pending) return;
     setImporting(true);
     try {
-      const res = await api.upload<ImportSummary>("/products/import/xlsx", pending.file);
+      const res = await prog.runJob<ImportSummary>({
+        path: "/products/import/jobs",
+        fields: { dry_run: false },
+        file: pending.file,
+        poll: (id) => `/products/import/jobs/${id}`,
+        rowsHint: pending.rows,
+      });
+      prog.reset();
+      if (!res) return;
       setImportNote(
         `${t("العدّاد: ")}${res.created}${t(" جديد · ")}${res.updated}${t(" تحديث · ")}${res.errors.length}${t(" خطأ")}` +
           (res.errors.length ? `${t(" — آخر الأخطاء: ")}${res.errors.slice(0, 3).join(" | ")}` : ""),
@@ -222,6 +239,8 @@ export default function Products() {
         </p>
       )}
 
+      <ImportProgress state={prog.state} onCancel={prog.cancel} />
+
       {importNote && (
         <div
           dir="rtl"
@@ -265,6 +284,13 @@ export default function Products() {
               ))}
               {pending.errors.length > 10 && <li>{t("… (")}{pending.errors.length - 10}{t(" أخرى)")}</li>}
             </ul>
+          )}
+          {(pending.duplicates ?? 0) > 0 && (
+            <div style={{ marginBottom: 14, padding: "8px 10px", borderRadius: 8, background: "#fff8f1", border: "1px solid #f0c19b", fontSize: 13 }}>
+              {t("⚠️ صفوف مكررة أو متداخلة داخل الملف: ")}
+              <b>{pending.duplicates}</b>
+              {t(" — لن تُستورد؛ صحّح الملف أو احذف الصفوف المكررة ثم أعد الاختبار.")}
+            </div>
           )}
           <div style={{ display: "flex", gap: 8 }}>
             <button className="btn btn-primary" disabled={importing} onClick={() => void confirmImport()} style={{ flex: 1 }}>
@@ -461,6 +487,7 @@ function ProductForm({
     reorder_level: String(initial?.reorder_level ?? 0),
     qc_required: initial?.qc_required ?? false,
     serial_tracking: initial?.serial_tracking ?? false,
+    backflush_enabled: initial?.backflush_enabled ?? false,
     warranty_months: initial?.warranty_months != null ? String(initial.warranty_months) : "",
     warehouse_id: initial?.warehouse_id ? String(initial.warehouse_id) : "",
     supplier_id: initial?.supplier_id ? String(initial.supplier_id) : "",
@@ -505,6 +532,7 @@ function ProductForm({
       reorder_level: Number(f.reorder_level) || 0,
       qc_required: f.qc_required,
       serial_tracking: f.serial_tracking,
+      backflush_enabled: f.backflush_enabled,
       warranty_months: f.warranty_months === "" ? null : Number(f.warranty_months),
       is_active: f.is_active,
       warehouse_id: f.warehouse_id ? Number(f.warehouse_id) : null,
@@ -578,6 +606,12 @@ function ProductForm({
               <input type="number" min="0" max="120" step="1" value={f.warranty_months} onChange={(e) => set("warranty_months", e.target.value)} />
             </Field>
           )}
+          <Field label={t("التصنيع السريع (Backflush)")} hint={t("منتج تجميعي بسيط: أوامره تُنتج من المسودة مباشرة وتُصرف الخامات آليًا على حجم الإنتاج الفعلي — بلا صرف مسبق. لا يناسب منتجًا بمكونات لها قوائم مواد خاصتها أو صرفًا مرحليًا.")}>
+            <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              <input type="checkbox" checked={f.backflush_enabled} onChange={(e) => set("backflush_enabled", e.target.checked)} />
+              {t("إنتاج آلي بصرف خامات تلقائي (Backflush)")}
+            </label>
+          </Field>
           <Field label={t("المخزن")}>
             <select value={f.warehouse_id} onChange={(e) => set("warehouse_id", e.target.value)}>
               <option value="">{t("— بدون —")}</option>

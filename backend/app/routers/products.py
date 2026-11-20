@@ -5,7 +5,7 @@ import re as _re
 
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from ..pagination import paginate
 from ..audit import audit
 from ..codegen import unique_sku
-from .. import exports
+from .. import exports, import_jobs
 from ..deps import get_current_user, require_manager, user_role
 from .. import models, schemas, stock
 from ..accounting import seed_default_coa
@@ -292,16 +292,15 @@ def product_import_template_xlsx():
     )
 
 
-@router.post("/import/xlsx")
-async def import_products_xlsx(
-    file: UploadFile = File(...),
-    dry_run: bool = False,
-    db: Session = Depends(get_db),
-    user: models.User = Depends(get_current_user),
-):
+def _import_products_bytes(content: bytes, dry_run: bool, db: Session, user: models.User, progress=None):
+    """Parse and apply the products workbook. Returns a review-friendly summary.
+
+    Rows that repeat an SKU or a name already used earlier in the same file — or whose
+    SKU and name point at two different existing products — are rejected as overlaps so
+    the preview shows exactly what will happen.
+    """
     import io
     import openpyxl
-    content = await file.read()
     try:
         wb = openpyxl.load_workbook(io.BytesIO(content), data_only=True)
     except Exception:
@@ -343,8 +342,11 @@ async def import_products_xlsx(
     sup_name_i = col("اسم المورد", "المورد")
 
     company_id = db.info["company_id"]
+    existing = db.query(models.Product).filter(models.Product.company_id == company_id).all()
+    by_sku = {p.sku: p for p in existing if p.sku}
+    by_name = {str(p.name).strip().casefold(): p for p in existing}
     # supplier lookup (code first, then name), scoped to this company
-    suppliers_by_code = {s.code: s for s in db.query(models.Supplier).filter(models.Supplier.company_id == company_id).all()} if sup_code_i is not None else {}
+    suppliers_by_code = {s.code: s for s in db.query(models.Supplier).filter(models.Supplier.company_id == company_id).all() if s.code} if sup_code_i is not None else {}
     suppliers_by_name = {s.name.strip(): s for s in db.query(models.Supplier).filter(models.Supplier.company_id == company_id).all()}
 
     def _cell(row, idx):
@@ -355,8 +357,18 @@ async def import_products_xlsx(
 
     updated = 0
     created = 0
+    rows_read = 0
+    duplicates = 0
     errors = []
-    for row in ws.iter_rows(min_row=header_row_idx + 1, values_only=True):  # type: ignore
+    seen_skus: dict = {}
+    seen_names: dict = {}
+    total_rows = max((ws.max_row or 1) - header_row_idx, 1)  # type: ignore
+    if progress is not None:
+        progress(0, total_rows, "parse")
+    for offset, row in enumerate(ws.iter_rows(min_row=header_row_idx + 1, values_only=True)):  # type: ignore
+        row_num = header_row_idx + 1 + offset
+        if offset % 25 == 0 and progress is not None:
+            progress(offset, total_rows, "parse")
         if not row or all(v is None for v in row):
             continue
         sku = _cell(row, sku_i)
@@ -364,6 +376,29 @@ async def import_products_xlsx(
         first = sku or (name or "")
         if not first or first in ("الإجمالي", "Total", "TOTAL") or "احذف هذا الصف" in first:
             continue
+        rows_read += 1
+        name_key = (name or "").strip().casefold()
+        # --- داخل الملف: لا تكرار للكود ولا للاسم (تداخل الصفوف) ---
+        if sku and sku in seen_skus:
+            duplicates += 1
+            errors.append(f"صف {row_num}: كود الصنف «{sku}» مكرر داخل الملف — ظهر أيضًا في الصف {seen_skus[sku]}")
+            continue
+        if name_key and name_key in seen_names:
+            duplicates += 1
+            errors.append(f"صف {row_num}: اسم الصنف «{name}» مكرر داخل الملف — ظهر أيضًا في الصف {seen_names[name_key]}")
+            continue
+        if sku:
+            seen_skus[sku] = row_num
+        if name_key:
+            seen_names[name_key] = row_num
+        # --- تداخل الكود والاسم داخل النظام: الكود لصنف والاسم لصنف آخر ---
+        by_sku_product = by_sku.get(sku) if sku else None
+        by_name_product = by_name.get(name_key) if name_key else None
+        if by_sku_product is not None and by_name_product is not None and by_sku_product.id != by_name_product.id:
+            duplicates += 1
+            errors.append(f"صف {row_num}: تداخل — الكود «{sku}» يخص «{by_sku_product.name}» بينما الاسم يخص «{by_name_product.name}»")
+            continue
+        product = by_sku_product or by_name_product
         # المورد يتحدد أولًا — كود الصنف المتولد ينبع من كود المورد
         sup = None
         sup_written = ""
@@ -372,11 +407,6 @@ async def import_products_xlsx(
             if sup is None and sup_name_i is not None:
                 sup = suppliers_by_name.get(_cell(row, sup_name_i) or "")
             sup_written = _cell(row, sup_code_i) or _cell(row, sup_name_i) or ""
-        product = None
-        if sku:
-            product = db.query(models.Product).filter(models.Product.company_id == company_id, models.Product.sku == sku).one_or_none()
-        if product is None and name:
-            product = db.query(models.Product).filter(models.Product.company_id == company_id, models.Product.name == name).one_or_none()
         is_new = product is None
         if is_new:
             # كود الصنف منبثق من كود المورد — ولو مفيش مورد يتولد من اسم الصنف (SKU-…)
@@ -387,6 +417,9 @@ async def import_products_xlsx(
             product = models.Product(company_id=company_id, sku=new_sku, name=new_name, unit="قطعة", is_active=True)  # type: ignore
             db.add(product)
             db.flush()
+            by_sku[new_sku] = product
+            if name_key:
+                by_name[name_key] = product
             created += 1
         else:
             updated += 1
@@ -413,11 +446,16 @@ async def import_products_xlsx(
                 product.reorder_level = int(row[reorder_i])  # type: ignore
             except Exception:
                 errors.append(f"{sku}: invalid reorder_level")
-        # (counted above)
+    if progress is not None:
+        progress(total_rows, total_rows, "parse")
     if dry_run:
         # اختبار النموذج: نفس الحساب بالضبط بدون تسجيل أي شيء في القاعدة
         db.rollback()
-        return {"updated": updated, "created": created, "errors": errors, "dry_run": True}
+        return {"updated": updated, "created": created, "errors": errors, "duplicates": duplicates,
+                "rows": rows_read, "dry_run": True}
+    if progress is not None:
+        progress(0, max(rows_read, 1), "apply")
+        progress(max(rows_read, 1), max(rows_read, 1), "apply")
     try:
         db.commit()
     except IntegrityError:
@@ -426,7 +464,63 @@ async def import_products_xlsx(
             409,
             "الرفع اترفض: كود مكرر في الملف أو في النظام — سلّسلت الأكواد المتولدة محمية، والكود المكتوب باليد لازم يكون جديدًا أو لصنف موجود",
         )
-    return {"updated": updated, "created": created, "errors": errors}
+    return {"updated": updated, "created": created, "errors": errors, "duplicates": duplicates, "rows": rows_read}
+
+
+@router.post("/import/xlsx")
+async def import_products_xlsx(
+    file: UploadFile = File(...),
+    dry_run: bool = False,
+    db: Session = Depends(get_db),
+    user: models.User = Depends(get_current_user),
+):
+    content = await file.read()
+    return _import_products_bytes(content, dry_run, db, user)
+
+
+@router.post("/import/jobs", status_code=202)
+async def start_products_import_job(
+    file: UploadFile = File(...),
+    dry_run: bool = Form(False),
+    db: Session = Depends(get_db),
+    user: models.User = Depends(get_current_user),
+):
+    """Background products import; poll GET /products/import/jobs/{id} for progress."""
+    content = await file.read()
+    if len(content) < 4:
+        raise HTTPException(422, "الملف فارغ")
+    tenant = dict(db.info)
+    new_session = import_jobs.factory_for(db)
+    job_id = import_jobs.create_job(
+        company_id=db.info["company_id"],
+        user_id=user.id,
+        mode="preview" if dry_run else "apply",
+        label="products",
+    )
+
+    def _work():
+        session = new_session()
+        try:
+            session.info.update(tenant)
+            job_user = session.get(models.User, user.id)
+            if job_user is None:
+                raise HTTPException(401, "المستخدم غير موجود")
+            job_user._company_role = tenant.get("company_role") or job_user.role  # type: ignore[attr-defined]
+            return _import_products_bytes(content, dry_run, session, job_user, import_jobs.Progress(job_id, mode="preview" if dry_run else "apply"))
+        finally:
+            session.close()
+
+    import_jobs.run_job(job_id, _work)
+    return {"job_id": job_id, "mode": "preview" if dry_run else "apply"}
+
+
+@router.get("/import/jobs/{job_id}")
+def products_import_job_status(job_id: str, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
+    try:
+        return import_jobs.snapshot(job_id, company_id=db.info["company_id"], user_id=user.id)
+    except import_jobs.JobNotFound:
+        raise HTTPException(404, "مهمة الاستيراد غير موجودة أو انتهت صلاحيتها") from None
+
 
 
 @router.post("/{product_id}/image", response_model=schemas.ProductOut)

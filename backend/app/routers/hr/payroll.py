@@ -534,10 +534,13 @@ def set_approval_limit(user_id: int, payload: schemas.HrApprovalLimitIn, db: Ses
 def import_attendance(payload: schemas.HrAttendanceImportIn, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
     """استيراد حضور من ملف جهاز البصمة (لصق CSV): كود الموظف، التاريخ، دخول، خروج.
 
-    upsert لكل موظف/يوم — الموجود يُحدّث والمفقود يُنشأ بمصدر device.
+    dry_run=True يفحص الصفوف فقط بلا كتابة — للمراجعة قبل التطبيق.
+    التكرار داخل الطلب (نفس الموظف/اليوم مرتين) يُبلَّغ عنه ويُطبَّق أول سطر بدل
+    الكتابة الصامتة فوقه. upsert لكل موظف/يوم — الموجود يُحدّث والمفقود يُنشأ.
     """
     company_id = db.info["company_id"]
-    out = schemas.HrAttendanceImportOut()
+    out = schemas.HrAttendanceImportOut(preview=payload.dry_run)
+    seen_in_request: set = set()
     for idx, r in enumerate(payload.rows, start=1):
         try:
             emp = db.query(models.HrEmployee).filter(
@@ -546,12 +549,23 @@ def import_attendance(payload: schemas.HrAttendanceImportIn, db: Session = Depen
             ).first()
             if emp is None:
                 raise ValueError(f"كود موظف غير معروف: {r.employee_code}")
+            key = (r.employee_code.strip(), r.work_date)
+            if key in seen_in_request:
+                out.duplicates += 1
+                raise ValueError(f"تكرار داخل الطلب: الموظف {r.employee_code} بتاريخ {r.work_date} ظهر في سطر سابق — يُطبَّق أول سطر فقط")
+            seen_in_request.add(key)
             status_val = r.status or "present"
             existing = db.query(models.HrAttendance).filter(
                 models.HrAttendance.company_id == company_id,
                 models.HrAttendance.employee_id == emp.id,
                 models.HrAttendance.work_date == r.work_date,
             ).first()
+            if payload.dry_run:
+                if existing is None:
+                    out.created += 1
+                else:
+                    out.updated += 1
+                continue  # فحص فقط — لا كتابة
             if existing is None:
                 db.add(models.HrAttendance(
                     company_id=company_id,
@@ -574,7 +588,10 @@ def import_attendance(payload: schemas.HrAttendanceImportIn, db: Session = Depen
                 out.updated += 1
         except Exception as exc:  # noqa: BLEINE001 — نجمع أخطاء الصفوف بدل إسقاط الدفعة كلها
             out.errors.append(f"سطر {idx}: {exc}")
-    audit(db, user, "create", "hr_attendance_import", None, f"استيراد حضور: {out.created} جديد · {out.updated} محدّث · {len(out.errors)} خطأ")
+    if payload.dry_run:
+        return out  # فحص بلا كتابة ولا تدقيق
+    audit(db, user, "create", "hr_attendance_import", None,
+          f"استيراد حضور: {out.created} جديد · {out.updated} محدّث · {out.duplicates} مكرر · {len(out.errors)} خطأ")
     db.commit()
     return out
 

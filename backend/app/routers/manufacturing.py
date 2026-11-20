@@ -49,21 +49,22 @@ def _account_id_by_code(db: Session, company_id: int, code: str) -> int:
 
 def _mfg_accounts(db: Session, company_id: int) -> tuple[int, int, int, int]:
     """معرفات حسابات التصنيع للشركة (تدقيق 2026-11-18): قابلة للضبط عبر
-    companies.mfg_wip_code / mfg_scrap_code / mfg_variance_code — الافتراضي 1130/1101/5600/5600.
-    يعيد (wip, inventory, scrap, variance)."""
+    companies.mfg_wip_code / mfg_inventory_code / mfg_scrap_code / mfg_variance_code
+    — الافتراضي 1130/1101/5600/5600. يعيد (wip, inventory, scrap, variance)."""
     codes = (
         db.query(
             models.Company.mfg_wip_code,
+            models.Company.mfg_inventory_code,
             models.Company.mfg_scrap_code,
             models.Company.mfg_variance_code,
         )
         .filter(models.Company.id == company_id)
         .first()
     )
-    wip_c, scrap_c, var_c = codes if codes else (WIP_CODE, SCRAP_CODE, VARIANCE_CODE)
+    wip_c, inv_c, scrap_c, var_c = codes if codes else (WIP_CODE, INVENTORY_CODE, SCRAP_CODE, VARIANCE_CODE)
     return (
         _account_id_by_code(db, company_id, wip_c or WIP_CODE),
-        _account_id_by_code(db, company_id, INVENTORY_CODE),
+        _account_id_by_code(db, company_id, inv_c or INVENTORY_CODE),
         _account_id_by_code(db, company_id, scrap_c or SCRAP_CODE),
         _account_id_by_code(db, company_id, var_c or VARIANCE_CODE),
     )
@@ -275,6 +276,61 @@ def _post_variance(db: Session, po: models.ProductionOrder, user: models.User, a
         ),
         reference=po.code,
     )
+
+
+def _finalize_wip(db: Session, po: models.ProductionOrder, user: models.User, reason: str) -> None:
+    """تصفير WIP عند الاكتمال/الإغلاق — مع معالجة تكلفة الأبناء المتأخرة (تدقيق 2026-11-19).
+
+    ثغرة التوقيت: دفعة الأب سُعّرت قبل أن يُنتج ابنها الفرعي فلم تمتصّ تكلفة المجموعة؛
+    شِحن الابن لاحقًا ترك رصيدًا في WIP كان يُرمى كاملًا في العلاف بينما تكلفة الناتج
+    على الرف ناقصة. المعالجة: إن كان للأمر أوامر فرعية والفرق موجبًا، نصيب الوحدات
+    الموجودة على الرف من دفعات هذا الأمر يُعاد تقييمه لمخزون الناتج (Dr مخزون / Cr WIP)
+    ويرتفع cost_price للمنتج، والباقي فقط يُرحّل فروقًا. بلا أبناء أو بفرق سالب:
+    السلوك القديم كما هو (الفرق كله فروق تصنيع).
+    """
+    residual = _wip_residual(db, po)
+    if residual == 0:
+        return
+    company_id = db.info["company_id"]
+    has_children = db.query(models.ProductionOrder.id).filter(
+        models.ProductionOrder.parent_order_id == po.id,
+        models.ProductionOrder.company_id == company_id,
+    ).first() is not None
+    revalued = Decimal("0")
+    on_hand = Decimal("0")
+    if has_children and residual > 0 and dec(po.qty_produced) > 0:
+        on_hand = dec(db.query(func.coalesce(func.sum(models.StockLot.qty_remaining), 0)).filter(
+            models.StockLot.company_id == company_id,
+            models.StockLot.source == "production",
+            models.StockLot.reference == po.code,
+        ).scalar())
+        if on_hand > 0:
+            late_unit = (residual / dec(po.qty_produced)).quantize(Decimal("0.0001"))
+            revalued = min((late_unit * on_hand).quantize(Decimal("0.01")), residual)
+        if revalued > 0:
+            product = db.query(models.Product).filter(models.Product.id == po.product_id).with_for_update().first()
+            wip_acc, inventory_acc, _s, _v = _mfg_accounts(db, company_id)
+            AccountingEngine.create_entry(
+                db=db,
+                company_id=company_id,
+                user_id=user.id,
+                description=f"Production Order {po.code}: إعادة تقييم ناتج (تكلفة أبناء متأخرة)",
+                items=_stamped(
+                    [
+                        {"account_id": inventory_acc, "debit": revalued, "credit": 0},
+                        {"account_id": wip_acc, "debit": 0, "credit": revalued},
+                    ],
+                    po,
+                ),
+                reference=po.code,
+            )
+            if product is not None and dec(product.quantity) > 0:
+                product.cost_price = ((dec(product.quantity) * dec(product.cost_price) + revalued) / dec(product.quantity)).quantize(Decimal("0.01"))  # type: ignore
+            audit(db, user, "update", "production_order", po,
+                  f"إعادة تقييم {revalued} على {q3(on_hand)} وحدة على الرف — تكلفة أبناء وصلت بعد تسعير الدفعات")
+            residual = (residual - revalued).quantize(Decimal("0.01"))
+    if residual != 0:
+        _post_variance(db, po, user, residual, reason)
 
 
 def _check_warehouse_access(db: Session, user: models.User, *warehouse_ids: int) -> None:
@@ -1027,13 +1083,14 @@ def manufacturing_report(
     )
 
 
-def _requirements_for(db: Session, po: models.ProductionOrder, only_seq: Optional[int] = None):
+def _requirements_for(db: Session, po: models.ProductionOrder, only_seq: Optional[int] = None, qty_override: Optional[Decimal] = None):
     """احسب متطلبات الصرف من نسخة البنود المثبتة على الأمر (snapshot) — أو من القائمة نفسها للأوامر القديمة.
 
     (الكمية لكل وحدة × (1 + الفاقد)) × المخطط / كمية الناتج — عشري دقيق.
     only_seq: صرف مكوّنات مرحلة محددة فقط (الصرف المرحلي)؛ None = الصرف المجمّع التقليدي
     (يتخطى المكوّنات المرتبطة بمراحل — تلك تُصرف من endpoint المرحلة). المكوّن الذي له قائمة
     مواد مفعّلة يُستثنى دائمًا (يُنتج عبر أمر تصنيع فرعي).
+    qty_override: كمية بديلة عن qty_planned — لوضع backflush (صرف على حجم الإنتاج الفعلي).
     """
     bom = po.bom
     if bom is None:
@@ -1041,6 +1098,7 @@ def _requirements_for(db: Session, po: models.ProductionOrder, only_seq: Optiona
     # الأوامر التي أُنشئت قبل الـ snapshot تعود لبنود القائمة مباشرة
     items = list(po.item_snapshots) if po.item_snapshots else list(bom.items)
     output_qty = max(dec(bom.output_qty), Decimal("1"))
+    qty_base = q3(qty_override) if qty_override is not None else dec(po.qty_planned)
     requirements = []
     total_cost = Decimal("0")
     for item in sorted(items, key=lambda it: it.id):
@@ -1050,7 +1108,7 @@ def _requirements_for(db: Session, po: models.ProductionOrder, only_seq: Optiona
             continue  # مكوّن مرحلي — يُصرف من صرف مرحلته
         if only_seq is not None and item.operation_seq != only_seq:
             continue
-        required = q3(dec(item.qty_per_output) * (1 + dec(item.scrap_pct) / 100) * dec(po.qty_planned) / output_qty)
+        required = q3(dec(item.qty_per_output) * (1 + dec(item.scrap_pct) / 100) * qty_base / output_qty)
         if required <= 0:
             required = q3("0.001")
         component = db.get(models.Product, item.component_id)
@@ -1068,11 +1126,13 @@ def _requirements_for(db: Session, po: models.ProductionOrder, only_seq: Optiona
     return requirements, total_cost
 
 
-def _allocate_lots(db: Session, company_id: int, warehouse_id: int, product_id: int, qty: Decimal) -> list:
+def _allocate_lots(db: Session, company_id: int, warehouse_id: int, product_id: int, qty: Decimal, *, block_expired: bool = True) -> list:
     """تخصيص صرف الخامة من اللوطات FIFO (الأقرب انتهاءً ثم الأقدم أولًا).
 
     إن لم يكن للخامة أي لوط متبقٍ في المخزن → صرف غير مرتبط بلوط (مخزون قديم قبل تبنّي اللوطات).
     وإن وُجدت لوطات ورصيدها لا يكفي → 409 حتى يُستلم ما يكفي بلوطات.
+    block_expired (الافتراضي) يمنع اللوطات المنتهية الصلاحية من الدخول للإنتاج —
+    وإن كانت الوحيدة المتاحة يُرفض الصرف برسالة واضحة بدل تفضيلها بالFEFO.
     اللوطات تُقفل (FOR UPDATE) — إصداران متزامنان لا يبالغان بخصم نفس اللوط (تدقيق 2026-11-18:
     كان غائبًا خلافًا لمسار البيع في stock.consume_lots).
     """
@@ -1092,19 +1152,55 @@ def _allocate_lots(db: Session, company_id: int, warehouse_id: int, product_id: 
         return []
     remaining = Decimal(str(qty))
     allocations: list = []
+    expired_skipped: list = []
+    from ..accounting import local_today
+    today = local_today()
     for lot in lots:
         if remaining <= 0:
             break
+        # حجب اللوطات المنتهية الصلاحية عن صرف الإنتاج (تدقيق 2026-11-19: كان FEFO يفضّلها!)
+        if block_expired and lot.expiry_date is not None and lot.expiry_date < today:
+            expired_skipped.append(lot)
+            continue
         take = min(Decimal(str(lot.qty_remaining)), remaining)
         lot.qty_remaining = Decimal(str(lot.qty_remaining)) - take  # type: ignore
         allocations.append((lot.id, take))
         remaining -= take
     if remaining > 0:
+        if expired_skipped:
+            codes = "، ".join(str(l.lot_code) for l in expired_skipped if Decimal(str(l.qty_remaining)) > 0)
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f"المتاح من المكوّن #{product_id} لوطات منتهية الصلاحية فقط ({codes}) — ممنوع صرفها للإنتاج؛ استلم رصيدًا صالحًا أولًا",
+            )
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             f"رصيد اللوطات لا يكفي للمكوّن #{product_id} — المتاح باللوطات {qty - remaining} والمطلوب {qty}",
         )
     return allocations
+
+
+def _record_consumption(db: Session, company_id: int, order_id: int, component_id: int, qty: Decimal, unit_cost: Decimal) -> None:
+    """سطر استهلاك مع upsert: القيد الفريد (أمر، مكوّن) يمنع صفين — الدفعات اللاحقة
+    تُراكم على الصف القائم بمتوسط مرجح للتكلفة بدل IntegrityError 500 (تدقيق 2026-11-19)."""
+    row = db.query(models.ProductionConsumption).filter(
+        models.ProductionConsumption.order_id == order_id,
+        models.ProductionConsumption.component_id == component_id,
+    ).first()
+    if row is None:
+        db.add(models.ProductionConsumption(
+            company_id=company_id,
+            order_id=order_id,
+            component_id=component_id,
+            qty=qty,
+            unit_cost=unit_cost,
+        ))
+        return
+    old_qty, old_cost = dec(row.qty), dec(row.unit_cost)
+    new_qty = old_qty + qty
+    blended = ((old_qty * old_cost + qty * unit_cost) / new_qty).quantize(Decimal("0.0001")) if new_qty > 0 else unit_cost
+    row.qty = new_qty  # type: ignore[assignment]
+    row.unit_cost = blended  # type: ignore[assignment]
 
 
 def _issue_requirements(db: Session, po: models.ProductionOrder, requirements, wip_acc: int, inventory_acc: int, user: models.User, label: str):
@@ -1155,13 +1251,7 @@ def _issue_requirements(db: Session, po: models.ProductionOrder, requirements, w
         reason = "production_issue_substitute" if actual.id != component.id else "production_issue"
         move_stock(db, locked[actual.id], po.raw_warehouse_id, -required, reason, reference=po.code)
     for component, actual, required, unit_cost in chosen:
-        db.add(models.ProductionConsumption(
-            company_id=company_id,  # type: ignore
-            order_id=po.id,  # type: ignore
-            component_id=actual.id,  # type: ignore — المُستهلك فعلاً (أساسي أو بديل)
-            qty=required,  # type: ignore
-            unit_cost=unit_cost,  # type: ignore
-        ))
+        _record_consumption(db, company_id, po.id, actual.id, required, unit_cost)
     # تخصيص اللوطات FIFO — يوثّق أي لوط استُهلك لأي مكوّن (التتبع العكسي)
     for component, actual, required, _unit_cost in chosen:
         for lot_id, lot_qty in _allocate_lots(db, company_id, po.raw_warehouse_id, actual.id, required):
@@ -1322,6 +1412,45 @@ def subcontract_custody_for_order(order_id: int, db: Session = Depends(get_db), 
     return result
 
 
+def _create_child_orders_for(db: Session, po: models.ProductionOrder, requirements, user: models.User) -> list:
+    """أوامر فرعية آلية لمكوّنات لها قائمة مواد مفعّلة (تدقيق 2026-11-19).
+
+    مشترك بين الصرف المجمّع والمرحلي — قبل الإصلاح كان الصرف المرحلي يتجاهل مكوّنات
+    المرحلة ذات BOM بصمت فتسقط تكلفة المجموعة من WIP الأب. المخرجات تُحمّل على WIP
+    الأب آليًا عند إنتاج الابن (حلقة التكلفة في produce_batch).
+    """
+    company_id = db.info["company_id"]
+    children_created = []
+    for component, required, _unit_cost, has_own_bom in requirements:
+        if not has_own_bom:
+            continue
+        child_bom = db.query(models.Bom).filter(
+            models.Bom.company_id == company_id,
+            models.Bom.product_id == component.id,
+            models.Bom.is_active.is_(True),
+        ).first()
+        child_code = unique_code(db, models.ProductionOrder, company_id, component.name, "MO", max_length=50)
+        child = models.ProductionOrder(
+            company_id=company_id,  # type: ignore
+            code=child_code,  # type: ignore
+            product_id=component.id,  # type: ignore
+            bom_id=child_bom.id,  # type: ignore
+            qty_planned=required,  # type: ignore
+            status="draft",  # type: ignore
+            raw_warehouse_id=po.raw_warehouse_id,  # type: ignore
+            output_warehouse_id=po.raw_warehouse_id,  # type: ignore
+            parent_order_id=po.id,  # type: ignore
+            notes=f"أمر فرعي تلقائي من {po.code} — تشغيلة مكوّن {component.name}",  # type: ignore
+            created_by=user.id,  # type: ignore
+        )
+        db.add(child)
+        db.flush()
+        _snapshot_operations(db, company_id, child, child_bom)
+        children_created.append(child.code)
+        audit(db, user, "create", "production_order", child, f"أمر فرعي تلقائي من {po.code} — {component.name} × {q3(required)}")
+    return children_created
+
+
 @production_orders.post("/{order_id}/issue", response_model=schemas.ProductionOrderOut)
 def issue_production_order(
     order_id: int,
@@ -1354,34 +1483,7 @@ def issue_production_order(
             op.status = "in_progress"  # type: ignore
 
     # التصنيع المرحلي: مكوّن له قائمة مواد مفعّلة -> أنشئ له أمر تصنيع فرعي (مسودة) بنفس الكمية المطلوبة
-    children_created = []
-    for component, required, _unit_cost, has_own_bom in requirements:
-        if not has_own_bom:
-            continue
-        child_bom = db.query(models.Bom).filter(
-            models.Bom.company_id == company_id,
-            models.Bom.product_id == component.id,
-            models.Bom.is_active.is_(True),
-        ).first()
-        child_code = unique_code(db, models.ProductionOrder, company_id, component.name, "MO", max_length=50)
-        child = models.ProductionOrder(
-            company_id=company_id,  # type: ignore
-            code=child_code,  # type: ignore
-            product_id=component.id,  # type: ignore
-            bom_id=child_bom.id,  # type: ignore
-            qty_planned=required,  # type: ignore
-            status="draft",  # type: ignore
-            raw_warehouse_id=po.raw_warehouse_id,  # type: ignore
-            output_warehouse_id=po.raw_warehouse_id,  # type: ignore
-            parent_order_id=po.id,  # type: ignore
-            notes=f"أمر فرعي تلقائي من {po.code} — تشغيلة مكوّن {component.name}",  # type: ignore
-            created_by=user.id,  # type: ignore
-        )
-        db.add(child)
-        db.flush()
-        _snapshot_operations(db, company_id, child, child_bom)
-        children_created.append(child.code)
-        audit(db, user, "create", "production_order", child, f"أمر فرعي تلقائي من {po.code} — {component.name} × {q3(required)}")
+    children_created = _create_child_orders_for(db, po, requirements, user)
 
     audit(db, user, "update", "production_order", po, f"بدء تشغيل {po.code} — صرف خامات {q3(total_cost)}" + (f" · أوامر فرعية: {', '.join(children_created)}" if children_created else ""))
     db.commit()
@@ -1415,14 +1517,21 @@ def issue_operation_materials(
     wip_acc, inventory_acc, scrap_acc, variance_acc = _mfg_accounts(db, company_id)
 
     requirements, _total = _requirements_for(db, po, only_seq=seq)
-    if not any(not has_own_bom for _c, _r, _u, has_own_bom in requirements):
+    if not any(not has_own_bom for _c, _r, _u, has_own_bom in requirements) and not any(
+        has_own_bom for _c, _r, _u, has_own_bom in requirements
+    ):
         raise HTTPException(422, "لا توجد خامات مرتبطة بهذه المرحلة في قائمة المواد")
 
     total_cost = _issue_requirements(db, po, requirements, wip_acc, inventory_acc, user, label=f" — مرحلة {op.name}")
+    # مكوّنات المرحلة ذات BOM: أوامر فرعية آلية — تكلفة المجموعة تُحمّل على WIP الأب
+    # عند إنتاج الابن (نفس آلية الصرف المجمّع) بدل تجاهل صامت يفسد التكلفة الفعلية
+    children_created = _create_child_orders_for(db, po, requirements, user)
     op.issued = True  # type: ignore
     if op.status == "pending":
         op.status = "in_progress"  # type: ignore
-    audit(db, user, "update", "production_order", po, f"صرف مرحلة {op.name} من {po.code} — {q3(total_cost)}")
+    audit(db, user, "update", "production_order", po,
+          f"صرف مرحلة {op.name} من {po.code} — {q3(total_cost)}"
+          + (f" · أوامر فرعية: {', '.join(children_created)}" if children_created else ""))
     db.commit()
     db.refresh(po)
     _consumptions_out(po)
@@ -1550,6 +1659,17 @@ def produce_batch(
 ):
     """تسجيل إنتاج دفعة: إضافة الكمية لمخزن المنتج التام + تحديث تكلفة المنتج (متوسط مرجح) + قيد."""
     po = _locked_po_or_404(db, order_id)
+    company_id = db.info["company_id"]
+    product_probe = db.get(models.Product, po.product_id)
+    is_backflush = product_probe is not None and bool(product_probe.backflush_enabled)  # type: ignore[union-attr]
+    # Backflush: منتج مفعّل → الخامات تُصرف آليًا عند كل تسجيل إنتاج على الإنتاج
+    # التراكمي (نمط Backflush القياسي — بلا صرف مسبق). التجميعات العميقة وبنود
+    # المراحل مرفوضة صراحةً — تلك تستخدم الصرف المسبق (موثق في خارطة SAP).
+    if po.status == "draft":
+        if not is_backflush:
+            raise HTTPException(status.HTTP_409_CONFLICT, "الإنتاج متاح فقط لأوامر قيد التنفيذ")
+        po.status = "in_progress"  # type: ignore[assignment]
+        audit(db, user, "update", "production_order", po, "backflush: تأكيد أمر مسودّة بالبدء بالإنتاج")
     if po.status != "in_progress":
         raise HTTPException(status.HTTP_409_CONFLICT, "الإنتاج متاح فقط لأوامر قيد التنفيذ")
     _check_warehouse_access(db, user, po.output_warehouse_id)
@@ -1558,17 +1678,59 @@ def produce_batch(
     if qty > remaining:
         raise HTTPException(422, f"الكمية المطلوبة أكبر من المتبقي للتشغيل ({q3(remaining)})")
 
-    company_id = db.info["company_id"]
+    # تخفيف الخامات (backflush): المطلوب التراكمي للإنتاج حتى الآن − المصروف سابقًا =
+    # دلتا تُصرف الآن — كل دفعة لاحقة تُخفّف نصيبها بدل صفر (تدقيق 2026-11-19).
+    if is_backflush:
+        bom_items_src = list(po.item_snapshots) if po.item_snapshots else list(po.bom.items if po.bom else [])
+        if any(it.operation_seq is not None for it in bom_items_src):
+            raise HTTPException(422, "backflush لا يدعم الصرف المرحلي (بنود مرتبطة بعمليات) — استخدم الصرف المسبق")
+        produced_total = dec(po.qty_produced) + qty
+        requirements_total, _cost_t = _requirements_for(db, po, qty_override=q3(produced_total))
+        if any(has_own_bom for _c, _r, _u, has_own_bom in requirements_total):
+            raise HTTPException(
+                422,
+                "backflush غير متاح للمنتجات متعددة المستويات (مكونات لها BOM) — استخدم الصرف المسبق",
+            )
+        already: dict = {}
+        for c in po.consumptions:
+            already[c.component_id] = already.get(c.component_id, Decimal("0")) + dec(c.qty)
+        delta_reqs = []
+        for component, required, unit_cost, has_own_bom in requirements_total:
+            delta = q3(required) - q3(already.get(component.id, Decimal("0")))
+            if delta > 0:
+                delta_reqs.append((component, delta, unit_cost, has_own_bom))
+        if delta_reqs:
+            _check_warehouse_access(db, user, po.raw_warehouse_id)
+            wip_bf, inv_bf, _scrap_bf, _var_bf = _mfg_accounts(db, company_id)
+            _issue_requirements(db, po, delta_reqs, wip_bf, inv_bf, user, label=" (backflush)")
+            audit(db, user, "update", "production_order", po,
+                  f"backflush: تخفيف خامات تراكمي — إجمالي المنتج {q3(produced_total)}")
+
     wip_acc, inventory_acc, scrap_acc, variance_acc = _mfg_accounts(db, company_id)
 
     # قفل صف المنتج قبل تحريك المخزون (عقد move_stock) — يمنع سباق التكلفة والمخزون
     product = db.query(models.Product).filter(models.Product.id == po.product_id).with_for_update().first()
     if product is None:
         raise HTTPException(422, "المنتج النهائي غير موجود")
-    # تكلفة الوحدة المخصصة = إجمالي (الخامات + الأجور والأعباء) / الكمية المخططة
-    total_cost = _total_cost(po)
+    # تكلفة الوحدة المخصصة = إجمالي (الخامات + الأجور والأعباء) / الكمية المخططة —
+    # في backflush: أساس التكلفة التراكمي − ما امتصته الدفعات السابقة، مقسومًا على كمية
+    # الدفعة الفعلية (تكلفة الدفعة = نصيبها من التخفيف التراكمي — لا علاف زائف عند الإغلاق)
     planned = dec(po.qty_planned)
-    unit_cost = (total_cost / planned) if planned else Decimal("0")
+    if is_backflush:
+        db.flush()  # سطور تخفيف backflush يجب أن تُرى قبل حساب الأساس (autoflush=False)
+        cons_rows = db.query(models.ProductionConsumption).filter(models.ProductionConsumption.order_id == po.id).all()
+        cost_basis = (
+            sum((dec(r.qty) * dec(r.unit_cost) for r in cons_rows), Decimal("0"))
+            + sum((dec(c.amount or 0) for c in po.costs), Decimal("0"))
+        ).quantize(Decimal("0.01"))
+        prior_batches_cost = sum(
+            (dec(b.cost) for b in db.query(models.ProductionBatch).filter(models.ProductionBatch.order_id == po.id).all()),
+            Decimal("0"),
+        )
+        unit_cost = ((cost_basis - prior_batches_cost) / qty).quantize(Decimal("0.0001")) if qty else Decimal("0")
+    else:
+        total_cost = _total_cost(po)
+        unit_cost = (total_cost / planned) if planned else Decimal("0")
     batch_cost = (unit_cost * qty).quantize(Decimal("0.01"))
 
     # المنتجات الثانوية: قيمتها (بسعر تكلفتها) تخفّض ما يمتصه المنتج الرئيسي من WIP
@@ -1648,6 +1810,7 @@ def produce_batch(
                 models.StockLot.warehouse_id == po.output_warehouse_id,
                 models.StockLot.lot_code == batch_no,
             )
+            .with_for_update()
             .first()
         )
         if lot is None:
@@ -1714,13 +1877,7 @@ def produce_batch(
                 reference=parent.code,
             )
             child_unit = (effective_batch_cost / qty).quantize(Decimal("0.01")) if qty else Decimal("0")
-            db.add(models.ProductionConsumption(
-                company_id=company_id,  # type: ignore
-                order_id=parent.id,  # type: ignore
-                component_id=po.product_id,  # type: ignore
-                qty=qty,  # type: ignore
-                unit_cost=child_unit,  # type: ignore
-            ))
+            _record_consumption(db, company_id, parent.id, po.product_id, qty, child_unit)
             audit(db, user, "update", "production_order", parent,
                   f"استهلاك مجموعة فرعية: {po.product.name if po.product else po.product_id} × {q3(qty)} بتكلفة الدفعة {effective_batch_cost} (من {po.code})")
         elif parent is not None:
@@ -1730,11 +1887,9 @@ def produce_batch(
     if dec(po.qty_produced) + dec(po.qty_scrapped) >= planned:  # type: ignore
         po.status = "completed"  # type: ignore
         po.completed_at = datetime.now(timezone.utc)  # type: ignore
-        # اكتمل الأمر: صفِّر WIP تمامًا — أي رصيد متبقٍ (تكاليف أُضيفت بين الدفعات، فواصل تقريب)
-        # يُرحَّل لفروق التصنيع. بدون هذا القيد كان WIP يعلق فيه رصيد للأبد.
-        residual = _wip_residual(db, po)
-        if residual != 0:
-            _post_variance(db, po, user, residual, f"Production Order {po.code}: فروق تصنيع (اكتمال تلقائي)")
+        # اكتمل الأمر: صفِّر WIP تمامًا — مع إعادة تقييم الناتج على الرف إن وصلت
+        # تكلفة أبناء متأخرة، والباقي فروق. بدون هذا كان WIP يعلق فيه رصيد للأبد.
+        _finalize_wip(db, po, user, f"Production Order {po.code}: فروق تصنيع (اكتمال تلقائي)")
     audit(db, user, "update", "production_order", po, f"إنتاج {q3(qty)} من {q3(planned)} — تكلفة الدفعة {batch_cost}")
     db.commit()
     db.refresh(po)
@@ -1755,8 +1910,10 @@ def close_production_order(
 
     # الفروق = رصيد WIP الفعلي المتبقي (خامات + أجور − دفعات مُرحّلة − هالك مُرحّل)
     # الطريقة القديمة (total − unit×produced) كانت تخصم الهالك مرتين وتُدين WIP برصيد سالب.
+    # مع أبناء أنتجوا بعد دفعات الأب: نصيب الناتج على الرف يُعاد تقييمه أولًا (متأخرات التكلفة).
     variance = _wip_residual(db, po)
-    _post_variance(db, po, user, variance, f"Production Order {po.code}: فروق تصنيع")
+    _finalize_wip(db, po, user, f"Production Order {po.code}: فروق تصنيع")
+    audit(db, user, "update", "production_order", po, f"إنهاء {po.code} — فروق {variance}")
 
     po.status = "completed"  # type: ignore
     po.completed_at = datetime.now(timezone.utc)  # type: ignore
@@ -1808,9 +1965,9 @@ def fg_return(
         )
     )
     target_lot = (
-        lot_q.filter(models.StockLot.lot_code == payload.batch_no).first()
+        lot_q.filter(models.StockLot.lot_code == payload.batch_no).with_for_update().first()
         if payload.batch_no
-        else lot_q.filter(models.StockLot.qty_remaining > 0).order_by(models.StockLot.id.desc()).first()
+        else lot_q.filter(models.StockLot.qty_remaining > 0).order_by(models.StockLot.id.desc()).with_for_update().first()
     )
     if target_lot is not None:
         target_lot.qty_remaining = max(Decimal("0"), Decimal(str(target_lot.qty_remaining or 0)) - qty)  # type: ignore
@@ -1834,6 +1991,97 @@ def fg_return(
     if po.status == "completed" and dec(po.qty_produced) + dec(po.qty_scrapped) < dec(po.qty_planned):  # type: ignore[operator]
         po.status = "in_progress"  # type: ignore[assignment]  # إعادة الشغل تُعيد الأمر للتنفيذ
     audit(db, user, "fg_return", "production_order", po, f"مرتجع تامة الصنع {q3(qty)} — قيمة {cost}" + (f" · {payload.reason}" if payload.reason else ""))
+    db.commit()
+    db.refresh(po)
+    _consumptions_out(po)
+    return _po_out(po)
+
+
+@production_orders.post("/{order_id}/material-return", response_model=schemas.ProductionOrderOut)
+def material_return(
+    order_id: int,
+    payload: schemas.ProductionMaterialReturnIn,
+    db: Session = Depends(get_db),
+    user: models.User = Depends(require_manager),
+):
+    """إرجاع مواد جزئي من أمر قيد التنفيذ إلى مخزن الخامات (تدقيق 2026-11-18 —
+    كان الإلغاء كله-أو-لا-شيء): Dr المخزون / Cr WIP بتكلفة الاستهلاك الأصلية،
+    وخصم الاستهلاك واللوطات المرتبطة — والفروق النهائية يعالجها قيد الإغلاق.
+    يعكس قيم الوحدات الأخيرة المصروفة (LIFO عكسي) ليبقى WIP متسقًا مع الدفعات المنتجة."""
+    po = _locked_po_or_404(db, order_id)
+    if po.status != "in_progress":
+        raise HTTPException(status.HTTP_409_CONFLICT, "إرجاع المواد متاح لأوامر قيد التنفيذ فقط")
+    company_id = db.info["company_id"]
+    component = db.query(models.Product).filter(
+        models.Product.id == payload.component_id,
+        models.Product.company_id == company_id,
+    ).with_for_update().first()
+    if component is None:
+        raise HTTPException(422, f"المكوّن {payload.component_id} غير موجود")
+    qty = q3(payload.qty)
+    cons = [c for c in po.consumptions if c.component_id == payload.component_id]
+    consumed = sum((dec(c.qty) for c in cons), Decimal("0"))
+    if qty > consumed:
+        raise HTTPException(409, f"المُستهلك من هذا المكوّن {q3(consumed)} فقط — المرتجع {q3(qty)} أكبر")
+
+    wip_acc, inventory_acc, _scrap, _var = _mfg_accounts(db, company_id)
+    returned_value = Decimal("0")
+    remaining = qty
+    # عكس الأحدث أولًا (LIFO عكسي على سطور الاستهلاك) — الدفعات المنتجة سابقة بثبات
+    for c in reversed(cons):
+        if remaining <= 0:
+            break
+        take = min(dec(c.qty), remaining)
+        value = (take * dec(c.unit_cost)).quantize(Decimal("0.01"))
+        returned_value += value
+        move_stock(db, component, po.raw_warehouse_id, take, "production_material_return", reference=po.code,
+                   reason_note=(payload.reason or "")[:200] or None)
+        # خصم اللوطات المرتبطة بهذا السطر (آخر خصم أولًا — LIFO على ConsumptionLot)
+        cl_rows = (
+            db.query(models.ConsumptionLot)
+            .filter(
+                models.ConsumptionLot.order_id == po.id,
+                models.ConsumptionLot.component_id == payload.component_id,
+            )
+            .order_by(models.ConsumptionLot.id.desc())
+            .all()
+        )
+        cl_remaining = take
+        for cl in cl_rows:
+            if cl_remaining <= 0:
+                break
+            give = min(dec(cl.qty), cl_remaining)
+            # قفل اللوط المستعاد — مسار البيع يقفل اللوطات عند الخصم (منع lost-update)
+            lot = db.query(models.StockLot).filter(models.StockLot.id == cl.lot_id).with_for_update().first()
+            if lot is not None:
+                lot.qty_remaining = Decimal(str(lot.qty_remaining or 0)) + give  # type: ignore
+            cl.qty = dec(cl.qty) - give  # type: ignore[assignment]
+            cl_remaining -= give
+            if dec(cl.qty) <= 0:
+                db.delete(cl)
+        if dec(c.qty) <= take:
+            db.delete(c)
+        else:
+            c.qty = dec(c.qty) - take  # type: ignore[assignment]
+        remaining -= take
+    if returned_value <= 0:
+        raise HTTPException(422, "لا قيمة مُرجعة — تحقق من استهلاك هذا المكوّن")
+    AccountingEngine.create_entry(
+        db=db,
+        company_id=company_id,
+        user_id=user.id,
+        description=f"Production Order {po.code}: إرجاع مواد {component.sku} × {q3(qty)}" + (f" — {payload.reason}" if payload.reason else ""),
+        items=_stamped(
+            [
+                {"account_id": inventory_acc, "debit": returned_value, "credit": 0},
+                {"account_id": wip_acc, "debit": 0, "credit": returned_value},
+            ],
+            po,
+        ),
+        reference=po.code,
+    )
+    audit(db, user, "material_return", "production_order", po,
+          f"إرجاع مواد {component.sku} × {q3(qty)} — قيمة {returned_value}" + (f" · {payload.reason}" if payload.reason else ""))
     db.commit()
     db.refresh(po)
     _consumptions_out(po)
@@ -1989,6 +2237,7 @@ def qc_production_batch(
                 models.StockLot.warehouse_id == po.output_warehouse_id,
                 models.StockLot.lot_code == batch.batch_no,
             )
+            .with_for_update()
             .first()
         )
         if batch_lot is not None:
@@ -2191,9 +2440,18 @@ def cancel_running_order(
         )
         db.delete(cost)
 
-    # إعادة اللوطات المستهلكة إلى رصيدها (التتبع يبقى موثقًا بالسجل)
-    for cl in db.query(models.ConsumptionLot).filter(models.ConsumptionLot.order_id == po.id).all():
-        lot = db.get(models.StockLot, cl.lot_id)
+    # إعادة اللوطات المستهلكة إلى رصيدها (التتبع يبقى موثقًا بالسجل) — بأقفال مرتبة
+    cl_all = db.query(models.ConsumptionLot).filter(models.ConsumptionLot.order_id == po.id).all()
+    restore_lots = {
+        l.id: l
+        for l in db.query(models.StockLot)
+        .filter(models.StockLot.id.in_([cl.lot_id for cl in cl_all]))
+        .order_by(models.StockLot.id.asc())
+        .with_for_update()
+        .all()
+    } if cl_all else {}
+    for cl in cl_all:
+        lot = restore_lots.get(cl.lot_id)
         if lot is not None:
             lot.qty_remaining = Decimal(str(lot.qty_remaining)) + Decimal(str(cl.qty))  # type: ignore
     db.query(models.ConsumptionLot).filter(models.ConsumptionLot.order_id == po.id).delete(synchronize_session=False)
@@ -2294,7 +2552,9 @@ def trace_batch(batch_no: str, db: Session = Depends(get_db), _: models.User = D
 def trace_forward_lot(lot_id: int, db: Session = Depends(get_db), _: models.User = Depends(get_current_user)):
     """تتبع أمامي (سحب استدعاء): لوط خام ← كل أوامر التصنيع التي استهلكته ← دفعاته النهائية ورصيدها الحالي."""
     company_id = db.info["company_id"]
-    lot = db.get(models.StockLot, lot_id)
+    lot = db.query(models.StockLot).filter(
+        models.StockLot.id == lot_id, models.StockLot.company_id == company_id
+    ).first()
     if lot is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"اللوط {lot_id} غير موجود")
     product = db.get(models.Product, lot.product_id)
@@ -2470,17 +2730,24 @@ def order_consumption_lots(order_id: int, db: Session = Depends(get_db), _: mode
 def mrp_suggestions(
     product_id: int,
     qty: float = Query(gt=0),
+    warehouse_id: Optional[int] = Query(None, description="قارن الرصيد بمخزن محدد (مخزن صرف الخامات) بدل كل الشركة"),
     db: Session = Depends(get_db),
     _: models.User = Depends(get_current_user),
 ):
-    """اقتراحات تخطيط الاحتياجات: فجّر قائمة المواد عبر كل المستويات وقارن بالمخزون الكلي.
+    """اقتراحات تخطيط الاحتياجات: فجّر قائمة المواد عبر كل المستويات وقارن بالمخزون.
 
+    بدون warehouse_id: المخزون الكلي للشركة. معه: رصيد المخزن المحدد فقط — أدق
+    للصرف الفعلي (الصرف يحدث من مخزن الخامات، لا من مخزون الشركة الكلي).
     لكل مكوّن: العجز واقتراح الكمية — إنتاج داخلي (له قائمة مواد) أو شراء.
     """
     company_id = db.info["company_id"]
     product = db.get(models.Product, product_id)
     if product is None or product.company_id != company_id:
         raise HTTPException(422, "المنتج غير موجود")
+    if warehouse_id is not None:
+        wh = db.get(models.Warehouse, warehouse_id)
+        if wh is None or wh.company_id != company_id:
+            raise HTTPException(422, "المخزن غير موجود")
 
     totals: dict = {}  # component_id -> Decimal إجمالي المطلوب عبر كل المستويات
     has_bom_cache: dict = {}
@@ -2512,7 +2779,7 @@ def mrp_suggestions(
         comp = db.get(models.Product, comp_id)
         if comp is None:
             continue
-        in_stock = dec(comp.quantity)
+        in_stock = stock_available(db, comp_id, warehouse_id) if warehouse_id is not None else dec(comp.quantity)
         shortfall = max(Decimal("0"), (totals[comp_id] - in_stock).quantize(Decimal("0.001")))
         lines.append(schemas.MrpComponentSuggestion(
             product_id=comp_id, product_name=comp.name, unit=comp.unit,
@@ -2526,41 +2793,64 @@ def mrp_suggestions(
 @production_orders.get("/mrp/aggregate", response_model=schemas.MrpAggregateOut)
 def mrp_aggregate(
     sales_order_id: Optional[int] = Query(None, description="حصر الطلب على أمر بيع واحد (MTO)"),
+    status: str = Query("draft", pattern="^(draft|confirmed|all)$",
+                        description="أساس الطلب المعلن: draft (المسودات — المؤكدة خُصم مخزونها) / confirmed (مؤكدة غير مسلّمة) / all"),
     db: Session = Depends(get_db),
     _: models.User = Depends(get_current_user),
 ):
-    """تخطيط الاحتياجات الإجمالي: لكل منتج له قائمة مواد مفعّلة — كميات أوامر البيع المسودة
-    (الطلب القادم) مقابل الرصيد الكلي، مع اقتراح كمية إنتاج عند العجز.
+    """تخطيط الاحتياجات الإجمالي: لكل منتج له قائمة مواد مفعّلة — كمية الطلب المفتوح
+    (حسب أساس status المعلن، الافتراضي المسودات) مقابل الرصيد الكلي، مع اقتراح كمية
+    إنتاج عند العجز. الأساس يعود معلنًا في demand_basis — موحّد التفسير مع /mrp.
     مع sales_order_id: النواقص اللازمة لتنفيذ أمر بيع بعينه."""
     company_id = db.info["company_id"]
     if sales_order_id is not None:
         so = db.get(models.SalesOrder, sales_order_id)
         if so is None or so.company_id != company_id:
             raise HTTPException(404, "أمر البيع غير موجود")
-    # الطلب المفتوح = بنود أوامر البيع المسودة (المؤكدة خُصم مخزونها بالفعل)
-    demand_rows = (
-        db.query(models.SalesOrderItem.product_id, func.sum(models.SalesOrderItem.quantity))
-        .join(models.SalesOrder, models.SalesOrderItem.order_id == models.SalesOrder.id)
-        .filter(models.SalesOrder.company_id == company_id, models.SalesOrder.status == "draft")
-        .group_by(models.SalesOrderItem.product_id)
-        .all()
-    )
-    # (لأمر بيع واحد: استعلام مباشر على بنوده بدل مسودة الكل)
-    if sales_order_id is not None:
+    # الطلب المفتوح حسب الأساس: المسودات كاملةً (المؤكدة خُصم مخزونها بالفعل) و/أو المؤكدة غير المسلّمة
+    demand_map: dict = {}
+    if status in ("draft", "all"):
         demand_rows = (
+            db.query(models.SalesOrderItem.product_id, func.sum(models.SalesOrderItem.quantity))
+            .join(models.SalesOrder, models.SalesOrderItem.order_id == models.SalesOrder.id)
+            .filter(models.SalesOrder.company_id == company_id, models.SalesOrder.status == "draft")
+            .group_by(models.SalesOrderItem.product_id)
+            .all()
+        )
+        for pid, qty in demand_rows:
+            demand_map[pid] = demand_map.get(pid, Decimal("0")) + dec(qty)
+    if status in ("confirmed", "all"):
+        confirmed_rows = (
+            db.query(
+                models.SalesOrderItem.product_id,
+                func.sum(models.SalesOrderItem.quantity),
+                func.sum(models.SalesOrderItem.delivered_quantity),
+            )
+            .join(models.SalesOrder, models.SalesOrderItem.order_id == models.SalesOrder.id)
+            .filter(models.SalesOrder.company_id == company_id, models.SalesOrder.status == "confirmed")
+            .group_by(models.SalesOrderItem.product_id)
+            .all()
+        )
+        for pid, qty, delivered in confirmed_rows:
+            pending = dec(qty) - dec(delivered)
+            if pending > 0:
+                demand_map[pid] = demand_map.get(pid, Decimal("0")) + pending
+    # (لأمر بيع واحد: بنوده مباشرة بدل أساس الشركة الكلي)
+    if sales_order_id is not None:
+        so_rows = (
             db.query(models.SalesOrderItem.product_id, func.sum(models.SalesOrderItem.quantity))
             .filter(models.SalesOrderItem.order_id == sales_order_id)
             .group_by(models.SalesOrderItem.product_id)
             .all()
         )
-    demand = {pid: dec(qty) for pid, qty in demand_rows}
+        demand_map = {pid: dec(qty) for pid, qty in so_rows}
     lines = []
     for bom in db.query(models.Bom).filter(models.Bom.company_id == company_id, models.Bom.is_active.is_(True)).all():
         product = bom.product
-        if product is None or demand.get(product.id, Decimal("0")) <= 0:
+        if product is None or demand_map.get(product.id, Decimal("0")) <= 0:
             continue
         in_stock = dec(product.quantity)
-        open_demand = demand[product.id]
+        open_demand = demand_map[product.id]
         shortfall = max(Decimal("0"), (open_demand - in_stock).quantize(Decimal("0.001")))
         if shortfall <= 0:
             continue
@@ -2569,7 +2859,7 @@ def mrp_aggregate(
             in_stock=in_stock, open_demand=open_demand, shortfall=shortfall, has_bom=True,
         ))
     lines.sort(key=lambda r: r.shortfall, reverse=True)
-    return schemas.MrpAggregateOut(lines=lines)
+    return schemas.MrpAggregateOut(demand_basis=status, lines=lines)
 
 
 @production_orders.post("/mrp/execute", response_model=schemas.MrpExecuteOut)
@@ -2731,7 +3021,7 @@ def add_production_cost(
         raise HTTPException(status.HTTP_409_CONFLICT, "إضافة التكاليف متاحة للأوامر في المسودة أو قيد التنفيذ فقط")
 
     company_id = db.info["company_id"]
-    wip_acc = _account_id_by_code(db, company_id, WIP_CODE)
+    wip_acc, _inv, _scrap, _var = _mfg_accounts(db, company_id)  # خرائط الشركة — لا ثوابت
     if payload.cost_type == "subcontract":
         if po.subcontractor_id is None:
             raise HTTPException(422, "تكلفة التصنيع الخارجي تتطلب تحديد مورد التصنيع الخارجي على الأمر")
@@ -2790,7 +3080,7 @@ def delete_production_cost(
         raise HTTPException(status.HTTP_409_CONFLICT, "حذف التكاليف متاح للأوامر في المسودة أو قيد التنفيذ فقط")
 
     company_id = db.info["company_id"]
-    wip_acc = _account_id_by_code(db, company_id, WIP_CODE)
+    wip_acc, _inv, _scrap, _var = _mfg_accounts(db, company_id)  # خرائط الشركة — لا ثوابت
     if cost.cost_type == "subcontract":
         supplier = db.get(models.Supplier, po.subcontractor_id) if po.subcontractor_id else None
         credit_acc = supplier.chart_account_id if supplier else None
@@ -2973,8 +3263,9 @@ def lines_oee(
     db: Session = Depends(get_db),
     _: models.User = Depends(get_current_user),
 ):
-    """OEE مبسط لكل خط: التوافر = (الزمن المخطط − التوقفات) / الزمن المخطط،
-    والأداء من متابعة مراكز التشغيل القائمة — التقرير يجمع التوقفات بالأسباب."""
+    """OEE لكل خط: التوافر = (الزمن المخطط − التوقفات) / المخطط، والجودة = دفعات معتمدة
+    QC ÷ المنتج كله (أوامر الخط في النافذة)، وOEE = التوافر × الجودة — عامل الأداء (P)
+    يحتاج تتبع زمن تشغيل فعلي غير موجود بعد فلا يُختلق. التقرير يجمع التوقفات بالأسباب."""
     company_id = db.info["company_id"]
     start = datetime.combine(date_from or (date.today() - timedelta(days=30)), datetime.min.time(), tzinfo=timezone.utc)
     end = datetime.combine(date_to or date.today(), datetime.max.time(), tzinfo=timezone.utc)
@@ -2992,10 +3283,32 @@ def lines_oee(
         days = max(1, (end - start).days + 1)
         planned_minutes = int(days * hours_per_day * 60)
         availability = round(100.0 * (planned_minutes - downtime_minutes) / planned_minutes, 1) if planned_minutes else None
+        # عامل الجودة: دفعات أوامر الخط في النافذة — المعتمد QC ÷ المنتج كله
+        batch_rows = (
+            db.query(models.ProductionBatch.qty, models.ProductionBatch.qc_status)
+            .join(models.ProductionOrder, models.ProductionBatch.order_id == models.ProductionOrder.id)
+            .filter(
+                models.ProductionOrder.company_id == company_id,
+                models.ProductionOrder.production_line_id == line.id,
+                models.ProductionBatch.produced_at >= start,
+                models.ProductionBatch.produced_at <= end,
+            )
+            .all()
+        )
+        produced_qty = sum((float(q or 0) for q, _s in batch_rows), 0.0)
+        passed_qty = sum((float(q or 0) for q, s in batch_rows if s == "passed"), 0.0)
+        quality_pct = round(100.0 * passed_qty / produced_qty, 1) if produced_qty > 0 else None
+        oee_pct = (
+            round(availability * quality_pct / 100.0, 1)
+            if availability is not None and quality_pct is not None
+            else None
+        )
         out.append(schemas.LineOeeRow(
             line_id=line.id, line_name=line.name,
             planned_minutes=planned_minutes, downtime_minutes=downtime_minutes,
             availability_pct=availability,
+            produced_qty=produced_qty, passed_qty=passed_qty,
+            quality_pct=quality_pct, oee_pct=oee_pct,
             downtime_by_reason=[{"reason": k, "minutes": v} for k, v in sorted(by_reason.items(), key=lambda x: -x[1])],
             open_downtimes=sum((1 for r in dts if r.ended_at is None), 0),
         ))
@@ -3006,30 +3319,45 @@ def lines_oee(
 @mrp.get("", response_model=schemas.MrpReport)
 def mrp_plan(
     include_safety: bool = False,
+    demand: str = Query("confirmed", pattern="^(confirmed|draft|all)$",
+                        description="أساس الطلب المعلن: confirmed (مؤكدة غير مسلّمة) / draft (مسودات) / all (كل الطلب المفتوح)"),
     db: Session = Depends(get_db),
     _: models.User = Depends(require_manager),
 ):
-    """الطلب = الكميات غير المسلّمة من أوامر البيع المؤكدة. النقص الصافي يُفجَّر عبر قوائم المواد
-    (BOM) متعدد المستويات حتى عمق 6 مع حماية من الدوران — صنف له BOM ⇒ مقترح إنتاج، غير ذلك ⇒ مقترح شراء للمورد."""
+    """الطلب = الكميات غير المسلّمة من أوامر البيع المؤكدة (الافتراضي) — أو المسودات أو
+    كل الطلب المفتوح ببارامتر demand. النقص الصافي يُفجَّر عبر قوائم المواد (BOM) متعدد
+    المستويات حتى عمق 6 مع حماية من الدوران — صنف له BOM ⇒ مقترح إنتاج، غير ذلك ⇒ مقترح شراء للمورد.
+    أساس الطلب يعود معلنًا في demand_basis ليكون التقرير موحّد التفسير مع /mrp/aggregate."""
     company_id = db.info["company_id"]
     MAX_LEVEL = 6
 
-    # 1) الطلب الإجمالي: أوامر بيع مؤكدة — الكمية غير المسلّمة فقط
-    demand_rows = (
-        db.query(
-            models.SalesOrderItem.product_id,
-            models.SalesOrderItem.quantity,
-            models.SalesOrderItem.delivered_quantity,
+    # 1) الطلب الإجمالي حسب الأساس المعلن
+    demand_map: dict[int, float] = {}
+    if demand in ("confirmed", "all"):
+        demand_rows = (
+            db.query(
+                models.SalesOrderItem.product_id,
+                models.SalesOrderItem.quantity,
+                models.SalesOrderItem.delivered_quantity,
+            )
+            .join(models.SalesOrder, models.SalesOrder.id == models.SalesOrderItem.order_id)
+            .filter(models.SalesOrder.company_id == company_id, models.SalesOrder.status == "confirmed")
+            .all()
         )
-        .join(models.SalesOrder, models.SalesOrder.id == models.SalesOrderItem.order_id)
-        .filter(models.SalesOrder.company_id == company_id, models.SalesOrder.status == "confirmed")
-        .all()
-    )
-    demand: dict[int, float] = {}
-    for pid, qty, delivered in demand_rows:
-        pending = float(qty) - float(delivered)
-        if pending > 0:
-            demand[pid] = demand.get(pid, 0.0) + pending
+        for pid, qty, delivered in demand_rows:
+            pending = float(qty) - float(delivered)
+            if pending > 0:
+                demand_map[pid] = demand_map.get(pid, 0.0) + pending
+    if demand in ("draft", "all"):
+        draft_rows = (
+            db.query(models.SalesOrderItem.product_id, func.sum(models.SalesOrderItem.quantity))
+            .join(models.SalesOrder, models.SalesOrderItem.order_id == models.SalesOrder.id)
+            .filter(models.SalesOrder.company_id == company_id, models.SalesOrder.status == "draft")
+            .group_by(models.SalesOrderItem.product_id)
+            .all()
+        )
+        for pid, qty in draft_rows:
+            demand_map[pid] = demand_map.get(pid, 0.0) + float(qty or 0)
 
     # 2) الأصناف النشطة: المتاح + حد الطلب + المورد
     sup_names = {s.id: s.name for s in db.query(models.Supplier).filter(models.Supplier.company_id == company_id).all()}
@@ -3111,7 +3439,7 @@ def mrp_plan(
                 comp_gross = batches * float(it.qty_per_output) * (1 + float(it.scrap_pct or 0) / 100.0)
                 process(it.component_id, comp_gross, level + 1, path)
 
-    for pid, gross in list(demand.items()):
+    for pid, gross in list(demand_map.items()):
         # خيار الأمان: ضم حد إعادة الطلب إلى الطلب المباشر كرصيد احتياطي مستهدف
         safety = info[pid]["reorder"] if (include_safety and pid in info) else 0.0
         process(pid, gross + safety, 0, frozenset())
@@ -3124,7 +3452,7 @@ def mrp_plan(
         produce_count=sum(1 for r in rows if r.action == "produce"),
         purchase_count=sum(1 for r in rows if r.action == "purchase"),
     )
-    return schemas.MrpReport(generated_at=datetime.now(timezone.utc), include_safety=include_safety, summary=summary, rows=rows)
+    return schemas.MrpReport(generated_at=datetime.now(timezone.utc), include_safety=include_safety, demand_basis=demand, summary=summary, rows=rows)
 
 
 @mrp.get("/time-phased", response_model=schemas.MrpTimePhasedReport)

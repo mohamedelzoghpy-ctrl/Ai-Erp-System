@@ -2,8 +2,9 @@ import { useState, useRef, useEffect, type FormEvent } from "react";
 import { toast } from "../toast";
 import { api } from "../api";
 import { useAuth } from "../auth";
-import { money } from "../format";
+import { money, num } from "../format";
 import { useAction, useFetch } from "../hooks";
+import { ImportProgress, useImportProgress } from "../importProgress";
 import type { BankRecSummary, BankStatementLine, ChartAccount, CostCenter, FiscalYear, FixedAsset, JournalEntry, ReconcileOut, RecurringJournal } from "../types";
 import { ActiveBadge, Alert, Empty, Field, Loading, Modal, PageHeader } from "../ui";
 
@@ -23,6 +24,18 @@ const TABS: { key: Tab; label: string }[] = [
 ];
 
 // ============================================================ CoA tab
+/** رد استيراد شجرة الحسابات (معاينة أو تطبيق) — التكرار داخل الملف والموجود مسبقًا يُبلَّغ عنهما. */
+interface CoaImportReply {
+  preview: boolean;
+  rows: number;
+  will_create?: number;
+  created: number;
+  duplicates: number;
+  skipped_existing: number;
+  errors: string[];
+  sample?: { row: number; code: string; name: string; type: string; result: string }[];
+}
+
 function CoaTab() {
   const accounts = useFetch(() => api.get<ChartAccount[]>("/chart-of-accounts"), "coa");
   const seededRef = useRef(false);
@@ -95,6 +108,53 @@ function CoaTab() {
     }
   };
 
+  // استيراد الشجرة: فحص الملف أولًا (معاينة بلا تسجيل) — المكرر/الموجود مسبقًا يُكشف قبل أي كتابة
+  const importRef = useRef<HTMLInputElement | null>(null);
+  const prog = useImportProgress();
+  const [importChecking, setImportChecking] = useState(false);
+  const [importApplying, setImportApplying] = useState(false);
+  const [pendingImport, setPendingImport] = useState<{ file: File; reply: CoaImportReply } | null>(null);
+
+  const checkImportFile = async (file: File) => {
+    setImportChecking(true);
+    try {
+      const res = await prog.runJob<CoaImportReply>({
+        path: "/chart-of-accounts/import/jobs",
+        fields: { preview: true },
+        file,
+        poll: (id) => `/chart-of-accounts/import/jobs/${id}`,
+      });
+      prog.reset();
+      if (res) setPendingImport({ file, reply: res });
+    } catch (e) { prog.reset(); toast((e as Error).message, "error"); }
+    finally { setImportChecking(false); }
+  };
+
+  const confirmImport = async () => {
+    if (!pendingImport) return;
+    setImportApplying(true);
+    try {
+      const res = await prog.runJob<CoaImportReply>({
+        path: "/chart-of-accounts/import/jobs",
+        fields: { preview: false },
+        file: pendingImport.file,
+        poll: (id) => `/chart-of-accounts/import/jobs/${id}`,
+        rowsHint: pendingImport.reply.rows,
+      });
+      prog.reset();
+      if (!res) return;
+      toast(
+        `اكتمل استيراد الشجرة: ${num(res.created)} حساب` +
+        (res.duplicates ? ` · تخطي ${num(res.duplicates)} مكرر داخل الملف` : "") +
+        (res.skipped_existing ? ` · ${num(res.skipped_existing)} موجود مسبقًا` : "") +
+        (res.errors.length ? ` · ${num(res.errors.length)} خطأ` : ""),
+      );
+      setPendingImport(null);
+      accounts.reload();
+    } catch (e) { toast((e as Error).message, "error"); }
+    finally { setImportApplying(false); }
+  };
+
   const list = accounts.data ?? [];
   const byId = new Map(list.map((a) => [a.id, a]));
 
@@ -102,6 +162,12 @@ function CoaTab() {
     <>
       <div className="page-actions" style={{ marginBottom: 12, gap: 8 }}>
         <button className="btn btn-primary" onClick={openCreate}>+ إضافة حساب</button>
+        <input ref={importRef} type="file" accept=".csv,.xlsx,text/csv" style={{ display: "none" }}
+          onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void checkImportFile(f); }} />
+        <button className="btn" disabled={importChecking} title="استيراد شجرة حسابات CSV/Excel (code, name, type) — فحص ومراجعة قبل الرفع"
+          onClick={() => importRef.current?.click()}>
+          {importChecking ? "… جارٍ الفحص" : "⬆️ استيراد شجرة (CSV/Excel)"}
+        </button>
         <div style={{ display: "inline-flex", gap: 6, padding: 4, background: "var(--bg, #f1f5f9)", borderRadius: 8, border: "1px solid var(--border)" }}>
           <button
             className="btn btn-sm"
@@ -123,6 +189,62 @@ function CoaTab() {
         </div>
       </div>
       <Alert>{accounts.error}</Alert>
+      <ImportProgress state={prog.state} onCancel={prog.cancel} />
+      {pendingImport && (
+        <Modal title="مراجعة شجرة الحسابات قبل الرفع" onClose={() => setPendingImport(null)}>
+          <p style={{ marginTop: 0, color: "var(--muted, #6B778A)", fontSize: 13 }}>
+            الملف: <b dir="ltr">{pendingImport.file.name}</b> — فحص بدون تسجيل، الرفع الفعلي يتم بعد تأكيدك.
+          </p>
+          <div style={{ display: "flex", gap: 10, margin: "14px 0" }}>
+            <div style={{ flex: 1, padding: 12, borderRadius: 10, background: "#e8f5e9", color: "#1b5e20", textAlign: "center" }}>
+              <div style={{ fontSize: 26, fontWeight: 700 }}>{num(pendingImport.reply.will_create ?? pendingImport.reply.created)}</div>
+              <div style={{ fontSize: 12 }}>حساب سليم سيُضاف</div>
+            </div>
+            <div style={{ flex: 1, padding: 12, borderRadius: 10, background: pendingImport.reply.duplicates > 0 ? "#fff8f1" : "#efeef4", color: pendingImport.reply.duplicates > 0 ? "#8a5a00" : "#555", textAlign: "center" }}>
+              <div style={{ fontSize: 26, fontWeight: 700 }}>{num(pendingImport.reply.duplicates)}</div>
+              <div style={{ fontSize: 12 }}>مكرر داخل الملف</div>
+            </div>
+            <div style={{ flex: 1, padding: 12, borderRadius: 10, background: pendingImport.reply.skipped_existing > 0 ? "#fff8f1" : "#efeef4", color: pendingImport.reply.skipped_existing > 0 ? "#8a5a00" : "#555", textAlign: "center" }}>
+              <div style={{ fontSize: 26, fontWeight: 700 }}>{num(pendingImport.reply.skipped_existing)}</div>
+              <div style={{ fontSize: 12 }}>موجود مسبقًا في الشجرة</div>
+            </div>
+            <div style={{ flex: 1, padding: 12, borderRadius: 10, background: pendingImport.reply.errors.length ? "#fdecea" : "#efeef4", color: pendingImport.reply.errors.length ? "#93321b" : "#555", textAlign: "center" }}>
+              <div style={{ fontSize: 26, fontWeight: 700 }}>{num(pendingImport.reply.errors.length)}</div>
+              <div style={{ fontSize: 12 }}>خطأ</div>
+            </div>
+          </div>
+          {pendingImport.reply.sample?.length ? (
+            <div className="table-wrap" style={{ maxHeight: 180, overflowY: "auto", border: "1px solid var(--border, #e2e8f0)", borderRadius: 8, marginBottom: 12 }}>
+              <table style={{ fontSize: 12.5 }}>
+                <thead><tr><th>السطر</th><th>الكود</th><th>الاسم</th><th>النوع</th><th>النتيجة</th></tr></thead>
+                <tbody>
+                  {pendingImport.reply.sample.map((r, i) => (
+                    <tr key={i}>
+                      <td dir="ltr">{r.row}</td>
+                      <td dir="ltr">{r.code}</td>
+                      <td>{r.name}</td>
+                      <td>{r.type}</td>
+                      <td>{r.result}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : null}
+          {pendingImport.reply.errors.length > 0 && (
+            <ul dir="rtl" style={{ maxHeight: 140, overflowY: "auto", margin: "0 0 14px", paddingRight: 18, fontSize: 13, color: "#93321b" }}>
+              {pendingImport.reply.errors.slice(0, 10).map((err, i) => <li key={i}>{err}</li>)}
+              {pendingImport.reply.errors.length > 10 && <li>… ({num(pendingImport.reply.errors.length - 10)} أخرى)</li>}
+            </ul>
+          )}
+          <div style={{ display: "flex", gap: 8 }}>
+            <button className="btn btn-primary" disabled={importApplying || !(pendingImport.reply.will_create ?? pendingImport.reply.created)} onClick={() => void confirmImport()} style={{ flex: 1 }}>
+              {importApplying ? "… جارٍ الرفع" : `تأكيد الرفع (${num(pendingImport.reply.will_create ?? pendingImport.reply.created)} حساب)`}
+            </button>
+            <button className="btn" disabled={importApplying} onClick={() => setPendingImport(null)}>إلغاء</button>
+          </div>
+        </Modal>
+      )}
       {accounts.loading && !list.length ? <Loading /> : list.length ? (
         <div className="table-wrap">
           <table>
@@ -593,6 +715,19 @@ function RecurringTab() {
 }
 
 // ============================================================ Bank reconciliation tab
+/** رد استيراد كشف البنك (معاينة أو تطبيق) — sample + errors + مِعَدّاد المكرر من الفحص المسبق. */
+interface BankImportReply {
+  preview: boolean;
+  rows: number;
+  will_create?: number;
+  created: number;
+  updated: number;
+  duplicates: number;
+  errors: string[];
+  duplicate_notes?: string[];
+  sample?: { row: number; date: string; description: string; amount: number; result: string }[];
+}
+
 function BankRecTab() {
   const banks = useFetch(() => api.get<{ id: number; name: string; balance: number }[]>("/banks"), "banks-rec");
   const [bankId, setBankId] = useState<string>("");
@@ -605,20 +740,51 @@ function BankRecTab() {
     `bank-summary-${bankId}`,
   );
   const importRef = useRef<HTMLInputElement | null>(null);
+  const prog = useImportProgress();
   const [busy, setBusy] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [pending, setPending] = useState<{ file: File; reply: BankImportReply } | null>(null);
 
-  const doImport = async (file: File) => {
+  // فحص الملف أولًا (معاينة بلا تسجيل) — المكرر/المتداخل يُكشف هنا قبل أي كتابة
+  const checkFile = async (file: File) => {
     if (!bankId) { toast("اختر البنك أولًا"); return; }
     setBusy(true);
     try {
-      const fd = new FormData();
-      fd.append("file", file);
-      const r: any = await api.post(`/banks/${bankId}/statements/import`, fd);
-      toast(`تم استيراد ${Array.isArray(r) ? r.length : 0} سطر`);
+      const res = await prog.runJob<BankImportReply>({
+        path: `/banks/${bankId}/statements/import/jobs`,
+        fields: { preview: true },
+        file,
+        poll: (id) => `/banks/${bankId}/statements/import/jobs/${id}`,
+      });
+      prog.reset();
+      if (res) setPending({ file, reply: res });
+    } catch (e) { prog.reset(); toast((e as Error).message, "error"); }
+    finally { setBusy(false); }
+  };
+
+  const confirmImport = async () => {
+    if (!pending || !bankId) return;
+    setImporting(true);
+    try {
+      const res = await prog.runJob<BankImportReply>({
+        path: `/banks/${bankId}/statements/import/jobs`,
+        fields: { preview: false },
+        file: pending.file,
+        poll: (id) => `/banks/${bankId}/statements/import/jobs/${id}`,
+        rowsHint: pending.reply.rows,
+      });
+      prog.reset();
+      if (!res) return;
+      toast(
+        `اكتمل استيراد الكشف: ${num(res.created)} سطر` +
+        (res.duplicates ? ` · تخطي ${num(res.duplicates)} مكرر/متداخل` : "") +
+        (res.errors.length ? ` · ${num(res.errors.length)} خطأ` : ""),
+      );
+      setPending(null);
       lines.reload();
       summary.reload();
     } catch (e) { toast((e as Error).message, "error"); }
-    finally { setBusy(false); }
+    finally { setImporting(false); }
   };
   const match = async (l: BankStatementLine) => {
     const pid = prompt("رقم السند المطلوب مطابقته (payment id):", l.matched_payment_id ? String(l.matched_payment_id) : "");
@@ -638,9 +804,11 @@ function BankRecTab() {
           <option value="">— اختر البنك —</option>
           {(banks.data ?? []).map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
         </select>
-        <input ref={importRef} type="file" accept=".csv,text/csv" style={{ display: "none" }}
-          onChange={(e) => { const f = e.target.files?.[0]; if (f) doImport(f); e.target.value = ""; }} />
-        <button className="btn btn-primary" disabled={!bankId || busy} onClick={() => importRef.current?.click()}>⬆️ استيراد كشف CSV</button>
+        <input ref={importRef} type="file" accept=".csv,.xlsx,text/csv" style={{ display: "none" }}
+          onChange={(e) => { const f = e.target.files?.[0]; if (f) void checkFile(f); e.target.value = ""; }} />
+        <button className="btn btn-primary" disabled={!bankId || busy} onClick={() => importRef.current?.click()}>
+          {busy ? "… جارٍ الفحص" : "⬆️ استيراد كشف (CSV/Excel)"}
+        </button>
         <button className="btn" disabled={!bankId || busy} onClick={async () => {
           try {
             const r: any = await api.post(`/banks/${bankId}/statements/auto-match`, {});
@@ -667,6 +835,61 @@ function BankRecTab() {
         </div>
       )}
       <Alert>{lines.error}</Alert>
+      <ImportProgress state={prog.state} onCancel={prog.cancel} />
+      {pending && (
+        <Modal title="مراجعة كشف البنك قبل الرفع" onClose={() => setPending(null)}>
+          <p style={{ marginTop: 0, color: "var(--muted, #6B778A)", fontSize: 13 }}>
+            الملف: <b dir="ltr">{pending.file.name}</b> — فحص بدون تسجيل، الرفع الفعلي يتم بعد تأكيدك.
+          </p>
+          <div style={{ display: "flex", gap: 10, margin: "14px 0" }}>
+            <div style={{ flex: 1, padding: 12, borderRadius: 10, background: "#e8f5e9", color: "#1b5e20", textAlign: "center" }}>
+              <div style={{ fontSize: 26, fontWeight: 700 }}>{num(pending.reply.will_create ?? pending.reply.created)}</div>
+              <div style={{ fontSize: 12 }}>سطر سليم سيُضاف</div>
+            </div>
+            <div style={{ flex: 1, padding: 12, borderRadius: 10, background: (pending.reply.duplicates ?? 0) > 0 ? "#fff8f1" : "#efeef4", color: (pending.reply.duplicates ?? 0) > 0 ? "#8a5a00" : "#555", textAlign: "center" }}>
+              <div style={{ fontSize: 26, fontWeight: 700 }}>{num(pending.reply.duplicates ?? 0)}</div>
+              <div style={{ fontSize: 12 }}>مكرر/متداخل سيُتخطى</div>
+            </div>
+            <div style={{ flex: 1, padding: 12, borderRadius: 10, background: pending.reply.errors.length ? "#fdecea" : "#efeef4", color: pending.reply.errors.length ? "#93321b" : "#555", textAlign: "center" }}>
+              <div style={{ fontSize: 26, fontWeight: 700 }}>{num(pending.reply.errors.length)}</div>
+              <div style={{ fontSize: 12 }}>خطأ</div>
+            </div>
+          </div>
+          {pending.reply.sample?.length ? (
+            <div className="table-wrap" style={{ maxHeight: 180, overflowY: "auto", border: "1px solid var(--border, #e2e8f0)", borderRadius: 8, marginBottom: 12 }}>
+              <table style={{ fontSize: 12.5 }}>
+                <thead><tr><th>السطر</th><th>التاريخ</th><th>الوصف</th><th className="num">المبلغ</th><th>النتيجة</th></tr></thead>
+                <tbody>
+                  {pending.reply.sample.map((r, i) => (
+                    <tr key={i}>
+                      <td dir="ltr">{r.row}</td>
+                      <td dir="ltr">{r.date}</td>
+                      <td>{r.description}</td>
+                      <td className="num">{money(r.amount)}</td>
+                      <td>{r.result}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : null}
+          {(pending.reply.errors.length > 0 || (pending.reply.duplicate_notes ?? []).length > 0) && (
+            <ul dir="rtl" style={{ maxHeight: 140, overflowY: "auto", margin: "0 0 14px", paddingRight: 18, fontSize: 13, color: "#93321b" }}>
+              {(pending.reply.duplicate_notes ?? []).slice(0, 10).map((err, i) => <li key={`d${i}`}>⚠️ {err}</li>)}
+              {pending.reply.errors.slice(0, 10).map((err, i) => <li key={i}>{err}</li>)}
+              {pending.reply.errors.length + (pending.reply.duplicate_notes ?? []).length > 10 && (
+                <li>… ({num(pending.reply.errors.length + (pending.reply.duplicate_notes ?? []).length - 10)} أخرى)</li>
+              )}
+            </ul>
+          )}
+          <div style={{ display: "flex", gap: 8 }}>
+            <button className="btn btn-primary" disabled={importing || !(pending.reply.will_create ?? pending.reply.created)} onClick={() => void confirmImport()} style={{ flex: 1 }}>
+              {importing ? "… جارٍ الرفع" : `تأكيد الرفع (${num(pending.reply.will_create ?? pending.reply.created)} سطر)`}
+            </button>
+            <button className="btn" disabled={importing} onClick={() => setPending(null)}>إلغاء</button>
+          </div>
+        </Modal>
+      )}
       {!bankId ? <Empty>اختر بنكًا لعرض كشفه المستورد</Empty> : rows.length ? (
         <div className="table-wrap">
           <table>
@@ -684,7 +907,7 @@ function BankRecTab() {
             </tbody>
           </table>
         </div>
-      ) : <Empty>لا سطور مستوردة — استورد كشف بنك CSV (date, description, amount)</Empty>}
+      ) : <Empty>لا سطور مستوردة — استورد كشف بنك CSV/Excel (date · description · amount)</Empty>}
     </>
   );
 }

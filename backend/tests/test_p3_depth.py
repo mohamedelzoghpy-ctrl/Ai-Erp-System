@@ -153,7 +153,7 @@ def test_bank_post_unmatched_lines(api):
     csv_content = "date,description,amount,reference\n2026-11-01,خصم إداري غير مسجل,-75.50,FEE-1\n2026-11-02,إيداع غير مسجل,120.00,DEP-1\n"
     files = {"file": ("statement.csv", io.BytesIO(csv_content.encode()), "text/csv")}
     imp = client.post(f"/banks/{bank['id']}/statements/import", files=files)
-    assert imp.status_code == 201, imp.text
+    assert imp.status_code == 200, imp.text
 
     r = client.post(f"/banks/{bank['id']}/statements/post-unmatched")
     assert r.status_code == 200, r.text

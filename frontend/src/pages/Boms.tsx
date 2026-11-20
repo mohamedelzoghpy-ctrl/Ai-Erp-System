@@ -6,7 +6,7 @@ import { useAction, useFetch } from "../hooks";
 import type { Bom, Product, WorkCenter } from "../types";
 import { ActiveBadge, Alert, Empty, Field, Loading, Modal, PageHeader } from "../ui";
 
-type ItemRow = { component_id: number | ""; qty_per_output: string; scrap_pct: string; substitute_product_id: number | ""; notes: string };
+type ItemRow = { component_id: number | ""; qty_per_output: string; scrap_pct: string; substitute_product_id: number | ""; operation_seq: number | ""; notes: string };
 type OperationRow = { name: string; work_center_id: number | ""; run_minutes_per_unit: string; notes: string };
 
 function BomForm({ initial, products, onClose, onSaved }: {
@@ -26,8 +26,8 @@ function BomForm({ initial, products, onClose, onSaved }: {
   const [notes, setNotes] = useState(initial?.notes ?? "");
   const [items, setItems] = useState<ItemRow[]>(
     initial?.items?.length
-      ? initial.items.map((it) => ({ component_id: it.component_id, qty_per_output: String(it.qty_per_output), scrap_pct: String(it.scrap_pct), substitute_product_id: ((it as any).substitute_product_id ?? "") as number | "", notes: it.notes ?? "" }))
-      : [{ component_id: "", qty_per_output: "1", scrap_pct: "0", substitute_product_id: "" as number | "", notes: "" }]
+      ? initial.items.map((it) => ({ component_id: it.component_id, qty_per_output: String(it.qty_per_output), scrap_pct: String(it.scrap_pct), substitute_product_id: ((it as any).substitute_product_id ?? "") as number | "", operation_seq: ((it as any).operation_seq ?? "") as number | "", notes: it.notes ?? "" }))
+      : [{ component_id: "", qty_per_output: "1", scrap_pct: "0", substitute_product_id: "" as number | "", operation_seq: "" as number | "", notes: "" }]
   );
   const [operations, setOperations] = useState<OperationRow[]>(
     initial?.operations?.length
@@ -39,7 +39,7 @@ function BomForm({ initial, products, onClose, onSaved }: {
   const setItem = (idx: number, patch: Partial<ItemRow>) =>
     setItems((rows) => rows.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
 
-  const addItem = () => setItems((rows) => [...rows, { component_id: "", qty_per_output: "1", scrap_pct: "0", substitute_product_id: "", notes: "" }]);
+  const addItem = () => setItems((rows) => [...rows, { component_id: "", qty_per_output: "1", scrap_pct: "0", substitute_product_id: "", operation_seq: "", notes: "" }]);
   const removeItem = (idx: number) => setItems((rows) => rows.filter((_, i) => i !== idx));
 
   const setOperation = (idx: number, patch: Partial<OperationRow>) =>
@@ -64,6 +64,8 @@ function BomForm({ initial, products, onClose, onSaved }: {
           qty_per_output: r.qty_per_output,
           scrap_pct: r.scrap_pct || "0",
           substitute_product_id: r.substitute_product_id === "" ? null : r.substitute_product_id,
+          // مرحلة الصرف (اختياري) — إغفالها يمحوها في PATCH لأن الباكند يعيد بناء البنود بالكامل
+          operation_seq: r.operation_seq === "" ? null : Number(r.operation_seq),
           notes: r.notes.trim() || null,
         })),
         // مسار التشغيل: مراحل مرتبة تُرحَّل لأوامر الإنتاج (صرف مرحلي + تكلفة عمالة)
@@ -126,6 +128,7 @@ function BomForm({ initial, products, onClose, onSaved }: {
                 <th className="num">الكمية لكل وحدة</th>
                 <th className="num">الفاقد %</th>
                 <th>البديل عند النقص</th>
+                <th className="num" title="اختياري — رقم المرحلة (مسار التشغيل) التي تُصرف عندها؛ فارغ = صرف مجمّع عند البدء">مرحلة الصرف</th>
                 <th>ملاحظات</th>
                 <th />
               </tr>
@@ -150,6 +153,9 @@ function BomForm({ initial, products, onClose, onSaved }: {
                         <option key={p.id} value={p.id}>{p.name}</option>
                       ))}
                     </select>
+                  </td>
+                  <td className="num">
+                    <input type="number" min="1" step="1" value={row.operation_seq} onChange={(e) => setItem(idx, { operation_seq: e.target.value === "" ? "" : Number(e.target.value) })} placeholder="—" style={{ width: 80 }} />
                   </td>
                   <td><input value={row.notes} onChange={(e) => setItem(idx, { notes: e.target.value })} maxLength={200} /></td>
                   <td className="actions">
@@ -249,7 +255,20 @@ export default function Boms() {
   const [rollupLoading, setRollupLoading] = useState(false);
   const [toggling, setToggling] = useState<number | null>(null);
   const [search, setSearch] = useState("");
+  // نسخ BOM بمودال إصدار بدل window.prompt الخام (تدقيق 2026-11-19)
+  const [copying, setCopying] = useState<Bom | null>(null);
+  const [copyVersion, setCopyVersion] = useState("");
   const { busy, error, run } = useAction();
+
+  const doCopy = () => {
+    if (!copying) return;
+    void run(async () => {
+      await api.post(`/boms/${copying.id}/copy`, { version: copyVersion.trim() || null, is_active: false });
+      setCopying(null);
+      setCopyVersion("");
+      boms.reload();
+    });
+  };
 
   const productsById = useMemo(() => new Map((products.data ?? []).map((p) => [p.id, p])), [products.data]);
 
@@ -278,8 +297,19 @@ export default function Boms() {
         version: bom.version,
         output_qty: bom.output_qty,
         is_active: !bom.is_active,
+        valid_from: bom.valid_from ?? null,
+        valid_to: bom.valid_to ?? null,
         notes: bom.notes,
-        items: bom.items.map((it) => ({ component_id: it.component_id, qty_per_output: it.qty_per_output, scrap_pct: it.scrap_pct, notes: it.notes })),
+        // الباكند يعيد بناء البنود بالكامل — أي حقل مُغفَل يُمحى (تدقيق 2026-11-19:
+        // كان toggle يمحو البدائل ونافذة الصلاحية ومرحلة الصرف)
+        items: bom.items.map((it) => ({
+          component_id: it.component_id,
+          qty_per_output: it.qty_per_output,
+          scrap_pct: it.scrap_pct,
+          substitute_product_id: (it as any).substitute_product_id ?? null,
+          operation_seq: (it as any).operation_seq ?? null,
+          notes: it.notes,
+        })),
         // العمليات تُعاد كما هي — إرسالها فارغة يمسح مسار التشغيل
         operations: (bom.operations ?? []).map((op) => ({ seq: op.seq, name: op.name, work_center_id: op.work_center_id ?? null, run_minutes_per_unit: op.run_minutes_per_unit, notes: op.notes ?? null })),
       });
@@ -375,7 +405,7 @@ export default function Boms() {
                     </button>{" "}
                     <button className="btn-edit" onClick={() => { setEditing(bom); setShowForm(true); }}>تعديل</button>{" "}
                     <button className={`btn-toggle ${bom.is_active ? "btn-toggle-off" : "btn-toggle-on"}`} disabled={toggling === bom.id} onClick={() => toggleActive(bom)}>{bom.is_active ? "إيقاف" : "تفعيل"}</button>{" "}
-                    <button className="btn btn-sm" disabled={toggling === bom.id} onClick={() => { const v = window.prompt("نسخ إلى إصدار (اتركه فارغًا لاقتراح التالي):", ""); if (v !== null) void run(async () => { await api.post(`/boms/${bom.id}/copy`, { version: v || null, is_active: false }); boms.reload(); }); }}>
+                    <button className="btn btn-sm" disabled={toggling === bom.id} onClick={() => { setCopying(bom); setCopyVersion(""); }}>
                       📄 نسخ
                     </button>{" "}
                     <button
@@ -580,6 +610,20 @@ export default function Boms() {
               </div>
             </>
           ) : null}
+        </Modal>
+      )}
+      {copying && (
+        <Modal title={`📄 نسخ القائمة — ${copying.version}`} onClose={() => { setCopying(null); setCopyVersion(""); }}>
+          <p style={{ marginTop: 0, fontSize: 13.5 }}>
+            نسخة جديدة معطّلة من قائمة <b>{productsById.get(copying.product_id)?.name ?? `#${copying.product_id}`}</b> — عدّلها بحرية ثم فعّلها.
+          </p>
+          <Field label="رقم الإصدار الجديد" hint="اتركه فارغًا ليُقترح الإصدار التالي آليًا">
+            <input dir="ltr" value={copyVersion} onChange={(e) => setCopyVersion(e.target.value)} maxLength={20} autoFocus />
+          </Field>
+          <div className="form-actions">
+            <button type="button" className="btn btn-primary" disabled={busy} onClick={doCopy}>{busy ? "جارٍ النسخ…" : "إنشاء النسخة"}</button>
+            <button type="button" className="btn" onClick={() => { setCopying(null); setCopyVersion(""); }}>إلغاء</button>
+          </div>
         </Modal>
       )}
     </>

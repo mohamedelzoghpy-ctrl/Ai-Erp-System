@@ -16,10 +16,11 @@ function MrpKpi({ label, value, warn }: { label: string; value: string; warn?: b
   );
 }
 
-/** تخطيط احتياجات المواد: الطلب المؤكد غير المسلّم − المتاح → تفجير BOM متعدد المستويات → مقترحات إنتاج/شراء. */
+/** تخطيط احتياجات المواد: أساس الطلب معلن وقابل للاختيار (مؤكدة / مسودات / كل المفتوح) − المتاح → تفجير BOM → مقترحات. */
 export default function Mrp() {
   const { t } = useI18n();
   const [includeSafety, setIncludeSafety] = useState(false);
+  const [demandBasis, setDemandBasis] = useState<"confirmed" | "draft" | "all">("confirmed");
   const [report, setReport] = useState<MrpReport | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -29,7 +30,7 @@ export default function Mrp() {
     setLoading(true);
     setError(null);
     try {
-      setReport(await api.get<MrpReport>(`/mrp?include_safety=${includeSafety}`));
+      setReport(await api.get<MrpReport>(`/mrp?include_safety=${includeSafety}&demand=${demandBasis}`));
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -94,8 +95,20 @@ export default function Mrp() {
           {printing ? t("… جارٍ التجهيز") : t("🖨 طباعة")}
         </button>
       </PageHeader>
+      <div className="toolbar page-actions" style={{ marginBottom: 10 }}>
+        <span style={{ fontSize: 13, fontWeight: 700 }}>{t("أساس الطلب")}:</span>
+        {([
+          ["confirmed", t("مؤكدة غير مسلّمة (الافتراضي)")],
+          ["draft", t("أوامر بيع مسودات")],
+          ["all", t("كل الطلب المفتوح")],
+        ] as const).map(([key, label]) => (
+          <button key={key} className={`btn btn-sm ${demandBasis === key ? "btn-primary" : ""}`} onClick={() => setDemandBasis(key)}>
+            {label}
+          </button>
+        ))}
+      </div>
       <p className="muted" style={{ marginTop: -6, marginBottom: 12 }}>
-        {t("الطلب من أوامر البيع المؤكدة غير المسلّمة − المتاح، مع تفجير قوائم المواد متعدد المستويات إلى مقترحات إنتاج وشراء.")}
+        {t("الطلب حسب الأساس المختار − المتاح، مع تفجير قوائم المواد متعدد المستويات إلى مقترحات إنتاج وشراء. الأساس يعود معلنًا في demand_basis.")}
       </p>
       <Alert>{error}</Alert>
       {loading && !report ? (

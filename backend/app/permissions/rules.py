@@ -112,6 +112,7 @@ ROUTE_RULES: List[RouteRule] = [
     _rule("GET", "/mrp", "manufacturing.bom.view"),
     _rule("GET", "/mrp/time-phased", "manufacturing.bom.view"),  # MRP الزمني (المرحلة 1)
     _rule("POST", "/production-orders/{order_id}/fg-return", "manufacturing.order.produce"),  # مرتجع تامة الصنع
+    _rule("POST", "/production-orders/{order_id}/material-return", "manufacturing.order.issue"),  # إرجاع مواد جزئي (عكس الصرف)
     _rule("GET", "/production-orders/{order_id}/variances", "manufacturing.order.view"),  # تفكيك الانحرافات
     # ---------- شجرة الحسابات ----------
     _rule("GET", "/chart-of-accounts", "accounting.account.view"),
@@ -121,6 +122,8 @@ ROUTE_RULES: List[RouteRule] = [
     _rule("POST", "/chart-of-accounts/roll-up", "accounting.account.roll_up"),
     _rule("POST", "/chart-of-accounts/seed", "accounting.account.seed"),
     _rule("POST", "/chart-of-accounts/import", "accounting.account.import"),
+    _rule("POST", "/chart-of-accounts/import/jobs", "accounting.account.import"),
+    _rule("GET", "/chart-of-accounts/import/jobs/{job_id}", "accounting.account.import"),
     _rule("POST", "/chart-of-accounts/backfill-links", "accounting.account.backfill_links"),
     _rule("GET", "/chart-of-accounts/reconcile", "accounting.account.reconcile"),
     _rule("POST", "/chart-of-accounts/reconcile/apply", "accounting.account.reconcile_apply"),
@@ -150,6 +153,8 @@ ROUTE_RULES: List[RouteRule] = [
     # ---------- المطابقة البنكية ----------
     _rule("GET", "/banks/{bank_id}/statements", "accounting.bankrec.view"),
     _rule("POST", "/banks/{bank_id}/statements/import", "accounting.bankrec.import"),
+    _rule("POST", "/banks/{bank_id}/statements/import/jobs", "accounting.bankrec.import"),
+    _rule("GET", "/banks/{bank_id}/statements/import/jobs/{job_id}", "accounting.bankrec.import"),
     _rule("POST", "/banks/{bank_id}/statements/{line_id}/match", "accounting.bankrec.match"),
     _rule("POST", "/banks/{bank_id}/statements/auto-match", "accounting.bankrec.match"),
     _rule("POST", "/banks/{bank_id}/statements/post-unmatched", "accounting.bankrec.match"),
@@ -183,6 +188,8 @@ ROUTE_RULES: List[RouteRule] = [
     _rule("POST", "/eta/export-template", "eta.document.view"),
     _rule("POST", "/eta/mark-external", "eta.document.submit"),
     _rule("POST", "/eta/incoming/import", "eta.document.submit"),
+    _rule("POST", "/eta/incoming/import/jobs", "eta.document.submit"),
+    _rule("GET", "/eta/incoming/import/jobs/{job_id}", "eta.document.submit"),
     _rule("POST", "/eta/submit-pending", "eta.document.submit"),
     # ---------- الشيكات ----------
     _rule("GET", "/cheques", "accounting.cheque.view"),
@@ -238,6 +245,9 @@ ROUTE_RULES: List[RouteRule] = [
     _rule("GET", "/data-io/warehouses/stock/xlsx", "admin.dataio.export"),
     _rule("POST", "/data-io/warehouses/stock/xlsx", "admin.dataio.import"),
     _rule("POST", "/data-io/warehouses/stock/undo", "admin.dataio.stock_undo"),
+    # استيراد في الخلفية (عدّاد التقدم) — نفس صلاحية الاستيراد
+    _rule("POST", "/data-io/jobs", "admin.dataio.import"),
+    _rule("GET", "/data-io/jobs/{job_id}", "admin.dataio.import"),
     # ---------- السنوات المالية ----------
     _rule("GET", "/fiscal-years", "accounting.fiscal_year.view"),
     _rule("POST", "/fiscal-years", "accounting.fiscal_year.create"),
@@ -483,6 +493,8 @@ ROUTE_RULES: List[RouteRule] = [
     _rule("POST", "/products/adjustment-reasons", "inventory.product.update"),
     _rule("GET", "/products/import-template/xlsx", "inventory.product.template"),
     _rule("POST", "/products/import/xlsx", "inventory.product.import"),
+    _rule("POST", "/products/import/jobs", "inventory.product.import"),
+    _rule("GET", "/products/import/jobs/{job_id}", "inventory.product.import"),
     _rule("GET", "/products/{product_id}", "inventory.product.view"),
     # صورة المنتج: مصادقة عبر توكن الاستعلام (?token=) لخدمة وسوم <img> — مطابقة لقاعدة العرض
     _rule("GET", "/products/{product_id}/image", "inventory.product.view"),
@@ -776,6 +788,8 @@ ROUTE_RULES: List[RouteRule] = [
     _rule("GET", "/crm/leads/check-duplicate", "crm.lead.view"),
     _rule("POST", "/crm/leads/bulk", "crm.lead.update"),
     _rule("POST", "/crm/leads/import/xlsx", "crm.lead.create"),
+    _rule("POST", "/crm/leads/import/jobs", "crm.lead.create"),
+    _rule("GET", "/crm/leads/import/jobs/{job_id}", "crm.lead.create"),
     _rule("POST", "/crm/activities/{activity_id}/complete", "crm.lead.update"),
     _rule("GET", "/crm/tasks", "crm.lead.view"),
     _rule("GET", "/crm/reports/funnel", "crm.lead.view"),

@@ -2,11 +2,24 @@ import { useState, type FormEvent } from "react";
 import { toast } from "../toast";
 import { api, fetchBlob } from "../api";
 import { useAction, useFetch } from "../hooks";
+import { ImportProgress, useImportProgress } from "../importProgress";
 import type { EtaSubmission } from "../types";
-import { money } from "../format";
-import { Alert, Empty, Field, Loading, PageHeader } from "../ui";
+import { money, num } from "../format";
+import { Alert, Empty, Field, Loading, Modal, PageHeader } from "../ui";
 
 type Tab = "queue" | "statuses" | "archive" | "incoming" | "settings";
+
+/** رد استيراد فواتير الموردين الواردة (معاينة أو تطبيق) — المكرر يُتخطى ويُبلَّغ عنه. */
+interface EtaImportReply {
+  preview: boolean;
+  rows: number;
+  will_create?: number;
+  imported: number;
+  duplicates: number;
+  duplicate_notes?: string[];
+  errors: string[];
+  sample?: { row: number; issuer: string; internal_id: string; lines: number; total: number; result: string }[];
+}
 
 function StatusBadge({ status }: { status: string }) {
   return (
@@ -31,10 +44,54 @@ export default function Eta() {
   const incoming = useFetch(() => api.get<any[]>("/eta/incoming"), "eta-incoming");
   const warehouses = useFetch(() => api.get<{ id: number; name: string }[]>("/warehouses?limit=200"), "eta-whs");
   const { busy, error, run } = useAction();
+  const prog = useImportProgress();
   const [saved, setSaved] = useState<string | null>(null);
   const [csr, setCsr] = useState<string | null>(null);
   const [selected, setSelected] = useState<Record<number, boolean>>({});
   const [incomingWh, setIncomingWh] = useState("");
+  const [importChecking, setImportChecking] = useState(false);
+  const [importApplying, setImportApplying] = useState(false);
+  const [pendingImport, setPendingImport] = useState<{ file: File; reply: EtaImportReply } | null>(null);
+
+  // استيراد فواتير الموردين: فحص الملف أولًا (معاينة بلا تسجيل) ثم الرفع بعد التأكيد
+  const checkIncomingFile = async (file: File) => {
+    setImportChecking(true);
+    try {
+      const res = await prog.runJob<EtaImportReply>({
+        path: "/eta/incoming/import/jobs",
+        fields: { preview: true },
+        file,
+        poll: (id) => `/eta/incoming/import/jobs/${id}`,
+      });
+      prog.reset();
+      if (res) setPendingImport({ file, reply: res });
+    } catch (e) { prog.reset(); toast((e as Error).message, "error"); }
+    finally { setImportChecking(false); }
+  };
+
+  const confirmIncoming = async () => {
+    if (!pendingImport) return;
+    setImportApplying(true);
+    try {
+      const res = await prog.runJob<EtaImportReply>({
+        path: "/eta/incoming/import/jobs",
+        fields: { preview: false },
+        file: pendingImport.file,
+        poll: (id) => `/eta/incoming/import/jobs/${id}`,
+        rowsHint: pendingImport.reply.rows,
+      });
+      prog.reset();
+      if (!res) return;
+      toast(
+        `اكتمل الاستيراد: ${num(res.imported)} فاتورة` +
+        (res.duplicates ? ` · تخطي ${num(res.duplicates)} مكررة` : "") +
+        (res.errors.length ? ` · ${num(res.errors.length)} خطأ` : ""),
+      );
+      setPendingImport(null);
+      incoming.reload();
+    } catch (e) { toast((e as Error).message, "error"); }
+    finally { setImportApplying(false); }
+  };
 
   const reloadOps = () => { queue.reload(); receipts.reload(); archive.reload(); subs.reload(); incoming.reload(); };
   const submitSelected = async () => {
@@ -329,22 +386,71 @@ export default function Eta() {
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
             <h3 style={{ margin: 0 }}>📥 فواتير المشتريات الواردة من المنظومة</h3>
             <button className="btn btn-primary" disabled={busy} onClick={incomingSync}>⬇️ مزامنة الوارد الجديد</button>
-            <label className="btn btn-sm" style={{ cursor: "pointer" }} title="استيراد فواتير موردين من Excel (احتياطي)">
-              ⬆️ استيراد إكسل
-              <input type="file" accept=".xlsx,.csv" style={{ display: "none" }} onChange={async (e) => {
+            <label className="btn btn-sm" style={{ cursor: importChecking ? "wait" : "pointer", opacity: importChecking ? 0.7 : 1 }} title="استيراد فواتير موردين من Excel/CSV (احتياطي) — فحص ومراجعة قبل الرفع">
+              {importChecking ? "… جارٍ الفحص" : "⬆️ استيراد إكسل"}
+              <input type="file" accept=".xlsx,.csv" style={{ display: "none" }} disabled={importChecking} onChange={(e) => {
                 const file = e.target.files?.[0];
-                if (!file) return;
                 e.target.value = "";
-                void run(async () => {
-                  const fd = new FormData();
-                  fd.append("file", file);
-                  const r: any = await api.post("/eta/incoming/import", fd);
-                  toast(`استُوردت ${r?.imported ?? 0} فاتورة${r?.errors?.length ? ` — أخطاء: ${r.errors.length}` : ""}`);
-                  incoming.reload();
-                });
+                if (file) void checkIncomingFile(file);
               }} />
             </label>
           </div>
+          <ImportProgress state={prog.state} onCancel={prog.cancel} />
+          {pendingImport && (
+            <Modal title="مراجعة فواتير الموردين قبل الرفع" onClose={() => setPendingImport(null)}>
+              <p style={{ marginTop: 0, color: "var(--muted, #6B778A)", fontSize: 13 }}>
+                الملف: <b dir="ltr">{pendingImport.file.name}</b> — فحص بدون تسجيل، الرفع الفعلي يتم بعد تأكيدك.
+              </p>
+              <div style={{ display: "flex", gap: 10, margin: "14px 0" }}>
+                <div style={{ flex: 1, padding: 12, borderRadius: 10, background: "#e8f5e9", color: "#1b5e20", textAlign: "center" }}>
+                  <div style={{ fontSize: 26, fontWeight: 700 }}>{num(pendingImport.reply.will_create ?? pendingImport.reply.imported)}</div>
+                  <div style={{ fontSize: 12 }}>فاتورة سليمة ستُضاف</div>
+                </div>
+                <div style={{ flex: 1, padding: 12, borderRadius: 10, background: pendingImport.reply.duplicates > 0 ? "#fff8f1" : "#efeef4", color: pendingImport.reply.duplicates > 0 ? "#8a5a00" : "#555", textAlign: "center" }}>
+                  <div style={{ fontSize: 26, fontWeight: 700 }}>{num(pendingImport.reply.duplicates)}</div>
+                  <div style={{ fontSize: 12 }}>مكررة ستُتخطى</div>
+                </div>
+                <div style={{ flex: 1, padding: 12, borderRadius: 10, background: pendingImport.reply.errors.length ? "#fdecea" : "#efeef4", color: pendingImport.reply.errors.length ? "#93321b" : "#555", textAlign: "center" }}>
+                  <div style={{ fontSize: 26, fontWeight: 700 }}>{num(pendingImport.reply.errors.length)}</div>
+                  <div style={{ fontSize: 12 }}>خطأ</div>
+                </div>
+              </div>
+              {pendingImport.reply.sample?.length ? (
+                <div className="table-wrap" style={{ maxHeight: 180, overflowY: "auto", border: "1px solid var(--border, #e2e8f0)", borderRadius: 8, marginBottom: 12 }}>
+                  <table style={{ fontSize: 12.5 }}>
+                    <thead><tr><th>السطر</th><th>المورد</th><th>رقم فاتورته</th><th className="num">البنود</th><th className="num">الإجمالي</th><th>النتيجة</th></tr></thead>
+                    <tbody>
+                      {pendingImport.reply.sample.map((r, i) => (
+                        <tr key={i}>
+                          <td dir="ltr">{r.row}</td>
+                          <td>{r.issuer}</td>
+                          <td dir="ltr">{r.internal_id}</td>
+                          <td className="num">{num(r.lines)}</td>
+                          <td className="num">{money(r.total)}</td>
+                          <td>{r.result}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : null}
+              {(pendingImport.reply.errors.length > 0 || (pendingImport.reply.duplicate_notes ?? []).length > 0) && (
+                <ul dir="rtl" style={{ maxHeight: 140, overflowY: "auto", margin: "0 0 14px", paddingRight: 18, fontSize: 13, color: "#93321b" }}>
+                  {(pendingImport.reply.duplicate_notes ?? []).slice(0, 10).map((err, i) => <li key={`d${i}`}>⚠️ {err}</li>)}
+                  {pendingImport.reply.errors.slice(0, 10).map((err, i) => <li key={i}>{err}</li>)}
+                  {pendingImport.reply.errors.length + (pendingImport.reply.duplicate_notes ?? []).length > 10 && (
+                    <li>… ({num(pendingImport.reply.errors.length + (pendingImport.reply.duplicate_notes ?? []).length - 10)} أخرى)</li>
+                  )}
+                </ul>
+              )}
+              <div style={{ display: "flex", gap: 8 }}>
+                <button className="btn btn-primary" disabled={importApplying || !(pendingImport.reply.will_create ?? pendingImport.reply.imported)} onClick={() => void confirmIncoming()} style={{ flex: 1 }}>
+                  {importApplying ? "… جارٍ الرفع" : `تأكيد الرفع (${num(pendingImport.reply.will_create ?? pendingImport.reply.imported)} فاتورة)`}
+                </button>
+                <button className="btn" disabled={importApplying} onClick={() => setPendingImport(null)}>إلغاء</button>
+              </div>
+            </Modal>
+          )}
           <div style={{ display: "flex", gap: 8, alignItems: "end", marginBottom: 10, flexWrap: "wrap" }}>
             <Field label="مخزن الاستلام عند التحويل">
               <select value={incomingWh} onChange={(e) => setIncomingWh(e.target.value)} style={{ minWidth: 220 }}>

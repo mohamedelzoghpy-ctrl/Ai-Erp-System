@@ -24,10 +24,10 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 from sqlalchemy.orm import Session
 
-from .. import accounting, models, stock
+from .. import accounting, import_jobs, models, stock
 from ..accounts import party_balances
 from ..audit import audit
 from ..codegen import unique_code
@@ -199,6 +199,28 @@ def _mark_skip(skips: Dict[str, int], key: str) -> None:
     skips[key if key in skips else "empty_rows"] += 1
 
 
+def _tick(progress, done: int, total: int, phase: str) -> None:
+    """Report progress to a background job; a reporting failure must never break an import."""
+    if progress is None:
+        return
+    try:
+        progress(done, total, phase)
+    except Exception:  # pragma: no cover - defensive
+        pass
+
+
+class _BytesUpload:
+    """Minimal UploadFile stand-in so a background thread can reuse the sync parsers."""
+
+    def __init__(self, filename: Optional[str], content: bytes):
+        self.filename = filename
+        self.content = content
+        self.file = io.BytesIO(content)
+
+    async def read(self, size: int = -1) -> bytes:  # pragma: no cover - unused in threads
+        return self.file.read(size)
+
+
 def _decorate_template_xlsx(content: bytes, required_titles: Sequence[str], yes_no_title: Optional[str] = "نشط") -> bytes:
     """Shared helper lives in exports; kept as a thin alias for readability."""
     return exports.decorate_template_xlsx(content, required_titles, yes_no_title)
@@ -258,9 +280,12 @@ def party_template_xlsx(kind: str, minimal: Optional[bool] = None):
         filename = f'{c["file"]}-balance-template.xlsx'
         required = [name_t]
     else:
+        desc = "املأ الصفوف تحت العناوين ثم استوردها — غيّر الأسماء أو احذف صفوف الأمثلة"
+        if kind == "supplier":
+            desc += " — إجباري: الكود · الاسم · الرصيد الافتتاحي · النشط، والباقي اختياري"
         content = build_tables_xlsx(
             f"نموذج استيراد {_KIND_AR[kind]}",
-            "املأ الصفوف تحت العناوين ثم استوردها — غيّر الأسماء أو احذف صفوف الأمثلة",
+            desc,
             [(_KIND_AR[kind], _headers_for(kind), [
                 [("text", "")] * 1 + [
                     ("text", "مثال: محمد أحمد — احذف هذا الصف قبل الاستيراد"),
@@ -270,14 +295,21 @@ def party_template_xlsx(kind: str, minimal: Optional[bool] = None):
             ])],
         )
         filename = f'{c["file"]}-import-template.xlsx'
-        required = ["الاسم"]
+        required = ["الكود", "الاسم", "الرصيد الافتتاحي", "نشط"] if kind == "supplier" else ["الاسم"]
     content = _decorate_template_xlsx(content, required_titles=required)
     return _xlsx_response(content, filename)
 
 
 # --------------------------------------------------------------------------- parties: import
-def _plan_parties(kind: str, db: Session, file, url: Optional[str], preview: bool, user: models.User):
-    """Parse rows into a plan; in preview mode nothing is written."""
+def _plan_parties(
+    kind: str, db: Session, file, url: Optional[str], preview: bool, user: models.User, progress=None
+):
+    """Parse rows into a plan; in preview mode nothing is written.
+
+    The scan rejects rows that overlap each other (same code or same name twice in the
+    file) and rows whose code and name point at two different existing parties, so a
+    preview is a faithful review of exactly what the import will do.
+    """
     c = _cfg(kind)
     model = c["model"]
     company_id = db.info["company_id"]
@@ -289,21 +321,63 @@ def _plan_parties(kind: str, db: Session, file, url: Optional[str], preview: boo
     contact_i, phone_i = col("جهة الاتصال"), col("هاتف", "موبايل", "Phone")
     email_i, address_i = col("البريد", "Email"), col("العنوان", "Address")
     opening_i, active_i = col("الرصيد"), col("نشط", "Active")
+    # الاستيراد الكامل للموردين (طلب 2026-11-20): إجباري — الكود/الاسم/الرصيد الافتتاحي/نشط
+    # والباقي اختياري. العلامة المميزة للقالب الكامل = وجود عمود «نشط»؛ قالب رفع الأرصدة
+    # الخفيف (minimal) بلا عمود نشط فيبقى متسامحًا: كود تلقائي وتخطي الصفوف الفارغة الاسم.
+    strict_supplier = kind == "supplier" and active_i is not None
+
+    existing = db.query(model).filter(model.company_id == company_id).all()
+    by_code = {p.code: p for p in existing if p.code}  # type: ignore[attr-defined]
+    by_name = {str(p.name).strip().casefold(): p for p in existing}  # type: ignore[attr-defined]
 
     skips = _skip_counts()
     errors: List[Dict[str, Any]] = []
     plan: List[Dict[str, Any]] = []
     total_rows = 0
+    duplicates = 0
+    seen_codes: Dict[str, int] = {}
+    seen_names: Dict[str, int] = {}
+    _tick(progress, 0, len(data), "parse")
 
-    for row_num, row in enumerate(data, start=2):
+    for offset, (row_num, row) in enumerate(enumerate(data, start=2)):
+        if offset % 25 == 0:
+            _tick(progress, offset, len(data), "parse")
         name = _value(row, name_i)
+        # صف فارغ تمامًا (كل الخلايا فاضية) = تخطى صامتًا دائمًا — ليس خطأ
+        if name is None and all(_value(row, i) is None for i in range(len(headers))):
+            _mark_skip(skips, "empty_rows")
+            continue
         if not name:
+            if strict_supplier:
+                errors.append({"row": row_num, "party": "", "error": "الاسم مطلوب — عمود إجباري في الاستيراد الكامل"})
+                continue
             _mark_skip(skips, "empty_rows")
             continue
         if name in _TOTAL_ROW or "احذف هذا الصف" in name:
             _mark_skip(skips, "totals_rows")
             continue
         total_rows += 1
+        code = _value(row, code_i)
+        if strict_supplier:
+            if not code:
+                errors.append({"row": row_num, "party": name, "error": "الكود مطلوب — لا يتولد تلقائيًا في الاستيراد الكامل"})
+                continue
+            if _value(row, opening_i) is None:
+                errors.append({"row": row_num, "party": name, "error": "الرصيد الافتتاحي مطلوب — عمود إجباري (اكتب 0 إن لم يوجد)"})
+                continue
+            if _value(row, active_i) is None:
+                errors.append({"row": row_num, "party": name, "error": "حالة النشط مطلوبة (نعم/لا) — عمود إجباري"})
+                continue
+        # --- داخل الملف: لا تكرار للكود ولا للاسم (تداخل الصفوف) ---
+        name_key = name.strip().casefold()
+        if code and code in seen_codes:
+            duplicates += 1
+            errors.append({"row": row_num, "party": name, "error": f"كود مكرر داخل الملف «{code}» — ظهر أيضًا في الصف {seen_codes[code]}"})
+            continue
+        if name_key in seen_names:
+            duplicates += 1
+            errors.append({"row": row_num, "party": name, "error": f"اسم مكرر داخل الملف «{name}» — ظهر أيضًا في الصف {seen_names[name_key]}"})
+            continue
         opening_raw = _value(row, opening_i)
         opening = None
         if opening_raw is not None:
@@ -315,18 +389,26 @@ def _plan_parties(kind: str, db: Session, file, url: Optional[str], preview: boo
             if opening < 0:
                 errors.append({"row": row_num, "party": name, "error": f"رصيد افتتاحي سالب مرفوض «{opening_raw}» — لا تُسمح بالقيم السالبة"})
                 continue
-        code = _value(row, code_i)
-        party = None
         if code:
-            # first try an exact code match (works for customers as well as suppliers)…
-            party = db.query(model).filter(model.company_id == company_id, model.code == code).one_or_none()
-            if party is None and kind == "customer" and code.isdigit():
-                # …else a numeric customer code may still be the row id inside the system
-                maybe = db.get(models.Customer, int(code))
-                if maybe is not None and maybe.company_id == company_id:
-                    party = maybe
+            seen_codes[code] = row_num
+        seen_names[name_key] = row_num
+
+        party = by_code.get(code) if code else None
+        if party is None and code and kind == "customer" and code.isdigit():
+            # a numeric customer code may still be the row id inside the system
+            maybe = db.get(models.Customer, int(code))
+            if maybe is not None and maybe.company_id == company_id:
+                party = maybe
+        by_name_party = by_name.get(name_key)
+        if party is not None and by_name_party is not None and party.id != by_name_party.id:  # type: ignore[attr-defined]
+            duplicates += 1
+            errors.append({
+                "row": row_num, "party": name,
+                "error": f"تداخل: الكود «{code}» يخص «{party.name}» بينما الاسم يخص «{by_name_party.name}»",  # type: ignore[attr-defined]
+            })
+            continue
         if party is None:
-            party = db.query(model).filter(model.company_id == company_id, model.name.ilike(name)).one_or_none()
+            party = by_name_party
         entry = {
             "row": row_num, "name": name, "code": code, "opening": opening,
             "active": _value(row, active_i),
@@ -341,6 +423,7 @@ def _plan_parties(kind: str, db: Session, file, url: Optional[str], preview: boo
             errors.append({"row": row_num, "party": name, "error": "تغيير الرصيد الافتتاحي للمدير/الإدارة فقط"})
         plan.append(entry)
 
+    _tick(progress, len(data), len(data), "parse")
     created = sum(1 for p in plan if p.get("matched") is None and "error" not in p)
     updated = sum(1 for p in plan if p.get("matched") is not None and "error" not in p)
     if preview:
@@ -353,13 +436,16 @@ def _plan_parties(kind: str, db: Session, file, url: Optional[str], preview: boo
             for p in plan if "error" not in p
         ][:10]
         return {"preview": True, "rows": total_rows, "created": created, "updated": updated,
-                "skipped": skips, "errors": errors, "sample": sample}
+                "duplicates": duplicates, "skipped": skips, "errors": errors, "sample": sample}
 
     # apply — every blocked row continues via errors; hard-403 only when nothing can proceed
     created = updated = 0
     from sqlalchemy.exc import IntegrityError
 
-    for p in plan:
+    _tick(progress, 0, len(plan), "apply")
+    for i, p in enumerate(plan, start=1):
+        if i % 20 == 0:
+            _tick(progress, i, len(plan), "apply")
         if "error" in p:
             continue
         row = p["row"]
@@ -378,14 +464,9 @@ def _plan_parties(kind: str, db: Session, file, url: Optional[str], preview: boo
                 party.opening_balance = p["opening"]
             if p["active"] is not None:
                 party.is_active = p["active"] in _YES
-            if kind == "customer":
-                for f, v in p["fields"].items():
-                    if v is not None:
-                        setattr(party, f, v)
-            elif kind == "supplier":
-                for f, v in p["fields"].items():
-                    if v is not None:
-                        setattr(party, f, v)
+            for f, v in p["fields"].items():
+                if v is not None:
+                    setattr(party, f, v)
             db.add(party)
             db.flush()
             created += 1
@@ -404,12 +485,14 @@ def _plan_parties(kind: str, db: Session, file, url: Optional[str], preview: boo
                 audit(db, user, "opening_balance", c["entity"], party, f"{before_opening} → {p['opening']}")
                 party.opening_balance = p["opening"]
             audit(db, user, "import", c["entity"], party, f"import: updated {c['entity']} «{p['name']}»")
+    _tick(progress, len(plan), len(plan), "apply")
     try:
         db.commit()
     except IntegrityError:
         db.rollback()
         raise HTTPException(409, "بيانات مكررة (اسم أو كود يظهر مرتين في الملف)")
-    return {"created": created, "updated": updated, "skipped": skips, "errors": errors}
+    return {"created": created, "updated": updated, "duplicates": duplicates, "skipped": skips, "errors": errors}
+
 
 
 @router.post("/parties/import/xlsx")
@@ -478,7 +561,7 @@ def warehouse_template_xlsx():
 
 
 # --------------------------------------------------------------------------- warehouses: import
-def _import_warehouses(file, url: Optional[str], db: Session, user: models.User, preview: bool):
+def _import_warehouses(file, url: Optional[str], db: Session, user: models.User, preview: bool, progress=None):
     from .masterdata import _default_branch_id
 
     company_id = db.info["company_id"]
@@ -489,14 +572,20 @@ def _import_warehouses(file, url: Optional[str], db: Session, user: models.User,
         raise HTTPException(422, "العمود «الاسم» غير موجود في الملف")
     branch_i, location_i, active_i = col("الفرع"), col("الموقع"), col("نشط", "Active")
     branches = {b.name.strip(): b for b in db.query(models.Branch).filter(models.Branch.company_id == company_id, models.Branch.is_active.is_(True)).all()}
-    by_code = {w.code: w for w in db.query(models.Warehouse).filter(models.Warehouse.company_id == company_id).all()}
+    by_code = {w.code: w for w in db.query(models.Warehouse).filter(models.Warehouse.company_id == company_id).all() if w.code}
     by_name = {w.name.strip(): w for w in by_code.values()}
 
     skips = _skip_counts()
     errors: List[Dict[str, Any]] = []
     plan: List[Dict[str, Any]] = []
+    seen_codes: Dict[str, int] = {}
+    seen_names: Dict[str, int] = {}
+    duplicates = 0
     company = db.get(models.Company, company_id)
-    for row_num, row in enumerate(data, start=2):
+    _tick(progress, 0, len(data), "parse")
+    for offset, (row_num, row) in enumerate(enumerate(data, start=2)):
+        if offset % 25 == 0:
+            _tick(progress, offset, len(data), "parse")
         name = _value(row, name_i)
         if not name:
             _mark_skip(skips, "empty_rows")
@@ -505,9 +594,24 @@ def _import_warehouses(file, url: Optional[str], db: Session, user: models.User,
             _mark_skip(skips, "totals_rows")
             continue
         code = _value(row, code_i)
-        w = by_code.get(code) if code else None
-        if w is None:
-            w = by_name.get(name)
+        if code and code in seen_codes:
+            duplicates += 1
+            errors.append({"row": row_num, "warehouse": name, "error": f"كود مكرر داخل الملف «{code}» — ظهر أيضًا في الصف {seen_codes[code]}"})
+            continue
+        if name in seen_names:
+            duplicates += 1
+            errors.append({"row": row_num, "warehouse": name, "error": f"اسم مكرر داخل الملف «{name}» — ظهر أيضًا في الصف {seen_names[name]}"})
+            continue
+        if code:
+            seen_codes[code] = row_num
+        seen_names[name] = row_num
+        w_by_code = by_code.get(code) if code else None
+        w_by_name = by_name.get(name)
+        if w_by_code is not None and w_by_name is not None and w_by_code.id != w_by_name.id:
+            duplicates += 1
+            errors.append({"row": row_num, "warehouse": name, "error": f"تداخل: الكود «{code}» يخص «{w_by_code.name}» بينما الاسم يخص «{w_by_name.name}»"})
+            continue
+        w = w_by_code or w_by_name
         entry = {
             "row": row_num, "name": name, "code": code,
             "location": _value(row, location_i), "active": _value(row, active_i),
@@ -522,6 +626,7 @@ def _import_warehouses(file, url: Optional[str], db: Session, user: models.User,
                 errors.append({"row": row_num, "warehouse": name, "error": "إضافة مخازن جديدة للمدير/الإدارة فقط"})
         plan.append(entry)
 
+    _tick(progress, len(data), len(data), "parse")
     creates = sum(1 for p in plan if p.get("matched") is None and "error" not in p)
     updates = sum(1 for p in plan if p.get("matched") is not None and "error" not in p)
     if preview:
@@ -530,10 +635,14 @@ def _import_warehouses(file, url: Optional[str], db: Session, user: models.User,
              "result": "يُنشأ جديد" if p.get("matched") is None else f'يُحدَّث «{p["matched_name"]}»'}
             for p in plan if "error" not in p
         ][:10]
-        return {"preview": True, "rows": len(plan), "created": creates, "updated": updates, "skipped": skips, "errors": errors, "sample": sample}
+        return {"preview": True, "rows": len(plan), "created": creates, "updated": updates,
+                "duplicates": duplicates, "skipped": skips, "errors": errors, "sample": sample}
 
     created = updated = 0
-    for p in plan:
+    _tick(progress, 0, len(plan), "apply")
+    for i, p in enumerate(plan, start=1):
+        if i % 20 == 0:
+            _tick(progress, i, len(plan), "apply")
         if "error" in p:
             continue
         row = p["row"]
@@ -565,8 +674,9 @@ def _import_warehouses(file, url: Optional[str], db: Session, user: models.User,
             w.is_active = p["active"] in _YES
         if p.get("matched") is not None:
             audit(db, user, "import", "warehouse", w, f"import: updated warehouse «{p['name']}»")
+    _tick(progress, len(plan), len(plan), "apply")
     db.commit()
-    return {"created": created, "updated": updated, "skipped": skips, "errors": errors}
+    return {"created": created, "updated": updated, "duplicates": duplicates, "skipped": skips, "errors": errors}
 
 
 @router.post("/warehouses/import/xlsx")
@@ -619,7 +729,7 @@ def _parse_new_qty(row_num: int, new_raw: Optional[str]) -> Optional[int]:
     return val
 
 
-def _import_warehouse_stock(warehouse_id: int, file, url: Optional[str], db: Session, user: models.User, preview: bool):
+def _import_warehouse_stock(warehouse_id: int, file, url: Optional[str], db: Session, user: models.User, preview: bool, progress=None):
     from .orders import _locked_product
 
     w = _warehouse_for_import(db, warehouse_id)
@@ -640,7 +750,12 @@ def _import_warehouse_stock(warehouse_id: int, file, url: Optional[str], db: Ses
     skips = _skip_counts()
     errors: List[Dict[str, Any]] = []
     plan: List[Dict[str, Any]] = []
-    for row_num, row in enumerate(data, start=2):
+    seen_products: Dict[int, int] = {}
+    duplicates = 0
+    _tick(progress, 0, len(data), "parse")
+    for offset, (row_num, row) in enumerate(enumerate(data, start=2)):
+        if offset % 25 == 0:
+            _tick(progress, offset, len(data), "parse")
         new_raw = _value(row, new_i)
         label = _value(row, sku_i) or _value(row, name_i) or ""
         if new_raw is None or label in _TOTAL_ROW:
@@ -653,6 +768,11 @@ def _import_warehouse_stock(warehouse_id: int, file, url: Optional[str], db: Ses
         if product is None:
             errors.append({"row": row_num, "product": label, "error": "منتج غير موجود في النظام"})
             continue
+        if product.id in seen_products:
+            duplicates += 1
+            errors.append({"row": row_num, "product": product.name, "error": f"الصنف مكرر داخل الملف — ظهر أيضًا في الصف {seen_products[product.id]}"})
+            continue
+        seen_products[product.id] = row_num
         try:
             new_qty = _parse_new_qty(row_num, new_raw)
         except ValueError as exc:
@@ -668,14 +788,19 @@ def _import_warehouse_stock(warehouse_id: int, file, url: Optional[str], db: Ses
             continue
         plan.append({"row": row_num, "product_id": product.id, "product": product.name, "new": new_qty, "delta": delta, "current": current})
 
+    _tick(progress, len(data), len(data), "parse")
     if preview:
         sample = [{"row": p["row"], "product": p["product"], "current": p["current"], "new": p["new"], "delta": p["delta"]} for p in plan][:10]
-        return {"preview": True, "changes": len(plan), "changed_qty": sum(p["delta"] for p in plan), "skipped": skips, "errors": errors, "sample": sample}
+        return {"preview": True, "changes": len(plan), "changed_qty": sum(p["delta"] for p in plan),
+                "duplicates": duplicates, "skipped": skips, "errors": errors, "sample": sample}
 
     applied = 0
     batch = f"stock-import:{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
     import_value = Decimal("0")
-    for p in plan:
+    _tick(progress, 0, len(plan), "apply")
+    for i, p in enumerate(plan, start=1):
+        if i % 10 == 0:
+            _tick(progress, i, len(plan), "apply")
         product = _locked_product(db, p["product_id"])
         stock.move_stock(db, product, w.id, p["delta"], "stock_import", batch)
         import_value += accounting.stock_movement_value(product, p["delta"])
@@ -683,8 +808,10 @@ def _import_warehouse_stock(warehouse_id: int, file, url: Optional[str], db: Ses
         audit(db, user, "stock_import", "warehouse", w, f"stock import «{p['product']}» في «{w.name}»: {p['current']} → {p['new']}")
     # ترحيل قيمة الرفع على الدفاتر (مدين 1101 / دائن فروقات الجرد 5295) — تدقيق 2026-11-18
     accounting.post_stock_variance(db, db.info["company_id"], user.id, import_value, batch[:100], f"استيراد أرصدة مخزون «{w.name}»")
+    _tick(progress, len(plan), len(plan), "apply")
     db.commit()
-    return {"warehouse_id": w.id, "batch": batch, "applied": applied, "changed_qty": sum(p["delta"] for p in plan), "skipped": skips, "errors": errors}
+    return {"warehouse_id": w.id, "batch": batch, "applied": applied, "duplicates": duplicates,
+            "changed_qty": sum(p["delta"] for p in plan), "skipped": skips, "errors": errors}
 
 
 @router.post("/warehouses/stock/xlsx")
@@ -775,7 +902,7 @@ def export_stock_matrix_xlsx(db: Session = Depends(get_db)):
     return _xlsx_response(content, "stock-matrix.xlsx")
 
 
-def _import_stock_matrix(file, url: Optional[str], db: Session, user: models.User, preview: bool):
+def _import_stock_matrix(file, url: Optional[str], db: Session, user: models.User, preview: bool, progress=None):
     from .orders import _locked_product
 
     if not _is_manager(user):
@@ -792,12 +919,16 @@ def _import_stock_matrix(file, url: Optional[str], db: Session, user: models.Use
 
     # map each «… — جديد» column to a warehouse
     new_cols: List[Tuple[int, models.Warehouse]] = []
+    seen_wh: Dict[int, str] = {}
     for h, i in sorted(((h, i) for i, h in enumerate(headers)), key=lambda x: x[1]):
         if "— جديد" in h:
             wname = h.split("—")[0].strip()
             w = warehouses_by_name.get(wname)
             if w is None:
                 raise HTTPException(422, f"العمود «{h}» لا يطابق أي مخزن موجود (الاسم: «{wname}»)")
+            if w.id in seen_wh:
+                raise HTTPException(422, f"المخزن «{w.name}» له أكثر من عمود جديد («{seen_wh[w.id]}» و«{h}») — احذف العمود المكرر")
+            seen_wh[w.id] = h
             new_cols.append((i, w))
     if not new_cols:
         raise HTTPException(422, "لا يوجد أي عمود جديد في الملف (المفروض: «اسم المخزن — جديد»)")
@@ -807,8 +938,13 @@ def _import_stock_matrix(file, url: Optional[str], db: Session, user: models.Use
     plan: List[Dict[str, Any]] = []
     products_in_plan: Dict[int, Dict[int, int]] = {}
     product_names: Dict[int, str] = {}
+    seen_products: Dict[int, int] = {}
+    duplicates = 0
+    _tick(progress, 0, len(data), "parse")
 
-    for row_num, row in enumerate(data, start=2):
+    for offset, (row_num, row) in enumerate(enumerate(data, start=2)):
+        if offset % 25 == 0:
+            _tick(progress, offset, len(data), "parse")
         sku, name = _value(row, sku_i), _value(row, name_i)
         if not sku and not name:
             _mark_skip(skips, "empty_rows")
@@ -823,6 +959,11 @@ def _import_stock_matrix(file, url: Optional[str], db: Session, user: models.Use
         if product is None:
             errors.append({"row": row_num, "product": label, "error": "منتج غير موجود في النظام"})
             continue
+        if product.id in seen_products:
+            duplicates += 1
+            errors.append({"row": row_num, "product": product.name, "error": f"الصنف مكرر داخل الملف — ظهر أيضًا في الصف {seen_products[product.id]}"})
+            continue
+        seen_products[product.id] = row_num
         requested: Dict[int, int] = {}
         for ci, w in new_cols:
             raw = _value(row, ci)
@@ -851,19 +992,25 @@ def _import_stock_matrix(file, url: Optional[str], db: Session, user: models.Use
                 plan.append({"row": row_num, "product_id": product.id, "product": product.name,
                              "warehouse": wh.name, "new": new_qty})
 
+    _tick(progress, len(data), len(data), "parse")
     if preview:
         changes = [
             {"row": p["row"], "product": p["product"], "warehouse": p["warehouse"], "new": p["new"]}
             for p in plan
         ]
         sample = changes[:10]
-        return {"preview": True, "changes": len(changes), "products": len(products_in_plan), "skipped": skips, "errors": errors, "sample": sample}
+        return {"preview": True, "changes": len(changes), "products": len(products_in_plan),
+                "duplicates": duplicates, "skipped": skips, "errors": errors, "sample": sample}
 
     batch = f"stock-import:{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
     applied_products = 0
     movements = 0
     import_value = Decimal("0")
-    for pid, per_wh in products_in_plan.items():
+    total_products = max(len(products_in_plan), 1)
+    _tick(progress, 0, total_products, "apply")
+    for done_products, (pid, per_wh) in enumerate(products_in_plan.items(), start=1):
+        if done_products % 25 == 0:
+            _tick(progress, done_products, total_products, "apply")
         product = _locked_product(db, pid)
         product_changed = False
         for wid, new_qty in per_wh.items():
@@ -880,8 +1027,10 @@ def _import_stock_matrix(file, url: Optional[str], db: Session, user: models.Use
             applied_products += 1
     # ترحيل قيمة الرفع على الدفاتر (مدين 1101 / دائن فروقات الجرد 5295) — تدقيق 2026-11-18
     accounting.post_stock_variance(db, company_id, user.id, import_value, batch[:100], "استيراد مصفوفة أرصدة المخزون")
+    _tick(progress, total_products, total_products, "apply")
     db.commit()
-    return {"batch": batch, "applied_products": applied_products, "movements": movements, "skipped": skips, "errors": errors}
+    return {"batch": batch, "applied_products": applied_products, "movements": movements,
+            "duplicates": duplicates, "skipped": skips, "errors": errors}
 
 
 @router.post("/stock-matrix/xlsx")
@@ -889,6 +1038,100 @@ async def import_stock_matrix_xlsx(preview: Optional[bool] = None, url: Optional
                                    file: Optional[UploadFile] = File(None), db: Session = Depends(get_db),
                                    user: models.User = Depends(get_current_user)):
     return _import_stock_matrix(file, url, db, user, bool(preview))
+
+
+# --------------------------------------------------------------------------- background import jobs
+_IMPORT_KINDS = {"parties", "warehouses", "warehouse_stock", "stock_matrix"}
+
+
+def _run_import_target(
+    job_id: str, *, kind: str, preview: bool, party_kind: Optional[str], warehouse_id: Optional[int],
+    content: Optional[bytes], filename: Optional[str], url: Optional[str], tenant: Dict[str, Any],
+    user_id: int, new_session,
+):
+    """Thread body: parse/apply with a private session and report row progress."""
+    session = new_session()
+    try:
+        session.info.update(tenant)
+        user = session.get(models.User, user_id)
+        if user is None:
+            raise HTTPException(401, "المستخدم غير موجود")
+        user._company_role = tenant.get("company_role") or user.role  # type: ignore[attr-defined]
+        progress = import_jobs.Progress(job_id, mode="apply" if not preview else "preview")
+        upload = _BytesUpload(filename, content) if content is not None else None
+        if kind == "parties":
+            return _plan_parties(party_kind or "", session, upload, url, preview, user, progress)
+        if kind == "warehouses":
+            return _import_warehouses(upload, url, session, user, preview, progress)
+        if kind == "warehouse_stock":
+            return _import_warehouse_stock(int(warehouse_id or 0), upload, url, session, user, preview, progress)
+        if kind == "stock_matrix":
+            return _import_stock_matrix(upload, url, session, user, preview, progress)
+        raise HTTPException(422, "نوع استيراد غير معروف")
+    finally:
+        session.close()
+
+
+@router.post("/jobs", status_code=202)
+async def start_import_job(
+    kind: str = Form(...),
+    preview: bool = Form(False),
+    party_kind: Optional[str] = Form(None),
+    warehouse_id: Optional[int] = Form(None),
+    url: Optional[str] = Form(None),
+    file: Optional[UploadFile] = File(None),
+    db: Session = Depends(get_db),
+    user: models.User = Depends(get_current_user),
+):
+    """Start an Excel import in the background; poll GET /data-io/jobs/{id} for progress."""
+    if kind not in _IMPORT_KINDS:
+        raise HTTPException(422, "نوع استيراد غير معروف")
+    if kind == "parties":
+        _cfg(party_kind or "")
+    if kind == "warehouse_stock":
+        if warehouse_id is None:
+            raise HTTPException(422, "اختر المخزن أولاً")
+        _warehouse_for_import(db, warehouse_id)
+    if file is None and not url:
+        raise HTTPException(422, "ارفع ملفًا أو أدخل رابط Google Sheets")
+    if file is not None and url:
+        raise HTTPException(422, "اختر ملفًا أو رابط Google Sheets — لا يمكن الاثنين معًا")
+
+    content: Optional[bytes] = None
+    filename: Optional[str] = None
+    if file is not None:
+        content = await file.read(_MAX_SHEET_BYTES + 1)
+        if len(content) > _MAX_SHEET_BYTES:
+            raise HTTPException(422, "الملف أكبر من الحد المسموح (8MB)")
+        if len(content) < 4:
+            raise HTTPException(422, "الملف فارغ")
+        filename = file.filename
+
+    tenant = dict(db.info)
+    new_session = import_jobs.factory_for(db)
+    job_id = import_jobs.create_job(
+        company_id=db.info["company_id"],
+        user_id=user.id,
+        mode="apply" if not preview else "preview",
+        label=kind,
+    )
+    import_jobs.run_job(
+        job_id,
+        lambda: _run_import_target(
+            job_id, kind=kind, preview=preview, party_kind=party_kind, warehouse_id=warehouse_id,
+            content=content, filename=filename, url=url, tenant=tenant, user_id=user.id,
+            new_session=new_session,
+        ),
+    )
+    return {"job_id": job_id, "mode": "apply" if not preview else "preview"}
+
+
+@router.get("/jobs/{job_id}")
+def import_job_status(job_id: str, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
+    try:
+        return import_jobs.snapshot(job_id, company_id=db.info["company_id"], user_id=user.id)
+    except import_jobs.JobNotFound:
+        raise HTTPException(404, "مهمة الاستيراد غير موجودة أو انتهت صلاحيتها") from None
 
 
 # --------------------------------------------------------------------------- import history

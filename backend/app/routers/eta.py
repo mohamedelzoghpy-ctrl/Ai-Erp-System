@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from .. import eta, models, schemas
+from .. import eta, import_jobs, models, schemas
 from ..audit import audit
 from ..database import get_db
 from ..deps import get_current_user
@@ -610,27 +610,32 @@ def mark_submitted_externally(
     return {"marked": created, "skipped_existing": len(existing & order_ids)}
 
 
-@router.post("/incoming/import", status_code=status.HTTP_201_CREATED)
-async def incoming_import(
-    file: "fastapi.UploadFile" = fastapi.File(...),  # type: ignore[name-defined]
-    db: Session = Depends(get_db),
-    user: models.User = Depends(get_current_user),
-):
-    """استيراد فواتير مشتريات من Excel (احتياطي بديل سحب الـ API).
-    الأعمدة: issuerTin · issuerName · internalID · internalCode · description · quantity · unitPrice"""
-    company = _company(db)
+def _import_incoming_bytes(
+    content: bytes,
+    filename: str,
+    db: Session,
+    user: models.User,
+    preview: bool = False,
+    progress=None,
+) -> dict:
+    """المشترك بين الاستيراد المتزامن والخلفي لفواتير المشتريات الواردة.
+
+    يفحص صحة الصفوف ويتبيّلغ عن كل فاتورة مكررة (نفس المورد/رقم الفاتورة موجودة
+    مسبقًا أو مسجلة سابقًا عبر API) بدل تجاهلها صامتًا؛ المعاينة لا تكتب شيئًا.
+    الأعمدة: issuerTin · issuerName · internalID · internalCode · description · quantity · unitPrice
+    """
+    import hashlib
     import io as _io
-    from ..exports import XLSX_MIME
-    content = await file.read()
-    filename = (file.filename or "").lower()
+
+    company = _company(db)
     rows_raw: list = []
-    if filename.endswith(".csv"):
+    if (filename or "").lower().endswith(".csv"):
         import csv as _csv
         text = content.decode("utf-8-sig", errors="replace")
         rows_raw = list(_csv.DictReader(_io.StringIO(text)))
     else:
         from openpyxl import load_workbook
-        wb = load_workbook(_io.BytesIO(content), data_only=True)
+        wb = load_workbook(_io.BytesIO(content), data_only=True, read_only=True)
         ws = wb.active
         it = ws.iter_rows(values_only=True)
         headers = [str(h or "").strip() for h in next(it, [])]
@@ -638,6 +643,7 @@ async def incoming_import(
             if all(v is None for v in values):
                 continue
             rows_raw.append({headers[i]: values[i] for i in range(min(len(headers), len(values)))})
+        wb.close()
 
     def pick(row: dict, names: list) -> str:
         for n in names:
@@ -648,6 +654,7 @@ async def incoming_import(
     grouped: dict = {}
     order_keys: list = []
     errors: list = []
+    total = len(rows_raw)
     for idx, row in enumerate(rows_raw, start=2):
         tin = pick(row, ["issuerTin", "issuer_tin", "الرقم الضريبي"])
         name = pick(row, ["issuerName", "issuer_name", "اسم المورد"]) or (f"مورد {tin}" if tin else "")
@@ -669,7 +676,8 @@ async def incoming_import(
             continue
         key = (tin, internal)
         if key not in grouped:
-            grouped[key] = {"issuer_tin": tin, "issuer_name": name, "internal_id": internal, "lines": [], "total": Decimal("0")}
+            grouped[key] = {"issuer_tin": tin, "issuer_name": name, "internal_id": internal,
+                            "lines": [], "total": Decimal("0"), "first_row": idx}
             order_keys.append(key)
         g = grouped[key]
         g["lines"].append({
@@ -677,6 +685,8 @@ async def incoming_import(
             "quantity": float(q), "unitPrice": float(p_), "salesTotal": float((q * p_).quantize(Decimal("0.01"))),
         })
         g["total"] += (q * p_).quantize(Decimal("0.01"))
+        if progress is not None and len(order_keys) % 25 == 0:
+            progress(len(order_keys), max(total, 1), "parse")
 
     existing_uuids = {r.eta_uuid for r in db.query(models.EtaIncomingDocument.eta_uuid).filter(
         models.EtaIncomingDocument.company_id == company.id).all()}
@@ -684,13 +694,40 @@ async def incoming_import(
         models.EtaIncomingDocument.issuer_tin, models.EtaIncomingDocument.internal_id
     ).filter(models.EtaIncomingDocument.company_id == company.id).all()}
 
-    created = 0
+    duplicates = 0
+    duplicate_notes: list = []
+    planned: list = []
     for key in order_keys:
         g = grouped[key]
-        fake_uuid = "xlsx-" + __import__("hashlib").sha256(
-            f"{g['issuer_tin']}|{g['internal_id']}".encode()).hexdigest()[:24]
+        fake_uuid = "xlsx-" + hashlib.sha256(f"{g['issuer_tin']}|{g['internal_id']}".encode()).hexdigest()[:24]
         if fake_uuid in existing_uuids or (g["issuer_tin"], g["internal_id"]) in existing_keys:
+            duplicates += 1
+            note = (f"فاتورة «{g['internal_id']}» من المورد {g['issuer_name'] or g['issuer_tin']} "
+                    f"موجودة مسبقًا في النظام — لن تُكرر")
+            duplicate_notes.append(note)
             continue
+        planned.append((g, fake_uuid))
+
+    sample = [
+        {
+            "row": g["first_row"],
+            "issuer": g["issuer_name"] or g["issuer_tin"],
+            "internal_id": g["internal_id"],
+            "lines": len(g["lines"]),
+            "total": float(g["total"]),
+            "result": "سيُضاف",
+        }
+        for g, _ in planned[:8]
+    ]
+    if preview:
+        return {
+            "preview": True, "rows": total, "will_create": len(planned),
+            "imported": 0, "duplicates": duplicates, "duplicate_notes": duplicate_notes[:50],
+            "errors": errors[:200], "sample": sample,
+        }
+
+    created = 0
+    for i, (g, fake_uuid) in enumerate(planned, start=1):
         db.add(models.EtaIncomingDocument(
             company_id=company.id, eta_uuid=fake_uuid,
             issuer_tin=g["issuer_tin"] or None, issuer_name=g["issuer_name"] or "مورد غير مسمى",
@@ -700,12 +737,79 @@ async def incoming_import(
             status="new",
         ))
         created += 1
+        if progress is not None and created % 25 == 0:
+            progress(created, len(planned), "apply")
     audit(db, user, "import", "eta_incoming", None,
-          f"استيراد إكسل: {created} فاتورة جديدة · {len(errors)} خطأ")
+          f"استيراد إكسل: {created} فاتورة جديدة · {duplicates} مكرر متجاهل · {len(errors)} خطأ")
     db.commit()
-    if errors and not created:
+    if errors and not created and not duplicates:
         raise HTTPException(422, "; ".join(errors[:5]))
-    return {"imported": created, "errors": errors[:10]}
+    return {
+        "preview": False, "rows": total, "imported": created,
+        "duplicates": duplicates, "duplicate_notes": duplicate_notes[:50],
+        "errors": errors[:200], "sample": sample,
+    }
+
+
+@router.post("/incoming/import", status_code=status.HTTP_201_CREATED)
+async def incoming_import(
+    file: "fastapi.UploadFile" = fastapi.File(...),  # type: ignore[name-defined]
+    preview: bool = False,
+    db: Session = Depends(get_db),
+    user: models.User = Depends(get_current_user),
+):
+    """استيراد فواتير مشتريات من Excel/CSV (احتياطي بديل سحب الـ API).
+    preview=True يفحص الصفوف والتداخل بلا كتابة."""
+    content = await file.read()
+    return _import_incoming_bytes(content, file.filename or "", db, user, preview=preview)
+
+
+@router.post("/incoming/import/jobs", status_code=202)
+async def start_incoming_import_job(
+    file: "fastapi.UploadFile" = fastapi.File(...),  # type: ignore[name-defined]
+    preview: bool = fastapi.Form(False),
+    db: Session = Depends(get_db),
+    user: models.User = Depends(get_current_user),
+):
+    """استيراد الوارد كخلفية مع عدّاد تقدم؛ الاستعلام عبر GET /eta/incoming/import/jobs/{job_id}."""
+    content = await file.read()
+    if len(content) < 4:
+        raise HTTPException(422, "الملف فارغ")
+    tenant = dict(db.info)
+    new_session = import_jobs.factory_for(db)
+    job_id = import_jobs.create_job(
+        company_id=db.info["company_id"],
+        user_id=user.id,
+        mode="preview" if preview else "apply",
+        label="eta_incoming",
+    )
+    uid = user.id
+    fname = file.filename or ""
+
+    def _work():
+        session = new_session()
+        try:
+            session.info.update(tenant)
+            job_user = session.get(models.User, uid)
+            if job_user is None:
+                raise HTTPException(401, "المستخدم غير موجود")
+            return _import_incoming_bytes(
+                content, fname, session, job_user, preview=preview,
+                progress=import_jobs.Progress(job_id, mode="preview" if preview else "apply"),
+            )
+        finally:
+            session.close()
+
+    import_jobs.run_job(job_id, _work)
+    return {"job_id": job_id, "mode": "preview" if preview else "apply"}
+
+
+@router.get("/incoming/import/jobs/{job_id}")
+def incoming_import_job_status(job_id: str, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
+    try:
+        return import_jobs.snapshot(job_id, company_id=db.info["company_id"], user_id=user.id)
+    except import_jobs.JobNotFound:
+        raise HTTPException(404, "مهمة الاستيراد غير موجودة أو انتهت صلاحيتها") from None
 
 
 # ---------------------------------------------------------------- الإعداد

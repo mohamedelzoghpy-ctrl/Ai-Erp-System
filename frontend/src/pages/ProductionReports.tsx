@@ -84,14 +84,21 @@ interface MrpAggregateRow {
   has_bom: boolean;
 }
 
-/** تخطيط الاحتياجات (MRP): الطلب المفتوح مقابل الرصيد — ما يجب إنتاجه لسد العجز. */
+/** تخطيط الاحتياجات (MRP): الطلب المفتوح (بأساس معلن قابل للاختيار) مقابل الرصيد — ما يجب إنتاجه لسد العجز. */
 function MrpPanel({ warehouses }: { warehouses: Fetched<{ id: number; name: string }[]> }) {
   const { t } = useI18n();
-  const aggregate = useFetch(() => api.get<{ lines: MrpAggregateRow[] }>("/production-orders/mrp/aggregate"), "mrp-aggregate");
+  const [basis, setBasis] = useState<"draft" | "confirmed" | "all">("draft");
+  const aggregate = useFetch(
+    () => api.get<{ demand_basis: string; lines: MrpAggregateRow[] }>(`/production-orders/mrp/aggregate?status=${basis}`),
+    `mrp-aggregate-${basis}`,
+  );
   const suppliers = useFetch(() => api.get<{ id: number; name: string }[]>("/suppliers"), "mrp-suppliers");
   const { run, busy, error } = useAction();
   const [note, setNote] = useState<string | null>(null);
   const [sel, setSel] = useState<Record<number, { qty: string; action: "produce" | "buy"; supplier_id: string }>>({});
+  // مخزن الصرف/الناتج اختياري — كان أول مخزن مفروضًا بصمت (تدقيق 2026-11-19)
+  const [rawWhSel, setRawWhSel] = useState<string>("");
+  const rawWh = rawWhSel ? Number(rawWhSel) : (warehouses.data ?? [])[0]?.id;
   const lines = (aggregate.data?.lines ?? []).filter((l) => Number(l.open_demand) > 0 || Number(l.shortfall) > 0);
 
   const pick = (l: MrpAggregateRow) =>
@@ -100,7 +107,6 @@ function MrpPanel({ warehouses }: { warehouses: Fetched<{ id: number; name: stri
     setSel((s) => ({ ...s, [pid]: { ...pick(lines.find((x) => x.product_id === pid)!), ...patch } }));
 
   const execute = () => {
-    const rawWh = (warehouses.data ?? [])[0]?.id;
     if (!rawWh) { setNote(t("لا توجد مخازن — أضف مخزنًا أولًا")); return; }
     const items = lines
       .filter((l) => sel[l.product_id] ? Number(sel[l.product_id].qty) > 0 : Number(l.shortfall) > 0)
@@ -132,7 +138,28 @@ function MrpPanel({ warehouses }: { warehouses: Fetched<{ id: number; name: stri
       </div>
       {error && <Alert>{error}</Alert>}
       {note && <div className="hint" style={{ marginBottom: 8 }}>{note}</div>}
-      {(warehouses.data ?? []).length > 0 && <small className="hint" style={{ display: "block", marginBottom: 8 }}>{t("مخزن الصرف والناتج:")} <b>{(warehouses.data ?? [])[0]?.name}</b> — {t("تُنشأ الأوامر كمسودات للمراجعة قبل التأكيد")}</small>}
+      <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", marginBottom: 8 }}>
+        <span style={{ fontSize: 13, fontWeight: 700 }}>{t("أساس الطلب")}:</span>
+        {([
+          ["draft", t("مسودات (الافتراضي)")],
+          ["confirmed", t("مؤكدة غير مسلّمة")],
+          ["all", t("كل المفتوح")],
+        ] as const).map(([key, label]) => (
+          <button key={key} className={`btn btn-sm ${basis === key ? "btn-primary" : ""}`} onClick={() => setBasis(key)}>{label}</button>
+        ))}
+        {aggregate.data?.demand_basis && (
+          <span className="badge badge-pill badge-muted">{t("الأساس المطبّق")}: {aggregate.data.demand_basis}</span>
+        )}
+      </div>
+      {(warehouses.data ?? []).length > 0 && (
+        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginBottom: 8 }}>
+          <span style={{ fontSize: 13, fontWeight: 700 }}>{t("مخزن الصرف والناتج")}:</span>
+          <select value={rawWhSel || String(rawWh ?? "")} onChange={(e) => setRawWhSel(e.target.value)} style={{ minWidth: 200 }}>
+            {(warehouses.data ?? []).map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+          </select>
+          <small className="hint">{t("تُنشأ الأوامر كمسودات للمراجعة قبل التأكيد")}</small>
+        </div>
+      )}
       {aggregate.loading && !aggregate.data ? (
         <Loading />
       ) : aggregate.error ? (
@@ -215,7 +242,7 @@ function OeeCard() {
 
   return (
     <div className="card card-pad" style={{ marginBottom: 16 }}>
-      <h3 style={{ margin: "0 0 8px", fontSize: 15 }}>⏱ {t("طاقة الخطوط — التوافر والتوقفات (OEE مبسط)")}</h3>
+      <h3 style={{ margin: "0 0 8px", fontSize: 15 }}>⏱ {t("طاقة الخطوط — التوافر × الجودة (OEE)")}</h3>
       <Alert>{rows.error || error}</Alert>
       {note && <div className="hint" style={{ marginBottom: 8 }}>{note}</div>}
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "flex-end", marginBottom: 10 }}>
@@ -230,7 +257,7 @@ function OeeCard() {
       {rows.loading && !rows.data ? <Loading /> : (rows.data ?? []).length > 0 ? (
         <div className="table-wrap">
           <table>
-            <thead><tr><th>{t("الخط")}</th><th className="num">{t("الزمن المخطط (د)")}</th><th className="num">{t("التوقفات (د)")}</th><th className="num">{t("التوافر")}</th><th>{t("بالسبب")}</th><th className="num">{t("مستمر الآن")}</th></tr></thead>
+            <thead><tr><th>{t("الخط")}</th><th className="num">{t("الزمن المخطط (د)")}</th><th className="num">{t("التوقفات (د)")}</th><th className="num">{t("التوافر")}</th><th className="num" title={t("دفعات معتمدة QC ÷ المنتج كله")}>{t("الجودة")}</th><th className="num" title={t("التوافر × الجودة — الأداء يحتاج تتبع زمن تشغيل فعلي")}>OEE</th><th>{t("بالسبب")}</th><th className="num">{t("مستمر الآن")}</th></tr></thead>
             <tbody>
               {(rows.data ?? []).map((r) => (
                 <tr key={r.line_id}>
@@ -239,6 +266,12 @@ function OeeCard() {
                   <td className="num">{num(r.downtime_minutes)}</td>
                   <td className="num" style={{ fontWeight: 800, color: (r.availability_pct ?? 100) >= 95 ? "#15803d" : (r.availability_pct ?? 100) >= 85 ? "#9a6700" : "#b42318" }}>
                     {r.availability_pct != null ? `${r.availability_pct}%` : "—"}
+                  </td>
+                  <td className="num" style={{ fontWeight: 700, color: r.quality_pct != null ? ((r.quality_pct) >= 95 ? "#15803d" : (r.quality_pct) >= 85 ? "#9a6700" : "#b42318") : undefined }}>
+                    {r.quality_pct != null ? `${r.quality_pct}%` : "—"}
+                  </td>
+                  <td className="num" style={{ fontWeight: 800 }}>
+                    {r.oee_pct != null ? `${r.oee_pct}%` : "—"}
                   </td>
                   <td style={{ fontSize: 12 }}>
                     {(r.downtime_by_reason ?? []).map((d) => `${d.reason}: ${num(d.minutes)}`).join(" · ") || "—"}

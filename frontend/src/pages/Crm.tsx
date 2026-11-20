@@ -5,6 +5,7 @@ import { useI18n } from "../i18n";
 import { dateTime, money } from "../format";
 import { Alert, Empty, Field, Loading, Modal, PageHeader, Pager } from "../ui";
 import { useAuth } from "../auth";
+import { ImportProgress, useImportProgress } from "../importProgress";
 
 /** مراحل العميل المحتمل بألوانها. */
 const STAGES: { key: string; color: string; bg: string }[] = [
@@ -113,6 +114,7 @@ export default function Crm() {
   const [importPreview, setImportPreview] = useState<{ planned: any[]; errors: any[]; duplicates: number } | null>(null);
   const [importBusy, setImportBusy] = useState(false);
   const [importResult, setImportResult] = useState<{ created: number; skipped: any[]; errors: any[] } | null>(null);
+  const importProg = useImportProgress();
   const importPreviewFile = useRef<File | null>(null);
   const tasks = useFetch(() => api.get<CrmTaskOut[]>("/crm/tasks?status=open"), "crm-tasks");
   const products = useFetch(() => api.get<{ id: number; name: string; sale_price: string }[]>("/products?limit=500"), "crm-products");
@@ -673,10 +675,14 @@ export default function Crm() {
             void (async () => {
               try {
                 importPreviewFile.current = file;
-                const fd = new FormData();
-                fd.append("file", file);
-                const res = await api.uploadForm<{ planned: any[]; errors: any[]; duplicates: number }>(`/crm/leads/import/xlsx?preview=true`, fd);
-                setImportPreview(res);
+                const res = await importProg.runJob<{ planned: any[]; errors: any[]; duplicates: number }>({
+                  path: "/crm/leads/import/jobs",
+                  fields: { preview: true },
+                  file,
+                  poll: (id) => `/crm/leads/import/jobs/${id}`,
+                });
+                importProg.reset();
+                if (res) setImportPreview(res);
               } catch (err) {
                 setError((err as Error).message);
               } finally {
@@ -684,6 +690,7 @@ export default function Crm() {
               }
             })();
           }} />
+          <ImportProgress state={importProg.state} onCancel={importProg.cancel} />
           {importBusy && <Loading />}
           {importPreview && (
             <div className="table-wrap" style={{ marginTop: 10 }}>
@@ -717,9 +724,14 @@ export default function Crm() {
                   setImportBusy(true);
                   try {
                     if (!importPreviewFile.current) return;
-                    const fd = new FormData();
-                    fd.append("file", importPreviewFile.current);
-                    const res = await api.uploadForm<{ created: number; skipped: any[]; errors: any[] }>("/crm/leads/import/xlsx?preview=false", fd);
+                    const res = await importProg.runJob<{ created: number; skipped: any[]; errors: any[] }>({
+                      path: "/crm/leads/import/jobs",
+                      fields: { preview: false },
+                      file: importPreviewFile.current,
+                      poll: (id) => `/crm/leads/import/jobs/${id}`,
+                    });
+                    importProg.reset();
+                    if (!res) return;
                     setImportResult(res);
                     setImportPreview(null);
                     leads.reload();

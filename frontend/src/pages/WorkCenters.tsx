@@ -74,11 +74,15 @@ export default function WorkCenters() {
     });
   };
 
-  const remove = (wc: WorkCenter) => {
-    if (!confirm(t("حذف مركز العمل؟ — يُرفض إن كان مرتبطاً بأوامر إنتاج"))) return;
+  // حذف بمودال تأكيد بدل confirm() الخام (تدقيق 2026-11-19)
+  const [deleting, setDeleting] = useState<WorkCenter | null>(null);
+
+  const remove = () => {
+    if (!deleting) return;
     void run(async () => {
-      await api.del(`/work-centers/${wc.id}`);
+      await api.del(`/work-centers/${deleting.id}`);
       setMsg(`🗑️ ${t("تم حذف مركز العمل")}`);
+      setDeleting(null);
       centers.reload();
     });
   };
@@ -139,7 +143,7 @@ export default function WorkCenters() {
                     </td>
                     <td>
                       <button className="btn-edit" onClick={() => openEdit(wc)}>{t("تعديل")}</button>{" "}
-                      <button className="btn-del" onClick={() => remove(wc)}>{t("حذف")}</button>
+                      <button className="btn-del" onClick={() => setDeleting(wc)}>{t("حذف")}</button>
                     </td>
                   </tr>
                 );
@@ -170,6 +174,17 @@ export default function WorkCenters() {
               <button type="button" className="btn" onClick={() => setShowForm(false)}>{t("إلغاء")}</button>
             </div>
           </form>
+        </Modal>
+      )}
+      {deleting && (
+        <Modal title={`${t("حذف مركز العمل")} — ${deleting.name}`} onClose={() => setDeleting(null)}>
+          <p style={{ marginTop: 0, fontSize: 13.5 }}>
+            {t("هل أنت متأكد من حذف")} <b>{deleting.name}</b>{t("؟ — يُرفض الحذف إن كان المرتبطاً بأوامر إنتاج")}
+          </p>
+          <div className="form-actions">
+            <button type="button" className="btn-delete" disabled={busy} onClick={remove}>{busy ? t("…") : t("تأكيد الحذف")}</button>
+            <button type="button" className="btn" onClick={() => setDeleting(null)}>{t("إلغاء")}</button>
+          </div>
         </Modal>
       )}
     </>

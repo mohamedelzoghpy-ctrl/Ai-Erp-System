@@ -49,6 +49,8 @@ function messageFromDetail(status: number, detail: unknown): string {
   }
   if (status === 403) return "ليس لديك صلاحية لهذا الإجراء";
   if (status === 401) return "انتهت الجلسة، سجّل الدخول من جديد";
+  if (status === 413) return "الملف أكبر من الحد المسموح (8MB) — قسّم الملف إلى أجزاء أصغر ثم أعد المحاولة";
+  if (status === 0) return "تعذّر الاتصال بالخادم، تحقق من الشبكة";
   return `حدث خطأ غير متوقع (${status})`;
 }
 
@@ -154,6 +156,72 @@ async function printPdf(path: string): Promise<void> {
   };
 }
 
+export interface TransferProgress {
+  loaded: number;
+  total: number;
+  pct: number;
+}
+
+/** Multipart POST over XMLHttpRequest so the UI can show real upload bytes + speed. */
+function uploadRequest<T>(path: string, body: FormData, opts?: { onProgress?: (p: TransferProgress) => void; signal?: AbortSignal }): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", API_URL(path));
+    if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+    if (opts?.onProgress && xhr.upload) {
+      xhr.upload.onprogress = (e: ProgressEvent) => {
+        if (!e.lengthComputable) return;
+        opts.onProgress?.({ loaded: e.loaded, total: e.total, pct: e.total ? (e.loaded / e.total) * 100 : 0 });
+      };
+      // Small payloads may finish before a progress event; mark them complete.
+      xhr.upload.onload = (e: ProgressEvent) => {
+        const total = e.lengthComputable ? e.total : bodyByteSize(body);
+        opts.onProgress?.({ loaded: total, total, pct: 100 });
+      };
+    }
+    const abort = () => xhr.abort();
+    if (opts?.signal) {
+      if (opts.signal.aborted) return reject(new DOMException("Aborted", "AbortError"));
+      opts.signal.addEventListener("abort", abort, { once: true });
+    }
+    const done = () => opts?.signal?.removeEventListener("abort", abort);
+    xhr.onload = () => {
+      done();
+      let data: unknown = null;
+      try {
+        data = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+      } catch {
+        data = null;
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve(data as T);
+        return;
+      }
+      if (xhr.status === 401 && path !== "/auth/login" && onUnauthorized) onUnauthorized();
+      const detail = (data as { detail?: unknown } | null)?.detail;
+      reject(new ApiError(xhr.status, messageFromDetail(xhr.status, detail)));
+    };
+    xhr.onerror = () => {
+      done();
+      reject(new ApiError(0, "تعذّر الاتصال بالخادم، تحقق من الشبكة"));
+    };
+    xhr.onabort = () => {
+      done();
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    xhr.send(body);
+  });
+}
+
+function bodyByteSize(body: FormData): number {
+  let total = 0;
+  body.forEach((value) => {
+    if (typeof value === "string") total += value.length;
+    else total += value.size;
+  });
+  return total;
+}
+
 export const api = {
   download,
   printPdf,
@@ -168,35 +236,17 @@ export const api = {
   patch: <T>(path: string, body: unknown) => request<T>("PATCH", path, body),
   put: <T>(path: string, body: unknown) => request<T>("PUT", path, body),
   del: (path: string) => request<void>("DELETE", path),
-  upload: async <T>(path: string, file: File): Promise<T> => {
-    const headers: Record<string, string> = {};
-    if (token) headers.Authorization = `Bearer ${token}`;
+  upload: <T>(path: string, file: File, opts?: { onProgress?: (p: TransferProgress) => void; signal?: AbortSignal }): Promise<T> => {
     const fd = new FormData();
     fd.append("file", file);
-    const res = await fetch(API_URL(path), { method: "POST", headers, body: fd });
-    if (!res.ok) {
-      if (res.status === 401 && onUnauthorized) onUnauthorized();
-      const text = await res.text();
-      let detail: unknown = null;
-      try { detail = JSON.parse(text)?.detail; } catch { detail = text; }
-      throw new ApiError(res.status, messageFromDetail(res.status, detail));
-    }
-    return (await res.json()) as T;
+    return uploadRequest<T>(path, fd, opts);
   },
+  /** Multipart POST (files + form fields) with optional upload progress. */
+  postForm: <T>(path: string, formData: FormData, opts?: { onProgress?: (p: TransferProgress) => void; signal?: AbortSignal }): Promise<T> =>
+    uploadRequest<T>(path, formData, opts),
   /** رفع ملف مع حقول نموذج إضافية (multipart) — يستخدمه مستندات الموظفين. */
-  uploadForm: async <T>(path: string, formData: FormData): Promise<T> => {
-    const headers: Record<string, string> = {};
-    if (token) headers.Authorization = `Bearer ${token}`;
-    const res = await fetch(API_URL(path), { method: "POST", headers, body: formData });
-    if (!res.ok) {
-      if (res.status === 401 && onUnauthorized) onUnauthorized();
-      const text = await res.text();
-      let detail: unknown = null;
-      try { detail = JSON.parse(text)?.detail; } catch { detail = text; }
-      throw new ApiError(res.status, messageFromDetail(res.status, detail));
-    }
-    return (await res.json()) as T;
-  },
+  uploadForm: <T>(path: string, formData: FormData, opts?: { onProgress?: (p: TransferProgress) => void; signal?: AbortSignal }): Promise<T> =>
+    uploadRequest<T>(path, formData, opts),
   login: (username: string, password: string) =>
     request<{ access_token: string }>("POST", "/auth/login", undefined, new URLSearchParams({ username, password })),
 };

@@ -157,17 +157,23 @@ _SCHED_LOCK = __import__("threading").Lock()
 
 
 def run_scheduled_json_backup() -> dict:
-    """نسخة JSON تلقائية واحدة + تنظيف الاحتفاظ (أحدث 2 من التلقائية فقط —
+    """نسخة JSON تلقائية واحدة + تنظيف الاحتفاظ (التلقائية الأقدم من يوم واحد —
     لا تمس النسخ اليدوية backup-*). يعيد ملخصًا للتشخيص."""
+    import time as _time
     from ..database import SessionLocal
     db = SessionLocal()
     try:
         name, size, tables = _write_json_backup(db, "auto-json")
-        keep = sorted(_backup_dir().glob("auto-json-*.json.gz"), key=lambda p: p.stat().st_mtime, reverse=True)
+        # الاحتفاظ بيوم كامل (طلب 2026-11-19): التلقائية الأقدم من 24 ساعة تُحذف — بالوقت لا بالعدد
+        cutoff = _time.time() - 24 * 3600
         removed = 0
-        for old_path in keep[2:]:
-            old_path.unlink()
-            removed += 1
+        for old_path in sorted(_backup_dir().glob("auto-json-*.json.gz"), key=lambda p: p.stat().st_mtime):
+            try:
+                if old_path.stat().st_mtime < cutoff:
+                    old_path.unlink()
+                    removed += 1
+            except OSError:
+                pass
         db.commit()
         # تحقق فوري من سلامة ما كُتب — النسخة التالفة تُحذف إن كانت هي الأحدث
         validation = _validate_file(_backup_dir() / name, "json_auto")

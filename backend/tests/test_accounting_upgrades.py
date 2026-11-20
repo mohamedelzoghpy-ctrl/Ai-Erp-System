@@ -383,8 +383,9 @@ def test_bank_statement_import_match_and_summary(api):
     )
     imp = c.post(f"/banks/{bank['id']}/statements/import",
                  files={"file": ("statement.csv", io.BytesIO(csv_text.encode()), "text/csv")})
-    assert imp.status_code == 201, imp.text
-    lines = imp.json()
+    assert imp.status_code == 200, imp.text
+    assert imp.json()["errors"]  # السطر الغلط مُبلَّغ عنه بالسطر
+    lines = ok(c.get(f"/banks/{bank['id']}/statements"))
     assert len(lines) == 2  # السطر الغلط استُبعد
     inside = [l for l in lines if Decimal(str(l["amount"])) == Decimal("1000.00")][0]
     fees = [l for l in lines if Decimal(str(l["amount"])) == Decimal("-50.00")][0]
@@ -668,8 +669,9 @@ def test_bank_auto_match_unique_and_ambiguous(api):
         f"{today.isoformat()},مبلغ مكرر,100.00\n"
         f"{today.isoformat()},غير موجود,999.00\n"
     )
-    lines = ok(c.post(f"/banks/{bank['id']}/statements/import",
-                      files={"file": ("s.csv", io.BytesIO(csv_text.encode()), "text/csv")}), 201)
+    ok(c.post(f"/banks/{bank['id']}/statements/import",
+              files={"file": ("s.csv", io.BytesIO(csv_text.encode()), "text/csv")}), 200)
+    lines = ok(c.get(f"/banks/{bank['id']}/statements"))
     r = ok(c.post(f"/banks/{bank['id']}/statements/auto-match"), 200)
     assert r["matched"] == 1 and r["ambiguous"] == 1 and r["unmatched_left"] == 1
     matched_line = [l for l in lines if Decimal(str(l["amount"])) == Decimal("200.00")][0]

@@ -1,9 +1,9 @@
 from decimal import Decimal
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File
+from fastapi import APIRouter, Depends, Form, HTTPException, status, UploadFile, File
 from sqlalchemy import func
 from sqlalchemy.orm import Session
-from .. import models, schemas, deps
+from .. import import_jobs, models, schemas, deps
 from ..deps import get_current_user, require_manager
 from ..audit import audit
 from ..accounting import seed_default_coa, AccountingEngine
@@ -187,51 +187,172 @@ def sync_cash_balances(
     return {"synced": synced}
 
 
-@router.post("/import", status_code=status.HTTP_201_CREATED)
+_ACC_TYPES = ("asset", "liability", "equity", "revenue", "expense")
+
+
+def _read_coa_rows(content: bytes, filename: str) -> list:
+    """قراءة صفوف الشجرة من CSV أو Excel (xlsx) إلى قوائم dict موحّدة."""
+    if (filename or "").lower().endswith(".xlsx"):
+        from openpyxl import load_workbook
+
+        wb = load_workbook(io.BytesIO(content), data_only=True, read_only=True)
+        ws = wb.active
+        it = ws.iter_rows(values_only=True)
+        headers = [str(h or "").strip() for h in next(it, [])]
+        rows: list = []
+        for values in it:
+            if all(v is None for v in values):
+                continue
+            rows.append({headers[i]: values[i] for i in range(min(len(headers), len(values)))})
+        wb.close()
+        return rows
+    return list(csv.DictReader(io.StringIO(content.decode("utf-8-sig"))))
+
+
+def _import_accounts_bytes(content: bytes, filename: str, db: Session, user, preview: bool = False, progress=None) -> dict:
+    """فحص صفوف شجرة الحسابات وكشف التداخل قبل أي كتابة: تكرار الكود داخل الملف،
+    الكود الموجود مسبقًا في الشجرة، الأنواع غير المعروفة، وأصل parent_id غير صالح —
+    كل صف مرفوض يُبلَّغ عنه بالسطر بدل التخطي الصامت. المعاينة لا تكتب شيئًا."""
+    company_id = user.active_company_id
+    rows = _read_coa_rows(content, filename)
+
+    existing_codes = {
+        c for (c,) in db.query(models.ChartAccount.code).filter(
+            models.ChartAccount.company_id == company_id
+        ).all()
+    }
+    seen_in_file: set = set()
+    parsed: List[dict] = []
+    errors: List[str] = []
+    duplicates = 0
+    skipped_existing = 0
+    total = len(rows)
+    for idx, row in enumerate(rows, start=2):
+        # Expected columns: code, name, type, parent_id, is_group
+        code = str(row.get("code") or "").strip()
+        name = str(row.get("name") or "").strip()
+        acc_type = str(row.get("type") or "").strip().lower()
+        parent_id = str(row.get("parent_id") or "").strip()
+        is_group = str(row.get("is_group") or "false").strip().lower() == "true"
+
+        if not code and not name:
+            continue  # صف فارغ
+        if not code or not name or not acc_type:
+            errors.append(f"سطر {idx}: الكود والاسم والنوع مطلوبة")
+            continue
+        if acc_type not in _ACC_TYPES:
+            errors.append(f"سطر {idx}: نوع حساب غير معروف «{acc_type}» — المسموح: {', '.join(_ACC_TYPES)}")
+            continue
+        if parent_id and not parent_id.isdigit():
+            errors.append(f"سطر {idx}: أصل الحساب (parent_id) يجب أن يكون رقمًا — تجاهل الصف")
+            continue
+        if code in seen_in_file:
+            duplicates += 1
+            errors.append(f"سطر {idx}: كود مكرر داخل الملف «{code}» ظهر في سطر سابق — لن يُستورد مرتين")
+            continue
+        seen_in_file.add(code)
+        if code in existing_codes:
+            skipped_existing += 1
+            errors.append(f"سطر {idx}: الحساب «{code}» موجود مسبقًا في الشجرة — سيُتخطى")
+            continue
+        parsed.append({"row": idx, "code": code, "name": name, "type": acc_type,
+                       "parent_id": int(parent_id) if parent_id else None, "is_group": is_group})
+        if progress is not None and len(parsed) % 50 == 0:
+            progress(len(parsed), max(total, 1), "parse")
+
+    sample = [{"row": p["row"], "code": p["code"], "name": p["name"], "type": p["type"],
+               "result": "سيُضاف"} for p in parsed[:8]]
+    if preview:
+        return {"preview": True, "rows": total, "will_create": len(parsed),
+                "created": 0, "duplicates": duplicates, "skipped_existing": skipped_existing,
+                "errors": errors[:200], "sample": sample}
+
+    created = 0
+    for p in parsed:
+        db.add(models.ChartAccount(
+            company_id=company_id, code=p["code"], name=p["name"], type=p["type"],
+            parent_id=p["parent_id"], is_group=p["is_group"],
+        ))
+        created += 1
+        if progress is not None and created % 50 == 0:
+            progress(created, len(parsed), "apply")
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="فشل الاستيراد: تعارض في الأكواد أو الأصول — راجع المعاينة وأعد المحاولة")
+    audit(db, user, "import", "chart_account", None,
+          f"استيراد شجرة الحسابات: {created} حساب · {duplicates} مكرر · {skipped_existing} موجود مسبقًا · {len(errors)} خطأ")
+    return {"preview": False, "rows": total, "created": created,
+            "duplicates": duplicates, "skipped_existing": skipped_existing,
+            "errors": errors[:200], "sample": sample}
+
+
+@router.post("/import")
 async def import_accounts(
     file: UploadFile = File(...),
+    preview: bool = False,
     db: Session = Depends(deps.get_db),
     user = Depends(get_current_user),
 ):
+    """استيراد شجرة حسابات CSV/Excel: code, name, type, parent_id, is_group —
+    preview=True يفحص الصفوف والتداخل بلا كتابة."""
     company_id = user.active_company_id
     if not company_id:
         raise HTTPException(status_code=400, detail="No active company selected")
-
     content = await file.read()
-    csv_reader = csv.DictReader(io.StringIO(content.decode("utf-8")))
+    return _import_accounts_bytes(content, file.filename or "", db, user, preview=preview)
 
-    imported_count = 0
-    for row in csv_reader:
-        # Expected columns: code, name, type, parent_id, is_group
-        code = row.get("code")
-        name = row.get("name")
-        acc_type = row.get("type")
-        parent_id = row.get("parent_id")
-        is_group = row.get("is_group", "false").lower() == "true"
 
-        if not code or not name or not acc_type:
-            continue
+@router.post("/import/jobs", status_code=202)
+async def start_accounts_import_job(
+    file: UploadFile = File(...),
+    preview: bool = Form(False),
+    db: Session = Depends(deps.get_db),
+    user = Depends(get_current_user),
+):
+    """استيراد شجرة الحسابات كخلفية مع عدّاد تقدم؛ الاستعلام عبر GET /chart-of-accounts/import/jobs/{job_id}."""
+    company_id = user.active_company_id
+    if not company_id:
+        raise HTTPException(status_code=400, detail="No active company selected")
+    content = await file.read()
+    if len(content) < 4:
+        raise HTTPException(422, "الملف فارغ")
+    tenant = dict(db.info)
+    new_session = import_jobs.factory_for(db)
+    job_id = import_jobs.create_job(
+        company_id=company_id,
+        user_id=user.id,
+        mode="preview" if preview else "apply",
+        label="chart_of_accounts",
+    )
+    uid = user.id
+    fname = file.filename or ""
 
-        # Basic check to avoid duplicates
-        existing = db.query(models.ChartAccount).filter(
-            models.ChartAccount.company_id == company_id,
-            models.ChartAccount.code == code
-        ).first()
-
-        if not existing:
-            db_acc = models.ChartAccount(
-                company_id=company_id,
-                code=code,
-                name=name,
-                type=acc_type,
-                parent_id=int(parent_id) if parent_id and parent_id.isdigit() else None,
-                is_group=is_group
+    def _work():
+        session = new_session()
+        try:
+            session.info.update(tenant)
+            job_user = session.get(models.User, uid)
+            if job_user is None:
+                raise HTTPException(401, "المستخدم غير موجود")
+            return _import_accounts_bytes(
+                content, fname, session, job_user, preview=preview,
+                progress=import_jobs.Progress(job_id, mode="preview" if preview else "apply"),
             )
-            db.add(db_acc)
-            imported_count += 1
+        finally:
+            session.close()
 
-    db.commit()
-    return {"message": f"Successfully imported {imported_count} accounts"}
+    import_jobs.run_job(job_id, _work)
+    return {"job_id": job_id, "mode": "preview" if preview else "apply"}
+
+
+@router.get("/import/jobs/{job_id}")
+def accounts_import_job_status(job_id: str, db: Session = Depends(deps.get_db), user = Depends(get_current_user)):
+    try:
+        return import_jobs.snapshot(job_id, company_id=db.info["company_id"], user_id=user.id)
+    except import_jobs.JobNotFound:
+        raise HTTPException(404, "مهمة الاستيراد غير موجودة أو انتهت صلاحيتها") from None
 
 @router.post("/seed", status_code=status.HTTP_201_CREATED)
 def seed_coa(

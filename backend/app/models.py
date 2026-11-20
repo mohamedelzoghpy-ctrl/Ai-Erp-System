@@ -75,6 +75,7 @@ class Company(Base):
     budget_enforcement = Column(String(6), nullable=False, default="off", server_default="off")
     # خرائط حسابات التصنيع لكل شركة (تدقيق 2026-11-18 — كانت ثوابت وحدة 1130/5600)
     mfg_wip_code = Column(String(20), nullable=False, default="1130", server_default="1130")
+    mfg_inventory_code = Column(String(20), nullable=False, default="1101", server_default="1101")  # مخزون الخامات/الناتج
     mfg_scrap_code = Column(String(20), nullable=False, default="5600", server_default="5600")
     mfg_variance_code = Column(String(20), nullable=False, default="5600", server_default="5600")
     is_active = Column(Boolean, nullable=False, default=True, server_default="true")
@@ -304,6 +305,8 @@ class Product(TenantOwned, Base):
     pack_name = Column(String(30), nullable=True)  # اسم وحدة الحزمة (كرتون/درزن)
     # مواد حساسة: مع بوابة PO_QC_GATE يستقبل لوطها بحالة «بانتظار الفحص» ولا يُصرف حتى الاعتماد
     qc_required = Column(Boolean, nullable=False, default=False, server_default="false")
+    # Backflush: تأكيد الإنتاج يصرف الخامات آليًا بالقائمة (بدون صرف مسبق) — للمنتجات أحادية المستوى
+    backflush_enabled = Column(Boolean, nullable=False, default=False, server_default="false")
     # تتبع أرقام تسلسلية (موبايلات/أجهزة): الاستلام يسجل الأرقام والبيع يربط رقمًا محددًا
     serial_tracking = Column(Boolean, nullable=False, default=False, server_default="false")
     warranty_months = Column(Integer, nullable=True)  # مدة الضمان بالشهور (تقرير الضمان)

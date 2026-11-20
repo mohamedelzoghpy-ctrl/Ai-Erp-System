@@ -2,20 +2,18 @@
 import { useState, type FormEvent } from "react";
 import { api } from "../api";
 import { num } from "../format";
-import { useAction, useFetch } from "../hooks";
+import { useAction, useFetch, usePagedList } from "../hooks";
 import { useI18n } from "../i18n";
 import type { Product, StockLot, Warehouse } from "../types";
-import { Alert, Empty, Field, Loading, Modal, PageHeader } from "../ui";
+import { Alert, Empty, Field, Loading, Modal, PageHeader, Pager } from "../ui";
 
 export default function Lots() {
   const { t } = useI18n();
   const products = useFetch(() => api.get<Product[]>("/products?limit=1000"), "lots-products");
   const warehouses = useFetch(() => api.get<Warehouse[]>("/warehouses"), "lots-warehouses");
   const [productFilter, setProductFilter] = useState("");
-  const lots = useFetch(
-    () => api.get<StockLot[]>(`/lots?limit=1000${productFilter ? `&product_id=${productFilter}` : ""}`),
-    `lots-${productFilter}`
-  );
+  // صفحات حقيقية بدل limit=1000 صامت — usePagedList (تدقيق 2026-11-19)
+  const lots = usePagedList<StockLot>("/lots", { product_id: productFilter || undefined });
   const { busy, error, run } = useAction();
   const [showForm, setShowForm] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -100,7 +98,7 @@ export default function Lots() {
           <option value="">{t("كل الأصناف")}</option>
           {productsList.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>
-        <span className="badge badge-pill badge-muted">{t("إجمالي المتبقي باللوطات")}: {num(totalRemaining)}</span>
+        <span className="badge badge-pill badge-muted">{t("إجمالي المتبقي (الصفحة الحالية)")}: {num(totalRemaining)}</span>
       </div>
 
       <div className="card table-wrap">
@@ -151,6 +149,7 @@ export default function Lots() {
           <Empty>{t("لا لوطات مسجلة — سجّل استلام لوط، أو أضِف لوطًا للرصيد الافتتاحي لتتبع الخامات.")}</Empty>
         )}
       </div>
+      {(lots.pages ?? 1) > 1 && <Pager list={lots} />}
 
       {showForm && (
         <Modal title={t("استلام لوط")} onClose={() => setShowForm(false)}>

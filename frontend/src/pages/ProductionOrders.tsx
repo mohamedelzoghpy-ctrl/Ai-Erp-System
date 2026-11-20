@@ -1,12 +1,13 @@
 import { Fragment, useState } from "react";
 import { api, getToken } from "../api";
+import { toast } from "../toast";
 import { useAuth } from "../auth";
 import { money, num } from "../format";
-import { useAction, useFetch } from "../hooks";
+import { useAction, useFetch, usePagedList } from "../hooks";
 import { useI18n } from "../i18n";
 import { PRODUCTION_STATUS_LABEL } from "../types";
 import type {Bom, MaterialsAvailability, ProductionLine, ProductionOrder, ProductionOrderStatus, QcMeasurementsOut, QcTemplate, Warehouse, ForwardTraceOut, SubCustodyRow } from "../types";
-import { ActiveBadge, Alert, Empty, Field, Loading, Modal, PageHeader } from "../ui";
+import { ActiveBadge, Alert, Empty, Field, Loading, Modal, PageHeader, Pager } from "../ui";
 import type { FormEvent } from "react";
 
 function ProductionOrderForm({ products, warehouses, suppliers, lines, onClose, onSaved }: {
@@ -387,6 +388,7 @@ function SubcontractPanel({ orderId, onChanged }: { orderId: number; onChanged: 
 
 function ProductionDetailsModal({ orderId, onClose, onChanged }: { orderId: number; onClose: () => void; onChanged: () => void }) {
   const { t } = useI18n();
+  const { can } = useAuth(); // بوابة الصلاحيات داخل التفاصيل (تدقيق 2026-11-19)
   const order = useFetch(() => api.get<ProductionOrder>(`/production-orders/${orderId}`), `po-details-${orderId}`);
   const [qcMeasure, setQcMeasure] = useState<{ batchId: number; batchNo: string } | null>(null);
   const children = useFetch(() => api.get<ProductionOrder[]>(`/production-orders/${orderId}/children`), `po-children-${orderId}`);
@@ -398,7 +400,70 @@ function ProductionDetailsModal({ orderId, onClose, onChanged }: { orderId: numb
   const [rejectingBatch, setRejectingBatch] = useState<{ id: number; batch_no: string } | null>(null);
   const [rejectReason, setRejectReason] = useState("");
   const [deletingCost, setDeletingCost] = useState<{ id: number; label: string } | null>(null);
+  // إرجاع مواد جزئي: مكوّن مصروف + كمية ≤ المُستهلك — Dr مخزون/Cr WIP بتكلفة الاستهلاك الأصلية
+  const [retComp, setRetComp] = useState<number | "">("");
+  const [retQty, setRetQty] = useState("");
+  const [retReason, setRetReason] = useState("");
+  // مرتجع تامة الصنع + تفكيك الانحرافات (للأوامر المكتملة)
+  const [fgRetQty, setFgRetQty] = useState("");
+  const [fgRetBatch, setFgRetBatch] = useState("");
+  const [fgRetReason, setFgRetReason] = useState("");
+  const [showVariances, setShowVariances] = useState(false);
+  // تقدم مرحلة: مكتمل + هالك (يحمّل أجور مركز التشغيل آليًا عند الارتباط)
+  const [progOp, setProgOp] = useState<{ seq: number; name: string } | null>(null);
+  const [progDone, setProgDone] = useState("");
+  const [progScrap, setProgScrap] = useState("");
   const COST_TYPE_LABEL: Record<string, string> = { labor: t("أجور تشغيل"), overhead: t("أعباء غير مباشرة"), subcontract: t("تكلفة تصنيع خارجي") };
+
+  const doFgReturn = (e: FormEvent) => {
+    e.preventDefault();
+    if (!o || !fgRetQty) return;
+    void act.run(async () => {
+      await api.post(`/production-orders/${o.id}/fg-return`, {
+        qty: Number(fgRetQty),
+        batch_no: fgRetBatch.trim() || null,
+        reason: fgRetReason.trim() || null,
+      });
+      setFgRetQty("");
+      setFgRetBatch("");
+      setFgRetReason("");
+      order.reload();
+      onChanged();
+    });
+  };
+
+  const doOperationProgress = (e: FormEvent) => {
+    e.preventDefault();
+    if (!o || !progOp) return;
+    void act.run(async () => {
+      await api.post(`/production-orders/${o.id}/operations/${progOp.seq}/progress`, {
+        qty_done: Number(progDone) || 0,
+        qty_scrapped: Number(progScrap) || 0,
+      });
+      setProgOp(null);
+      setProgDone("");
+      setProgScrap("");
+      order.reload();
+      onChanged();
+    });
+  };
+
+  const doMaterialReturn = (e: FormEvent) => {
+    e.preventDefault();
+    if (!o || retComp === "" || !retQty) return;
+    void act.run(async () => {
+      await api.post(`/production-orders/${o.id}/material-return`, {
+        component_id: Number(retComp),
+        qty: Number(retQty),
+        reason: retReason.trim() || null,
+      });
+      setRetComp("");
+      setRetQty("");
+      setRetReason("");
+      order.reload();
+      onChanged();
+    });
+  };
 
   const doReject = () => {
     if (!o || !rejectingBatch) return;
@@ -428,6 +493,8 @@ function ProductionDetailsModal({ orderId, onClose, onChanged }: { orderId: numb
   const costsTotal = Number(o?.costs_total ?? 0);
   const totalCost = materialsTotal + costsTotal;
   const editable = o ? o.status === "draft" || o.status === "in_progress" : false;
+  const canCosts = editable && can("manufacturing.order.costs");
+  const canQc = editable && can("manufacturing.order.qc");
 
   const addCost = (e: FormEvent) => {
     e.preventDefault();
@@ -481,6 +548,89 @@ function ProductionDetailsModal({ orderId, onClose, onChanged }: { orderId: numb
             </table>
           </div>
 
+          {o.status === "in_progress" && o.consumptions.length > 0 && can("manufacturing.order.issue") && (
+            <form onSubmit={doMaterialReturn} style={{ display: "flex", gap: 8, alignItems: "flex-end", flexWrap: "wrap", marginTop: 8 }}>
+              <label className="range-field">
+                <span className="field-label">{t("إرجاع خامة")}</span>
+                <select value={String(retComp)} onChange={(e) => setRetComp(e.target.value === "" ? "" : Number(e.target.value))} style={{ minWidth: 180 }}>
+                  <option value="">— اختر المكوّن —</option>
+                  {o.consumptions.map((c) => (
+                    <option key={c.component_id} value={c.component_id}>{c.component_name ?? `#${c.component_id}`}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="range-field">
+                <span className="field-label">{t("الكمية")}</span>
+                <input type="number" min="0.001" step="0.001" value={retQty} onChange={(e) => setRetQty(e.target.value)} style={{ width: 110 }} />
+              </label>
+              <label className="range-field">
+                <span className="field-label">{t("السبب")}</span>
+                <input value={retReason} onChange={(e) => setRetReason(e.target.value)} maxLength={200} placeholder={t("اختياري")} style={{ width: 160 }} />
+              </label>
+              <button className="btn btn-sm" disabled={act.busy || retComp === "" || !retQty} style={{ marginBottom: 2 }}>
+                {act.busy ? t("…") : t("↩ إرجاع للمخزن")}
+              </button>
+              <small className="muted" style={{ fontSize: 11.5 }}>
+                {t("يُرجع بتكلفة الاستهلاك الأصلية (Dr مخزون / Cr WIP) ويعيد اللوطات المرتبطة.")}
+              </small>
+            </form>
+          )}
+
+          {(o.operations?.length ?? 0) > 0 && (
+            <>
+              <h4 style={{ margin: "14px 0 6px" }}>{t("مسار التشغيل (المراحل)")}</h4>
+              <div className="table-wrap">
+                <table style={{ fontSize: 12.5 }}>
+                  <thead>
+                    <tr>
+                      <th className="num">#</th>
+                      <th>{t("المرحلة")}</th>
+                      <th>{t("مركز التشغيل")}</th>
+                      <th className="num">{t("دقائق/وحدة")}</th>
+                      <th className="num">{t("المنفَّذ")}</th>
+                      <th className="num">{t("الهالك")}</th>
+                      <th>{t("الخامات")}</th>
+                      <th>{t("الحالة")}</th>
+                      <th>{t("إجراءات")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {o.operations!.map((op) => (
+                      <tr key={op.id}>
+                        <td className="num">{op.seq}</td>
+                        <td>{op.name}</td>
+                        <td>{op.work_center_name ?? "—"}</td>
+                        <td className="num">{num(op.run_minutes_per_unit)}</td>
+                        <td className="num">{num(op.qty_done)}</td>
+                        <td className="num">{op.qty_scrapped ? num(op.qty_scrapped) : "—"}</td>
+                        <td>{op.issued ? <span className="badge badge-confirmed">{t("مصروف")}</span> : <span className="badge badge-draft">{t("بانتظار الصرف")}</span>}</td>
+                        <td>{op.status === "done" ? t("مكتملة") : op.status === "in_progress" ? t("جارية") : t("معلّقة")}</td>
+                        <td className="actions">
+                          {o.status === "in_progress" && !op.issued && can("manufacturing.order.operations_issue") && (
+                            <button className="btn btn-sm" disabled={act.busy} title={t("صرف خامات هذه المرحلة من مخزن الخامات")}
+                              onClick={() => void act.run(async () => {
+                                await api.post(`/production-orders/${o.id}/operations/${op.seq}/issue`);
+                                order.reload();
+                                onChanged();
+                              })}>
+                              {t("صرف المرحلة")}
+                            </button>
+                          )}{" "}
+                          {o.status === "in_progress" && op.status !== "done" && can("manufacturing.order.operations_progress") && (
+                            <button className="btn btn-sm" onClick={() => { setProgOp({ seq: op.seq, name: op.name }); setProgDone(""); setProgScrap(""); }}>
+                              {t("تقدم")}
+                            </button>
+                          )}
+                          {op.status === "done" && <span className="muted">—</span>}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+
           <h4 style={{ margin: "14px 0 6px" }}>{t("الأجور والأعباء غير المباشرة")}</h4>
           <div className="table-wrap">
             <table>
@@ -494,7 +644,7 @@ function ProductionDetailsModal({ orderId, onClose, onChanged }: { orderId: numb
                     <td>{c.description || "—"}</td>
                     <td className="num">{money(c.amount)}</td>
                     <td className="actions">
-                      {editable && (
+                      {canCosts && can("manufacturing.order.costs_delete") && (
                         <button className="btn-delete" onClick={() => setDeletingCost({ id: c.id, label: `${COST_TYPE_LABEL[c.cost_type] ?? c.cost_type} — ${money(c.amount)}` })}>
                           {t("حذف")}
                         </button>
@@ -507,7 +657,7 @@ function ProductionDetailsModal({ orderId, onClose, onChanged }: { orderId: numb
               </tbody>
             </table>
           </div>
-          {editable && (
+          {canCosts && (
             <form onSubmit={addCost} style={{ display: "flex", gap: 8, alignItems: "flex-end", flexWrap: "wrap", marginTop: 8 }}>
               <label className="range-field">
                 <span className="field-label">{t("النوع")}</span>
@@ -552,7 +702,7 @@ function ProductionDetailsModal({ orderId, onClose, onChanged }: { orderId: numb
                           {b.qc_status === "rejected" && b.notes && <div className="muted" style={{ fontSize: 11 }}>{b.notes}</div>}
                         </td>
                         <td className="actions">
-                          {b.qc_status === "pending" && editable && (
+                          {b.qc_status === "pending" && canQc && (
                             <>
                               <button className="btn btn-sm" disabled={act.busy} onClick={() => void act.run(async () => {
                                 await api.post(`/production-orders/${o.id}/batches/${b.id}/qc`, { result: "passed" });
@@ -581,6 +731,46 @@ function ProductionDetailsModal({ orderId, onClose, onChanged }: { orderId: numb
 
           {qcMeasure && o && (
             <BatchQcMeasure productId={o.product_id} batchId={qcMeasure.batchId} batchNo={qcMeasure.batchNo} onClose={() => setQcMeasure(null)} />
+          )}
+
+          {o.status === "completed" && o.qty_produced > 0 && can("manufacturing.order.produce") && (
+            <>
+              <h4 style={{ margin: "14px 0 6px" }}>{t("مرتجع تامة الصنع (إعادة شغل)")}</h4>
+              <form onSubmit={doFgReturn} style={{ display: "flex", gap: 8, alignItems: "flex-end", flexWrap: "wrap" }}>
+                <label className="range-field">
+                  <span className="field-label">{t("الكمية")}</span>
+                  <input type="number" min="0.001" step="0.001" value={fgRetQty} onChange={(e) => setFgRetQty(e.target.value)} style={{ width: 110 }} />
+                </label>
+                <label className="range-field">
+                  <span className="field-label">{t("الدفعة (اختياري)")}</span>
+                  <input dir="ltr" value={fgRetBatch} onChange={(e) => setFgRetBatch(e.target.value)} placeholder={t("الافتراضي: آخر دفعة")} style={{ width: 150 }} />
+                </label>
+                <label className="range-field">
+                  <span className="field-label">{t("السبب")}</span>
+                  <input value={fgRetReason} onChange={(e) => setFgRetReason(e.target.value)} maxLength={200} placeholder={t("اختياري")} style={{ width: 160 }} />
+                </label>
+                <button className="btn btn-sm" disabled={act.busy || !fgRetQty} style={{ marginBottom: 2 }}>
+                  {act.busy ? t("…") : t("↩ إرجاع لإعادة الشغل")}
+                </button>
+                <small className="muted" style={{ fontSize: 11.5 }}>
+                  {t("يعيد الكمية من المخزن إلى WIP (Dr WIP / Cr مخزون) لإعادة تشغيلها — يخصم لوط الدفعة.")}
+                </small>
+              </form>
+            </>
+          )}
+
+          {o.status === "completed" && (
+            <>
+              <h4 style={{ margin: "14px 0 6px", display: "flex", alignItems: "center", gap: 10 }}>
+                {t("تفكيك الانحرافات")}
+                <button type="button" className="btn btn-sm" onClick={() => setShowVariances((v) => !v)}>
+                  {showVariances ? t("إخفاء") : t("عرض")}
+                </button>
+              </h4>
+              {showVariances && (
+                <VariancesPanel orderId={orderId} />
+              )}
+            </>
           )}
 
           {children.data && children.data.length > 0 && (
@@ -616,6 +806,27 @@ function ProductionDetailsModal({ orderId, onClose, onChanged }: { orderId: numb
         </>
       ) : (
         <Loading />
+      )}
+
+      {progOp && (
+        <Modal title={`${t("تقدم المرحلة")} — ${progOp.name}`} onClose={() => setProgOp(null)}>
+          <form onSubmit={doOperationProgress}>
+            {act.error && <Alert kind="error">{act.error}</Alert>}
+            <p className="muted" style={{ margin: "0 0 10px", fontSize: 13 }}>
+              {t("الهالك يُرحّل فورًا من WIP لمصروف الهالك، وأجور مركز التشغيل تُحمّل آليًا عند الارتباط.")}
+            </p>
+            <Field label={t("الكمية المنفذة")}>
+              <input type="number" min="0" step="0.001" value={progDone} onChange={(e) => setProgDone(e.target.value)} required autoFocus />
+            </Field>
+            <Field label={t("كمية الهالك (اختياري)")}>
+              <input type="number" min="0" step="0.001" value={progScrap} onChange={(e) => setProgScrap(e.target.value)} />
+            </Field>
+            <div className="form-actions">
+              <button type="submit" className="btn btn-primary" disabled={act.busy}>{act.busy ? t("…") : t("تسجيل التقدم")}</button>
+              <button type="button" className="btn" onClick={() => setProgOp(null)}>{t("إلغاء")}</button>
+            </div>
+          </form>
+        </Modal>
       )}
 
       {rejectingBatch && (
@@ -919,6 +1130,8 @@ function ShopFloor() {
   const [scrapFor, setScrapFor] = useState<ProductionOrder | null>(null);
   const [scrapQty, setScrapQty] = useState("");
   const [scrapNotes, setScrapNotes] = useState("");
+  // تأكيد الإنهاء من أرضية التشغيل — كان يُرحّل الفروق بضغطة واحدة بلا تأكيد (تدقيق 2026-11-19)
+  const [closingFor, setClosingFor] = useState<ProductionOrder | null>(null);
 
   const scanOrder = () => {
     const term = scan.trim().toLowerCase();
@@ -986,7 +1199,7 @@ function ShopFloor() {
             <>
               <button type="button" className="floor-btn floor-produce" disabled={busy} onClick={() => { setProduceFor(o); setProduceQty(String(remaining(o))); }}>➕ {t("إنتاج")}</button>
               <button type="button" className="floor-btn floor-scrap" disabled={busy} onClick={() => { setScrapFor(o); setScrapQty(""); setScrapNotes(""); }}>⚠️ {t("هالك")}</button>
-              <button type="button" className="floor-btn floor-close" disabled={busy} onClick={() => void run(async () => { await api.post(`/production-orders/${o.id}/close`); scheduledToday.reload(); running.reload(); })}>✅ {t("إنهاء")}</button>
+              <button type="button" className="floor-btn floor-close" disabled={busy} onClick={() => setClosingFor(o)}>✅ {t("إنهاء")}</button>
             </>
           )}
         </div>
@@ -1040,7 +1253,9 @@ function ShopFloor() {
         <Modal title={`${t("تسجيل إنتاج")} ${produceFor.code}`} onClose={() => setProduceFor(null)}>
           <form onSubmit={doProduce}>
             {error && <Alert kind="error">{error}</Alert>}
-            <Field label={t("الكمية المنتجة")} hint={`${t("المتبقي")}: ${num(remaining(produceFor))}`}>
+            <Field label={t("الكمية المنتجة")} hint={produceFor.status === "draft"
+              ? t("أمر Backflush من المسودة: الخامات تُصرف آليًا الآن على هذا الحجم، وكل دفعة تالية تُخفّف نصيبها التراكمي.")
+              : `${t("المتبقي")}: ${num(remaining(produceFor))}`}>
               <input type="number" min="0" step="0.001" value={produceQty} onChange={(e) => setProduceQty(e.target.value)} autoFocus />
             </Field>
             <div className="form-actions">
@@ -1067,20 +1282,94 @@ function ShopFloor() {
           </form>
         </Modal>
       )}
+      {closingFor && (
+        <Modal title={`${t("إنهاء الأمر")} ${closingFor.code}`} onClose={() => setClosingFor(null)}>
+          <p style={{ marginTop: 0, fontSize: 13.5 }}>
+            {t("هل أنت متأكد من إنهاء ")}<b dir="ltr">{closingFor.code}</b>
+            {t("؟ الفروق المتبقية في WIP سترحّل لمصاريف متنوعة ولا يمكن الرجوع.")}
+          </p>
+          <div className="form-actions">
+            <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void run(async () => {
+              await api.post(`/production-orders/${closingFor.id}/close`);
+              setClosingFor(null);
+              scheduledToday.reload();
+              running.reload();
+            })}>{busy ? t("…") : t("✔ تأكيد الإنهاء")}</button>
+            <button type="button" className="btn" onClick={() => setClosingFor(null)}>{t("إلغاء")}</button>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+/** تفكيك انحرافات تكلفة الأمر: انحراف الاستخدام (كمية) والسعر (تكلفة) لكل مكوّن —
+ * مجموعهما = فعلي − قياسي (هوية محاسبية) + الاستهلاك خارج القائمة والمصروفات. */
+function VariancesPanel({ orderId }: { orderId: number }) {
+  const { t } = useI18n();
+  const v = useFetch(() => api.get<any>(`/production-orders/${orderId}/variances`), `po-variances-${orderId}`);
+  if (v.loading) return <Loading />;
+  if (v.error) return <Alert kind="error">{v.error}</Alert>;
+  const d = v.data;
+  if (!d) return null;
+  const lines: any[] = d.lines ?? [];
+  return (
+    <div className="card card-pad" style={{ marginTop: 4 }}>
+      <div style={{ display: "flex", gap: 18, flexWrap: "wrap", marginBottom: 8, fontSize: 13 }}>
+        <span>{t("إجمالي قياسي: ")}<b className="num">{money(d.std_total)}</b></span>
+        <span>{t("إجمالي فعلي: ")}<b className="num">{money(d.actual_total)}</b></span>
+        <span style={{ color: Number(d.actual_total) - Number(d.std_total) > 0 ? "var(--danger,#b3261e)" : "var(--ok-fg,#1b5e20)" }}>
+          {t("الفرق: ")}<b className="num">{money(Number(d.actual_total) - Number(d.std_total))}</b>
+        </span>
+        {Number(d.unplanned_value) > 0 && <span>{t("خارج القائمة: ")}<b className="num">{money(d.unplanned_value)}</b></span>}
+        {Number(d.costs_spend) > 0 && <span>{t("أجور/أعباء: ")}<b className="num">{money(d.costs_spend)}</b></span>}
+      </div>
+      {lines.length > 0 ? (
+        <div className="table-wrap">
+          <table style={{ fontSize: 12.5 }}>
+            <thead>
+              <tr>
+                <th>{t("المكوّن")}</th>
+                <th className="num">{t("الكمية القياسية")}</th>
+                <th className="num">{t("الفعلي")}</th>
+                <th className="num" title={t("(فعلي − قياسي) × التكلفة القياسية")}>{t("انحراف الاستخدام")}</th>
+                <th className="num" title={t("فعلي × (الفعلي − القياسي)")}>{t("انحراف السعر")}</th>
+                <th className="num">{t("الإجمالي")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {lines.map((l, i) => (
+                <tr key={i}>
+                  <td>{l.name ?? `#${l.component_id}`}</td>
+                  <td className="num">{num(l.std_qty)}</td>
+                  <td className="num">{num(l.actual_qty)}</td>
+                  <td className="num" style={{ color: Number(l.usage_variance) > 0 ? "var(--danger,#b3261e)" : undefined }}>{money(l.usage_variance)}</td>
+                  <td className="num" style={{ color: Number(l.price_variance) > 0 ? "var(--danger,#b3261e)" : undefined }}>{money(l.price_variance)}</td>
+                  <td className="num"><b>{money(l.total_variance)}</b></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : <Empty>{t("لا بنود قياسية — الأمر بلا لقطة تكلفة معيارية.")}</Empty>}
     </div>
   );
 }
 
 export default function ProductionOrders() {
   const { t } = useI18n();
+  const { can } = useAuth(); // بوابة الصلاحيات: أخفِ الأزرار عن من لا يملكها بدل 403 بعد الضغط
   const [search, setSearch] = useState("");
   const searchKey = search.trim();
   const [statusFilter, setStatusFilter] = useState<"" | ProductionOrderStatus>("");
-  const orders = useFetch(
-    () => api.get<ProductionOrder[]>(`/production-orders?limit=1000${statusFilter ? `&status=${statusFilter}` : ""}${searchKey ? `&search=${encodeURIComponent(searchKey)}` : ""}`),
-    `po-list-${statusFilter}-${searchKey}`
-  );
-  const products = useFetch(() => api.get<{ id: number; name: string }[]>("/products?limit=1000"), "po-products");
+  const [sortBy, setSortBy] = useState<"" | "priority">("");
+  // صفحات حقيقية (50/صفحة) بدل limit=1000 صامت — usePagedList (تدقيق 2026-11-19)
+  const orders = usePagedList<ProductionOrder>("/production-orders", {
+    status: statusFilter || undefined,
+    search: searchKey || undefined,
+    sort: sortBy || undefined,
+  });
+  const products = useFetch(() => api.get<{ id: number; name: string; backflush_enabled?: boolean }[]>("/products?limit=1000"), "po-products");
   const warehouses = useFetch(() => api.get<Warehouse[]>("/warehouses?limit=500"), "po-warehouses");
   const suppliers = useFetch(() => api.get<{ id: number; name: string }[]>("/suppliers?limit=500"), "po-suppliers");
   const [showForm, setShowForm] = useState(false);
@@ -1136,7 +1425,7 @@ export default function ProductionOrders() {
         win.addEventListener("afterprint", () => setTimeout(() => f.remove(), 500));
         setTimeout(() => f.remove(), 120000);
       }
-    })();
+    })().catch((err) => toast((err as Error).message, "error")); // كانت بلا catch — فشل صامت (تدقيق 2026-11-19)
   };
 
   const doProduce = () => {
@@ -1164,8 +1453,8 @@ export default function ProductionOrders() {
     });
   };
 
-  const today = new Date().toISOString().slice(0, 10);
-  const isLate = (o: ProductionOrder) => !!o.scheduled_date && o.scheduled_date < today && (o.status === "draft" || o.status === "in_progress");
+  // التأخر من الباكند (is_late) — كان الحساب هنا بتاريخ UTC يخطئ بعد 22:00 محليًا
+  const isLate = (o: ProductionOrder) => !!o.is_late;
 
   const badge = (status: ProductionOrderStatus) => (
     <span className={`badge ${status === "completed" ? "badge-confirmed" : status === "cancelled" ? "badge-cancelled" : status === "in_progress" ? "badge-draft" : ""}`}>
@@ -1186,9 +1475,11 @@ export default function ProductionOrders() {
           <button className={`btn ${view === "floor" ? "btn-primary" : ""}`} onClick={() => setView("floor")}>
             {t("🏭 أرضية التشغيل")}
           </button>
-          <button className="btn btn-primary" onClick={() => setShowForm(true)}>
-            {t("+ أمر تصنيع جديد")}
-          </button>
+          {can("manufacturing.order.create") && (
+            <button className="btn btn-primary" onClick={() => setShowForm(true)}>
+              {t("+ أمر تصنيع جديد")}
+            </button>
+          )}
           <button className="btn" onClick={() => setShowLines(true)}>
             {t("⚙️ خطوط الإنتاج")}
           </button>
@@ -1213,6 +1504,9 @@ export default function ProductionOrders() {
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
+        <button className={`btn ${sortBy === "priority" ? "btn-primary" : ""}`} title={t("الأولوية 1 أعلى — 9 أدنى")} onClick={() => setSortBy(sortBy === "priority" ? "" : "priority")}>
+          {sortBy === "priority" ? t("✓ مرتّب بالأولوية") : t("⇅ ترتيب بالأولوية")}
+        </button>
       </div>
 
       <Alert>{orders.error || act.error}</Alert>
@@ -1236,6 +1530,7 @@ export default function ProductionOrders() {
                 <th>{t("تاريخ الجدولة")}</th>
                 <th className="num">{t("المتبقي")}</th>
                 <th className="num">{t("الهالك")}</th>
+                <th className="num" title={t("الأولوية 1 أعلى — 9 أدنى")}>{t("الأولوية")}</th>
                 <th>{t("الحالة")}</th>
                 <th>{t("إجراءات")}</th>
               </tr>
@@ -1266,6 +1561,11 @@ export default function ProductionOrders() {
                   </td>
                   <td className="num">{o.status === "in_progress" ? num(o.qty_planned - o.qty_produced - o.qty_scrapped) : "—"}</td>
                   <td className="num">{o.qty_scrapped ? num(o.qty_scrapped) : "—"}</td>
+                  <td className="num">
+                    {o.priority != null && o.priority !== 5 ? (
+                      <span className={`badge ${o.priority <= 3 ? "badge-cancelled" : "badge-muted"}`} title={t("الأولوية 1 أعلى — 9 أدنى")}>{num(o.priority)}</span>
+                    ) : "—"}
+                  </td>
                   <td>{badge(o.status)}</td>
                   <td className="actions">
                     <button className="btn btn-sm" onClick={() => setDetails(o.id)}>{t("تفاصيل")}</button>{" "}
@@ -1275,29 +1575,47 @@ export default function ProductionOrders() {
                         <button className="btn btn-sm" onClick={() => setAvailabilityFor(o)}>
                           {t("خامات؟")}
                         </button>{" "}
-                        <button className="btn btn-sm btn-primary" onClick={() => setConfirming({ order: o, action: "issue", text: `${t("بدء تشغيل ")}${o.code}${t("؟ سيتم صرف الخامات من «")}${o.raw_warehouse_name}${t("» حسب قائمة المواد.")}` })}>
-                          {t("▶ بدء التشغيل")}
-                        </button>{" "}
-                        <button className="btn btn-sm" style={{ color: "var(--danger)", borderColor: "var(--danger)" }} onClick={() => setConfirming({ order: o, action: "cancel", text: `${t("إلغاء الأمر ")}${o.code}${t("؟")}` })}>
-                          {t("إلغاء")}
-                        </button>{" "}
-                        <button className="btn-delete" onClick={() => setConfirming({ order: o, action: "delete", text: `${t("حذف الأمر ")}${o.code}${t(" نهائيًا؟")}` })}>
-                          حذف
-                        </button>{" "}
+                        {can("manufacturing.order.issue") && (
+                          <button className="btn btn-sm btn-primary" onClick={() => setConfirming({ order: o, action: "issue", text: `${t("بدء تشغيل ")}${o.code}${t("؟ سيتم صرف الخامات من «")}${o.raw_warehouse_name}${t("» حسب قائمة المواد.")}` })}>
+                            {t("▶ بدء التشغيل")}
+                          </button>
+                        )}{" "}
+                        {can("manufacturing.order.produce") && (products.data ?? []).find((p) => p.id === o.product_id)?.backflush_enabled && (
+                          <button className="btn btn-sm" title={t("منتج Backflush: الإنتاج من المسودة يصرف الخامات آليًا على حجم الإنتاج الفعلي — بلا صرف مسبق")}
+                            onClick={() => { setProduceFor(o); setProduceQty(String(o.qty_planned - o.qty_produced - o.qty_scrapped)); }}>
+                            {t("⚡ إنتاج آلي")}
+                          </button>
+                        )}{" "}
+                        {can("manufacturing.order.cancel") && (
+                          <button className="btn btn-sm" style={{ color: "var(--danger)", borderColor: "var(--danger)" }} onClick={() => setConfirming({ order: o, action: "cancel", text: `${t("إلغاء الأمر ")}${o.code}${t("؟")}` })}>
+                            {t("إلغاء")}
+                          </button>
+                        )}{" "}
+                        {can("manufacturing.order.delete") && (
+                          <button className="btn-delete" onClick={() => setConfirming({ order: o, action: "delete", text: `${t("حذف الأمر ")}${o.code}${t(" نهائيًا؟")}` })}>
+                            حذف
+                          </button>
+                        )}{" "}
                       </>
                     )}
                     {o.status === "in_progress" && (
                       <>
-                        <button className="btn btn-sm btn-primary" onClick={() => { setProduceFor(o); setProduceQty(String(o.qty_planned - o.qty_produced - o.qty_scrapped)); }}>
-                          {t("+ تسجيل إنتاج")}
-                        </button>{" "}
-                        <button className="btn btn-sm" onClick={() => { setScrapFor(o); setScrapQty("1"); }}>
-                          {t("🗑️ هالك")}
-                        </button>{" "}
-                        <button className="btn btn-sm" onClick={() => setConfirming({ order: o, action: "close", text: `${t("إنهاء الأمر ")}${o.code}${t("؟ الفروق المتبقية سترحّل لمصاريف متنوعة.")}` })}>
-                          {t("✔ إنهاء")}
-                        </button>{" "}
-                        {o.qty_produced === 0 && o.qty_scrapped === 0 && (
+                        {can("manufacturing.order.produce") && (
+                          <button className="btn btn-sm btn-primary" onClick={() => { setProduceFor(o); setProduceQty(String(o.qty_planned - o.qty_produced - o.qty_scrapped)); }}>
+                            {t("+ تسجيل إنتاج")}
+                          </button>
+                        )}{" "}
+                        {can("manufacturing.order.produce") && (
+                          <button className="btn btn-sm" onClick={() => { setScrapFor(o); setScrapQty("1"); }}>
+                            {t("🗑️ هالك")}
+                          </button>
+                        )}{" "}
+                        {can("manufacturing.order.close") && (
+                          <button className="btn btn-sm" onClick={() => setConfirming({ order: o, action: "close", text: `${t("إنهاء الأمر ")}${o.code}${t("؟ الفروق المتبقية سترحّل لمصاريف متنوعة.")}` })}>
+                            {t("✔ إنهاء")}
+                          </button>
+                        )}{" "}
+                        {can("manufacturing.order.cancel_running") && o.qty_produced === 0 && o.qty_scrapped === 0 && (
                           <button className="btn btn-sm" style={{ color: "var(--danger)", borderColor: "var(--danger)" }} onClick={() => setConfirming({ order: o, action: "stop", text: `${t("إيقاف الأمر ")}${o.code}${t(" وإرجاع خاماته لمخزنها؟ ستُعكس قيود الأجور تلقائيًا.")}` })}>
                             {t("⏹ إيقاف")}
                           </button>
@@ -1315,6 +1633,7 @@ export default function ProductionOrders() {
           <Empty>{t("لا توجد أوامر تصنيع — اضغط «+ أمر تصنيع جديد» للبدء.")}</Empty>
         )}
       </div>
+      {(orders.pages ?? 1) > 1 && <Pager list={orders} />}
       </>
       )}
 

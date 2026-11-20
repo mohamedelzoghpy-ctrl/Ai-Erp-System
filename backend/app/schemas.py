@@ -237,6 +237,8 @@ class ProductBase(BaseModel):
     qc_required: bool = False
     # تتبع أرقام تسلسلية: الاستلام يسجل الأرقام والبيع يربط رقمًا محددًا
     serial_tracking: bool = False
+    # Backflush: تأكيد الإنتاج يصرف الخامات آليًا بالقائمة (بدون صرف مسبق)
+    backflush_enabled: bool = False
     warranty_months: Optional[int] = Field(default=None, ge=0, le=120)
     is_active: bool = True
     warehouse_id: Optional[int] = None
@@ -260,6 +262,7 @@ class ProductUpdate(BaseModel):
     reorder_level: Optional[int] = Field(default=None, ge=0)
     lead_time_days: Optional[int] = Field(default=None, ge=0)
     min_order_qty: Optional[Decimal] = Field(default=None, ge=0)
+    backflush_enabled: Optional[bool] = None
     qc_required: Optional[bool] = None
     serial_tracking: Optional[bool] = None
     warranty_months: Optional[int] = Field(default=None, ge=0, le=120)
@@ -764,6 +767,7 @@ class MrpTimePhasedReport(BaseModel):
 class MrpReport(BaseModel):
     generated_at: datetime
     include_safety: bool
+    demand_basis: str = "confirmed"  # أساس الطلب المعلن: confirmed (مؤكدة غير مسلّمة) / draft / all
     summary: MrpSummary
     rows: List[MrpRow]
 
@@ -1162,6 +1166,13 @@ class ProductionVariancesOut(BaseModel):
     total_variance: Decimal
 
 
+class ProductionMaterialReturnIn(BaseModel):
+    """إرجاع مواد جزئي من أمر قيد التنفيذ إلى مخزن الخامات (Dr 1101 / Cr WIP)."""
+    component_id: int
+    qty: float = Field(gt=0)
+    reason: Optional[str] = Field(default=None, max_length=200)
+
+
 class ProductionFgReturnIn(BaseModel):
     """مرتجع تامة الصنع: كمية منتجة تعود WIP لإعادة الشغل (Dr WIP / Cr المخزون)."""
     qty: float = Field(gt=0)
@@ -1494,7 +1505,9 @@ class MrpSuggestionOut(BaseModel):
 
 
 class MrpAggregateOut(BaseModel):
-    """تخطيط الاحتياجات الإجمالي: لكل منتج مصنّع — المطلوب (أوامر البيع المفتوحة) مقابل الرصيد واقتراح الكمية."""
+    """تخطيط الاحتياجات الإجمالي: لكل منتج مصنّع — المطلوب مقابل الرصيد واقتراح الكمية.
+    أساس الطلب معلن في demand_basis: draft (مسودات — المؤكدة خُصم مخزونها) / confirmed (مؤكدة غير مسلّمة) / all."""
+    demand_basis: str = "draft"
     lines: List["MrpAggregateRow"]
 
 
@@ -1503,7 +1516,7 @@ class MrpAggregateRow(BaseModel):
     product_name: Optional[str] = None
     unit: Optional[str] = None
     in_stock: Decimal            # الرصيد الكلي بكل المخازن
-    open_demand: Decimal         # كميات أوامر البيع المؤكدة وغير المشحونة
+    open_demand: Decimal         # كمية الطلب المفتوح حسب demand_basis المعلن
     shortfall: Decimal           # ما يجب إنتاجه لسد الطلب المفتوح (عند العجز)
     has_bom: bool
 
@@ -1685,6 +1698,12 @@ class LineOeeRow(BaseModel):
     planned_minutes: int
     downtime_minutes: int
     availability_pct: Optional[float] = None
+    # الجودة: دفعات معتمدة QC ÷ دفعات الأمر المنتَجة على الخط في النافذة (تدقيق 2026-11-19)
+    produced_qty: float = 0.0
+    passed_qty: float = 0.0
+    quality_pct: Optional[float] = None
+    # OEE = التوافر × الجودة — الأداء (P) يحتاج تتبع زمن تشغيل فعلي غير موجود بعد
+    oee_pct: Optional[float] = None
     downtime_by_reason: List[dict] = []
     open_downtimes: int = 0
 
@@ -3040,12 +3059,15 @@ class HrAttendanceImportRowIn(BaseModel):
 
 class HrAttendanceImportIn(BaseModel):
     rows: List[HrAttendanceImportRowIn] = Field(min_length=1)
+    dry_run: bool = False  # فحص بلا كتابة: يعيد العدّادات والأخطاء والتكرار قبل التطبيق
 
 
 class HrAttendanceImportOut(BaseModel):
     created: int = 0
     updated: int = 0
+    duplicates: int = 0  # صفوف مكررة داخل الطلب (نفس الموظف/اليوم) — يُطبَّق أولها فقط
     errors: List[str] = []
+    preview: bool = False
 
 
 class HrAdvanceOut(ORMModel):

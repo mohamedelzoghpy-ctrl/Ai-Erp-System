@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api, qs } from "../api";
 import { useI18n } from "../i18n";
+import { ImportProgress, useImportProgress } from "../importProgress";
 import { money, num } from "../format";
 import { useAction, useFetch } from "../hooks";
 import type { Party, Product, Warehouse } from "../types";
@@ -26,6 +27,7 @@ interface ImportReply {
   applied?: number;
   applied_products?: number;
   movements?: number;
+  duplicates?: number;
   warehouse_id?: number;
   batch?: string;
   skipped?: Skips;
@@ -113,9 +115,11 @@ function PreviewModal({
   if (data.changes != null) counts.push(`${t("تغييرات كمية: ")}${num(data.changes)}`);
   if (data.changed_qty != null) counts.push(`${t("صافي الكميات: ")}${data.changed_qty > 0 ? "+" : ""}${num(data.changed_qty)}`);
   if (data.products != null) counts.push(`${t("أصناف: ")}${num(data.products)}`);
+  if (data.duplicates) counts.push(`${t("مكرر/متداخل داخل الملف: ")}${num(data.duplicates)}`);
   const sample = data.sample ?? [];
   const keys = sample.length ? Object.keys(sample[0]).filter((k) => SAMPLE_LABEL[k]) : [];
   const sk = skipsText(data.skipped, t);
+  const errCount = (data.errors ?? []).length;
   return (
     <Modal title={title} onClose={onClose} wide>
       <div style={{ display: "flex", gap: 14, flexWrap: "wrap", marginBlock: 6 }}>
@@ -123,6 +127,13 @@ function PreviewModal({
           <span key={c} className="chip" style={{ background: "#eef3fb", padding: "6px 12px", borderRadius: 20, fontWeight: 600, fontSize: 13 }}>{c}</span>
         ))}
       </div>
+      {errCount > 0 && (
+        <div style={{ marginTop: 8, padding: "8px 10px", borderRadius: 8, background: "#fff8f1", border: "1px solid #f0c19b", fontSize: 13 }}>
+          {t("تنبيه: ")}
+          {num(errCount)}
+          {t(" صفًا به أخطاء أو تداخل — راجعها ниже قبل التأكيد، ولن تُستورد.")}
+        </div>
+      )}
       {sk && <p className="muted" style={{ marginTop: 4 }}>{t("dataio.skippedHeader")}{sk}</p>}
       {keys.length > 0 && (
         <div className="card table-wrap" style={{ maxHeight: "40vh", overflow: "auto", marginTop: 8 }}>
@@ -158,16 +169,17 @@ function PreviewModal({
 
 /** File/sheet-url picker + preview + confirm flow, reused by every import button. */
 function ImportBlock({
-  buildPath, label, allowUrl = false, onDone, disabled = false, disabledTitle,
+  label, allowUrl = false, onDone, disabled = false, disabledTitle, jobFields,
 }: {
-  buildPath: (opts: { preview?: boolean; url?: string }) => string;
   label: string;
   allowUrl?: boolean;
   onDone: () => void;
   disabled?: boolean;
   disabledTitle?: string;
+  jobFields: Record<string, string | number | boolean | undefined | null>;
 }) {
   const { t } = useI18n();
+  const prog = useImportProgress();
   const [busy, setBusy] = useState(false);
   const [previewData, setPreviewData] = useState<ImportReply | null>(null);
   const [result, setResult] = useState<string | null>(null);
@@ -182,16 +194,19 @@ function ImportBlock({
     setError(null);
     if (isPreview) setSrc(f ? { f } : url ? { url } : null);
     try {
-      let reply: ImportReply;
-      if (f) {
-        reply = await api.upload<ImportReply>(buildPath({ preview: isPreview }), f);
-      } else if (url) {
-        const res = await api.post<ImportReply>(buildPath({ preview: isPreview, url }));
-        reply = res;
-      } else {
+      if (!f && !url) {
         setError(t("dataio.needSource"));
         return;
       }
+      const reply = await prog.runJob<ImportReply>({
+        path: "/data-io/jobs",
+        fields: { ...jobFields, preview: isPreview, url: url || undefined },
+        file: f,
+        poll: (id) => `/data-io/jobs/${id}`,
+        rowsHint: previewData?.rows,
+      });
+      if (!reply) return; // cancelled
+      prog.reset();
       if (reply.preview) {
         setPreviewData(reply);
       } else {
@@ -201,6 +216,7 @@ function ImportBlock({
         onDone();
       }
     } catch (e) {
+      prog.reset();
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
@@ -259,6 +275,7 @@ function ImportBlock({
         </div>
       )}
       <Alert>{error}</Alert>
+      <ImportProgress state={prog.state} onCancel={prog.cancel} />
       {result && (
         <p style={{ background: "var(--ok-bg, #e8f5e9)", color: "var(--ok-fg, #1b5e20)", padding: "8px 10px", borderRadius: 8, fontSize: 13 }}>
           {result}
@@ -318,7 +335,7 @@ function PartyIOCard({ kind, title }: { kind: "customer" | "supplier"; title: st
         <button className="btn" disabled={dl.busy} onClick={() => void dl.run(() => api.download(`/data-io/parties/template/xlsx${qs({ kind, minimal: 1 })}`, `parties-fast-template-${kind}.xlsx`))}>{t("dataio.fastTemplate")}</button>
       </div>
       <ImportBlock
-        buildPath={(opts) => `/data-io/parties/import/xlsx?kind=${kind}${opts.preview ? "&preview=1" : ""}${opts.url ? `&url=${encodeURIComponent(opts.url)}` : ""}`}
+        jobFields={{ kind: "parties", party_kind: kind }}
         label={t("dataio.import")}
         allowUrl
         onDone={() => list.reload()}
@@ -441,16 +458,37 @@ function WarehouseIOCard() {
         <p className="muted" style={{ margin: "-8px 0 14px", fontSize: 12.5 }}>💡 {t("dataio.pickFirstHint")}</p>
       )}
 
-      <h3 style={{ fontSize: 14 }}>{t("dataio.warehouses")}</h3>
+      <h3 style={{ fontSize: 14 }}>{t("استيراد رصيد مخزن")}</h3>
+      <p className="muted" style={{ fontSize: 12.5, margin: "0 0 8px" }}>{t("راجع الكميات والتكرارات قبل تأكيد استيراد الرصيد.")}</p>
+      <ImportBlock
+        jobFields={{ kind: "warehouse_stock", warehouse_id: whId ? Number(whId) : undefined }}
+        label={t("استيراد رصيد المخزن المحدد")}
+        disabled={!whId}
+        disabledTitle={t("dataio.pickFirst")}
+        onDone={() => products.reload()}
+      />
+
+      <h3 style={{ fontSize: 14, marginTop: 18 }}>{t("dataio.warehouses")}</h3>
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
         <button type="button" className="btn" disabled={exportBusy} onClick={() => void exportFile("/data-io/warehouses/export/xlsx", "warehouses.xlsx")}>{t("dataio.export")}</button>
         <button type="button" className="btn" disabled={exportBusy} onClick={() => void exportFile("/data-io/warehouses/template/xlsx", "warehouses-template.xlsx")}>{t("dataio.template")}</button>
       </div>
       <ImportBlock
-        buildPath={(opts) => `/data-io/warehouses/import/xlsx${opts.preview ? "?preview=1" : ""}${opts.url ? `${opts.preview ? "&" : "?"}url=${encodeURIComponent(opts.url)}` : ""}`}
+        jobFields={{ kind: "warehouses" }}
         label={t("dataio.import")}
         allowUrl
         onDone={() => list.reload()}
+      />
+
+      <h3 style={{ fontSize: 14, marginTop: 18 }}>{t("مصفوفة أرصدة كل المخازن")}</h3>
+      <p className="muted" style={{ fontSize: 12.5, margin: "0 0 8px" }}>{t("يمكن تنزيل نموذج المصفوفة، وتعديل أعمدة الكميات الجديدة فقط، ثم مراجعته قبل الاستيراد.")}</p>
+      <div style={{ display: "flex", gap: 8, marginBottom: 10 }}>
+        <button type="button" className="btn" disabled={exportBusy} onClick={() => void exportFile("/data-io/stock-matrix/xlsx", "stock-matrix.xlsx")}>{t("تنزيل مصفوفة المخزون")}</button>
+      </div>
+      <ImportBlock
+        jobFields={{ kind: "stock_matrix" }}
+        label={t("استيراد مصفوفة المخزون")}
+        onDone={() => products.reload()}
       />
     </div>
   );

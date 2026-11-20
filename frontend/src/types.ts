@@ -91,6 +91,7 @@ export interface Product {
   reorder_level: number;
   qc_required?: boolean; // مادة حساسة: بوابة فحص جودة الاستلام PO_QC_GATE
   serial_tracking?: boolean; // تتبع أرقام تسلسلية (استلام يسجل + بيع يربط)
+  backflush_enabled?: boolean; // تصنيع سريع: أوامره تُنتج من المسودة وتُصرف خاماتها آليًا على الإنتاج الفعلي
   warranty_months?: number | null; // مدة الضمان بالشهور
   is_active: boolean;
   warehouse_id: number | null;
@@ -550,6 +551,23 @@ export interface ProductionChildOrder {
   status: ProductionOrderStatus;
 }
 
+/** مرحلة من مسار التشغيل المثبت على أمر التصنيع (snapshot) — تدقيق 2026-11-19. */
+export interface ProductionOperation {
+  id: number;
+  seq: number;
+  name: string;
+  work_center_id?: number | null;
+  work_center_name?: string | null;
+  run_minutes_per_unit: number;
+  status: "pending" | "in_progress" | "done";
+  qty_done: number;
+  qty_scrapped: number;
+  issued: boolean;
+  completed_at?: string | null;
+  started_at?: string | null;
+  operator_name?: string | null;
+}
+
 export interface ProductionOrder {
   id: number;
   code: string;
@@ -570,6 +588,8 @@ export interface ProductionOrder {
   production_line_id?: number | null;
   production_line_name?: string | null;
   parent_order_id?: number | null;
+  priority?: number; // أولوية الجدولة 1-9 (1 أعلى) — يدعم sort=priority
+  operations?: ProductionOperation[]; // مسار التشغيل المثبت على الأمر (صرف مرحلي + تقدم)
   scheduled_date?: string | null;
   notes?: string | null;
   consumptions: ProductionConsumption[];
@@ -1361,6 +1381,10 @@ export interface OeeRow {
   planned_minutes: number;
   downtime_minutes: number;
   availability_pct?: number | null;
+  produced_qty: number;
+  passed_qty: number;
+  quality_pct?: number | null;
+  oee_pct?: number | null;
   downtime_by_reason: { reason: string; minutes: number }[];
   open_downtimes: number;
 }

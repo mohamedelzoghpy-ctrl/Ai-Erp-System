@@ -43,7 +43,7 @@ def ok(resp, code=200):
     return resp.json() if resp.content else None
 
 
-def test_scheduled_json_backup_with_keep2_retention(env):
+def test_scheduled_json_backup_with_24h_retention(env):
     client, factory, tmp_path = env
     from app.routers.backups import run_scheduled_json_backup
 
@@ -58,12 +58,23 @@ def test_scheduled_json_backup_with_keep2_retention(env):
     rows = ok(client.get("/admin/backups"))
     autos = [r for r in rows if r["type"] == "json_auto"]
     manuals = [r for r in rows if r["type"] == "json_manual"]
-    assert len(autos) == 2  # الاحتفاظ بأحدث تلقائيتين فقط
+    assert len(autos) == 3  # الاحتفاظ بيوم كامل — الحديثة كلها تبقى (بالوقت لا بالعدد)
     assert len(manuals) == 1  # اليدوية لا تمس
-    names = {r["name"] for r in autos}
-    assert r3["name"] in names and r1["name"] not in names  # الأقدم حُذف
     # كل التلقائية قابلة للاستعادة
     assert all(r["restorable"] for r in autos)
+
+    # نسخة عمرها يومان → تُحذف عند التشغيل التالي (تنظيف بالوقت)
+    import os as _os
+    import time as _time
+    old_file = tmp_path / r1["name"]
+    two_days_ago = _time.time() - 2 * 24 * 3600
+    _os.utime(old_file, (two_days_ago, two_days_ago))
+    r4 = run_scheduled_json_backup()
+    assert r4["removed"] == 1
+    rows = ok(client.get("/admin/backups"))
+    autos = [r for r in rows if r["type"] == "json_auto"]
+    assert len(autos) == 3  # حُذفت القديمة وبقيت الحديثة ثلاثًا
+    assert r1["name"] not in {r["name"] for r in autos}
 
 
 def test_list_includes_sql_backups_as_non_restorable(env):

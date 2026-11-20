@@ -4,11 +4,11 @@ from typing import List, Optional
 
 from datetime import datetime, timedelta, timedelta as _td, timezone
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from .. import models, schemas
+from .. import import_jobs, models, schemas
 from ..audit import audit
 from ..codegen import unique_code
 from ..database import get_db
@@ -495,19 +495,11 @@ def bulk_update_leads(
 _SOURCE_AR_TO_KEY = {"زائر": "walk_in", "مباشر": "walk_in", "هاتف": "phone", "اتصال": "phone", "سوشيال": "social", "توصية": "referral", "معرض": "exhibition", "أخرى": "other", "other": "other", "walk_in": "walk_in", "phone": "phone", "social": "social", "referral": "referral", "exhibition": "exhibition"}
 
 
-@router.post("/leads/import/xlsx")
-async def import_leads_xlsx(
-    preview: bool = Query(False),
-    file: UploadFile = File(...),
-    db: Session = Depends(get_db),
-    user: models.User = Depends(require_permission_or_role("crm.lead.create", "admin", "manager")),
-):
-    """استيراد قادة من Excel: الأعمدة (الاسم*، الشركة، الهاتف، البريد، المصدر، القيمة المتوقعة، ملاحظات).
-    preview=true يعيد الجدول المُحلل مع كشف التكرار دون إنشاء."""
+def _import_leads_bytes(content: bytes, preview: bool, db: Session, user: models.User, progress=None):
+    """Parse the leads workbook; preview returns the review table + duplicate flags."""
     import openpyxl
     import io as _io
     company_id = db.info["company_id"]
-    content = await file.read()
     try:
         wb = openpyxl.load_workbook(_io.BytesIO(content), data_only=True)
     except Exception:
@@ -516,8 +508,14 @@ async def import_leads_xlsx(
     rows_iter = ws.iter_rows(values_only=True)
     header = [str(c).strip() if c is not None else "" for c in next(rows_iter, [])]
     col = {name: i for i, name in enumerate(header)}
-    plan, errors = [], []
-    for idx, row in enumerate(rows_iter, start=2):
+    plan, errors, seen_phones = [], [], {}
+    total_rows = max((ws.max_row or 1) - 1, 1)  # type: ignore
+    if progress is not None:
+        progress(0, total_rows, "parse")
+    for offset, row in enumerate(rows_iter):
+        idx = offset + 2
+        if offset % 25 == 0 and progress is not None:
+            progress(offset, total_rows, "parse")
         if row is None or all(c is None or str(c).strip() == "" for c in row):
             continue
         get = lambda key: (str(row[col[key]]).strip() if key in col and col[key] < len(row) and row[col[key]] is not None else "")
@@ -534,6 +532,11 @@ async def import_leads_xlsx(
         except ValueError:
             errors.append({"row": idx, "error": f"قيمة غير صالحة: {value_raw}"})
             continue
+        if phone:
+            if phone in seen_phones:
+                errors.append({"row": idx, "error": f"رقم هاتف مكرر داخل الملف — ظهر أيضًا في الصف {seen_phones[phone]}"})
+                continue
+            seen_phones[phone] = idx
         dup = bool(phone) and bool(_phone_duplicates(db, company_id, phone))
         plan.append({
             "row": idx, "name": name[:150],
@@ -545,10 +548,16 @@ async def import_leads_xlsx(
             "notes": (get("ملاحظات") or get("notes"))[:500] or None,
             "duplicate": dup,
         })
+    if progress is not None:
+        progress(total_rows, total_rows, "parse")
     if preview:
         return {"planned": plan, "errors": errors, "duplicates": sum(1 for p in plan if p["duplicate"])}
     created, skipped = 0, []
-    for p in plan:
+    if progress is not None:
+        progress(0, max(len(plan), 1), "apply")
+    for i, p in enumerate(plan, start=1):
+        if i % 10 == 0 and progress is not None:
+            progress(i, max(len(plan), 1), "apply")
         if p["duplicate"]:
             skipped.append({"row": p["row"], "reason": "تكرار هاتف"})
             continue
@@ -557,8 +566,66 @@ async def import_leads_xlsx(
         db.flush()  # يجب أن يرى السطر التالي الكود الجديد عند توليده (autoflush=False في الاختبار)
         created += 1
     db.commit()
+    if progress is not None:
+        progress(max(len(plan), 1), max(len(plan), 1), "apply")
     audit(db, user, "create", "crm_lead", None, f"استيراد Excel: {created} قائد، تخطي {len(skipped)} مكرر، أخطاء {len(errors)}")
     return {"created": created, "skipped": skipped, "errors": errors}
+
+
+@router.post("/leads/import/xlsx")
+async def import_leads_xlsx(
+    preview: bool = Query(False),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    user: models.User = Depends(require_permission_or_role("crm.lead.create", "admin", "manager")),
+):
+    """استيراد قادة من Excel: الأعمدة (الاسم*، الشركة، الهاتف، البريد، المصدر، القيمة المتوقعة، ملاحظات).
+    preview=true يعيد الجدول المُحلل مع كشف التكرار دون إنشاء."""
+    content = await file.read()
+    return _import_leads_bytes(content, preview, db, user)
+
+
+@router.post("/leads/import/jobs", status_code=202)
+async def start_leads_import_job(
+    preview: bool = Form(False),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    user: models.User = Depends(require_permission_or_role("crm.lead.create", "admin", "manager")),
+):
+    content = await file.read()
+    if len(content) < 4:
+        raise HTTPException(422, "الملف فارغ")
+    tenant = dict(db.info)
+    new_session = import_jobs.factory_for(db)
+    job_id = import_jobs.create_job(
+        company_id=db.info["company_id"],
+        user_id=user.id,
+        mode="preview" if preview else "apply",
+        label="crm_leads",
+    )
+
+    def _work():
+        session = new_session()
+        try:
+            session.info.update(tenant)
+            job_user = session.get(models.User, user.id)
+            if job_user is None:
+                raise HTTPException(401, "المستخدم غير موجود")
+            job_user._company_role = tenant.get("company_role") or job_user.role  # type: ignore[attr-defined]
+            return _import_leads_bytes(content, preview, session, job_user, import_jobs.Progress(job_id, mode="preview" if preview else "apply"))
+        finally:
+            session.close()
+
+    import_jobs.run_job(job_id, _work)
+    return {"job_id": job_id, "mode": "preview" if preview else "apply"}
+
+
+@router.get("/leads/import/jobs/{job_id}")
+def leads_import_job_status(job_id: str, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
+    try:
+        return import_jobs.snapshot(job_id, company_id=db.info["company_id"], user_id=user.id)
+    except import_jobs.JobNotFound:
+        raise HTTPException(404, "مهمة الاستيراد غير موجودة أو انتهت صلاحيتها") from None
 
 
 @router.get("/leads/{obj_id}/activities", response_model=List[schemas.CrmActivityOut])

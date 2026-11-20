@@ -9,10 +9,10 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
 from sqlalchemy.orm import Session
 
-from .. import models, schemas
+from .. import import_jobs, models, schemas
 from ..audit import audit
 from ..database import get_db
 from ..deps import get_current_user, require_manager
@@ -64,21 +64,46 @@ def list_lines(
     return [_out(l) for l in q.order_by(models.BankStatementLine.value_date, models.BankStatementLine.id).all()]
 
 
-@router.post("/import", response_model=List[schemas.BankStatementLineOut], status_code=status.HTTP_201_CREATED)
-async def import_statement(
-    bank_id: int,
-    file: UploadFile = File(...),
-    db: Session = Depends(get_db),
-    user: models.User = Depends(require_manager),
-):
-    """استيراد كشف بنك CSV: أعمدة date/tarikh · description/وصف · amount/مبلغ · reference اختياري."""
-    bank = _bank_in_company(db, bank_id)
-    content = await file.read()
+def _read_statement_rows(content: bytes, filename: str) -> list:
+    """قراءة صفوف الكشف من CSV أو Excel (xlsx) إلى قوائم dict موحّدة."""
+    fname = (filename or "").lower()
+    if fname.endswith(".xlsx"):
+        from openpyxl import load_workbook
+
+        wb = load_workbook(io.BytesIO(content), data_only=True, read_only=True)
+        ws = wb.active
+        it = ws.iter_rows(values_only=True)
+        headers = [str(h or "").strip() for h in next(it, [])]
+        rows: list = []
+        for values in it:
+            if all(v is None for v in values):
+                continue
+            rows.append({headers[i]: values[i] for i in range(min(len(headers), len(values)))})
+        wb.close()
+        return rows
     text = content.decode("utf-8-sig", errors="replace")
-    reader = csv.DictReader(io.StringIO(text))
-    rows = list(reader)
+    return list(csv.DictReader(io.StringIO(text)))
+
+
+def _import_statement_bytes(
+    content: bytes,
+    filename: str,
+    bank: models.Bank,
+    db: Session,
+    user: models.User,
+    preview: bool = False,
+    progress=None,
+) -> dict:
+    """المشترك بين الاستيراد المتزامن والخلفي: فحص صحة الصفوف وكشف التداخل قبل أي كتابة.
+
+    التداخل يُكشف في اتجاهين: نفس التاريخ/المبلغ/الوصف مرتين داخل الملف، أو سطر بنفس
+    البصمة موجود مسبقًا في كشف نفس البنك (إعادة رفع نفس الكشف لا تكرر سطوره).
+    المكرر لا يُكتب أبدًا ويُبلَّغ عنه بالمِعَدّاد. المعاينة (preview) لا تكتب شيئًا.
+    """
+    rows = _read_statement_rows(content, filename)
     if not rows:
         raise HTTPException(422, "الملف فارغ أو بلا صفوف")
+    company_id = db.info["company_id"]
 
     def pick(row: dict, names: List[str]) -> Optional[str]:
         for n in names:
@@ -86,8 +111,20 @@ async def import_statement(
                 return str(row[n]).strip()
         return None
 
-    created: List[models.BankStatementLine] = []
+    existing_keys = {
+        (r.value_date, str(r.amount), (r.description or "")[:500])
+        for r in db.query(models.BankStatementLine.value_date, models.BankStatementLine.amount, models.BankStatementLine.description).filter(
+            models.BankStatementLine.company_id == company_id,
+            models.BankStatementLine.bank_id == bank.id,
+        ).all()
+    }
+
+    parsed: List[dict] = []
     errors: List[str] = []
+    duplicate_notes: List[str] = []
+    duplicates = 0
+    seen_in_file: set = set()
+    total = len(rows)
     for idx, row in enumerate(rows, start=2):
         raw_date = pick(row, ["date", "tarikh", "التاريخ"])
         raw_desc = pick(row, ["description", "وصف", "details"])
@@ -107,31 +144,141 @@ async def import_statement(
                     continue
             if d is None:
                 raise ValueError(f"صيغة تاريخ غير معروفة: {raw_date}")
-            amount = Decimal(raw_amount.replace(",", "")) if raw_amount else None
+            amount = Decimal(str(raw_amount).replace(",", "")) if raw_amount else None
             if amount is None or amount == 0:
                 raise ValueError("المبلغ مفقود أو صفر")
         except (ValueError, InvalidOperation) as exc:
             errors.append(f"سطر {idx}: {exc}")
             continue
-        line = models.BankStatementLine(
-            company_id=db.info["company_id"],
+        amount = amount.quantize(Decimal("0.01"))
+        desc = (raw_desc or "")[:500]
+        key = (d, str(amount), desc)
+        if key in seen_in_file:
+            duplicates += 1
+            duplicate_notes.append(f"سطر {idx}: مكرر داخل الملف — نفس التاريخ والمبلغ والوصف في سطر سابق، لن يُستورد")
+            continue
+        if key in existing_keys:
+            duplicates += 1
+            duplicate_notes.append(f"سطر {idx}: موجود مسبقًا في كشف «{bank.name}» (نفس التاريخ والمبلغ والوصف) — سيُتخطى لمنع التكرار")
+            continue
+        seen_in_file.add(key)
+        parsed.append({"row": idx, "date": d, "desc": desc, "amount": amount, "ref": raw_ref})
+        if progress is not None and len(parsed) % 50 == 0:
+            progress(len(parsed), total, "parse")
+
+    sample = [
+        {
+            "row": p["row"],
+            "date": p["date"].isoformat(),
+            "description": p["desc"][:60],
+            "amount": float(p["amount"]),
+            "result": "سيُضاف",
+        }
+        for p in parsed[:8]
+    ]
+    if preview:
+        return {
+            "preview": True, "rows": total, "will_create": len(parsed),
+            "created": 0, "updated": 0, "duplicates": duplicates,
+            "errors": errors[:200], "duplicate_notes": duplicate_notes[:200], "sample": sample,
+        }
+
+    created = 0
+    for p in parsed:
+        db.add(models.BankStatementLine(
+            company_id=company_id,
             bank_id=bank.id,
-            value_date=d,
-            description=(raw_desc or "")[:500],
-            amount=amount.quantize(Decimal("0.01")),
-            reference=raw_ref[:200] if raw_ref else None,
+            value_date=p["date"],
+            description=p["desc"],
+            amount=p["amount"],
+            reference=p["ref"][:200] if p["ref"] else None,
             imported_by=user.id,
-        )
-        db.add(line)
-        created.append(line)
+        ))
+        created += 1
+        if progress is not None and created % 50 == 0:
+            progress(created, len(parsed), "apply")
     db.commit()
-    for line in created:
-        db.refresh(line)
     audit(db, user, "import", "bank_statement", bank.id,
-          f"استيراد كشف «{bank.name}»: {len(created)} سطر · {len(errors)} خطأ")
+          f"استيراد كشف «{bank.name}»: {created} سطر · {duplicates} مكرر متجاهل · {len(errors)} خطأ")
     if errors and not created:
         raise HTTPException(422, "; ".join(errors[:5]))
-    return [_out(l) for l in created]
+    return {
+        "preview": False, "rows": total, "created": created, "updated": 0,
+        "duplicates": duplicates, "errors": errors[:200],
+        "duplicate_notes": duplicate_notes[:200], "sample": sample,
+    }
+
+
+@router.post("/import")
+async def import_statement(
+    bank_id: int,
+    file: UploadFile = File(...),
+    preview: bool = False,
+    db: Session = Depends(get_db),
+    user: models.User = Depends(require_manager),
+):
+    """استيراد كشف بنك CSV/Excel: date/tarikh · description/وصف · amount/مبلغ · reference اختياري.
+    preview=True يفحص الصفوف والتداخل بلا كتابة."""
+    bank = _bank_in_company(db, bank_id)
+    content = await file.read()
+    return _import_statement_bytes(content, file.filename or "", bank, db, user, preview=preview)
+
+
+@router.post("/import/jobs", status_code=202)
+async def start_statement_import_job(
+    bank_id: int,
+    file: UploadFile = File(...),
+    preview: bool = Form(False),
+    db: Session = Depends(get_db),
+    user: models.User = Depends(require_manager),
+):
+    """استيراد كشف بنك كخلفية مع عدّاد تقدم؛ الاستعلام عبر GET …/import/jobs/{job_id}."""
+    bank = _bank_in_company(db, bank_id)
+    content = await file.read()
+    if len(content) < 2:
+        raise HTTPException(422, "الملف فارغ")
+    tenant = dict(db.info)
+    new_session = import_jobs.factory_for(db)
+    job_id = import_jobs.create_job(
+        company_id=db.info["company_id"],
+        user_id=user.id,
+        mode="preview" if preview else "apply",
+        label="bank_statement",
+    )
+    bank_id_val = bank.id
+    uid = user.id
+    role = getattr(user, "_company_role", None) or user.role
+
+    def _work():
+        session = new_session()
+        try:
+            session.info.update(tenant)
+            job_bank = session.get(models.Bank, bank_id_val)
+            if job_bank is None or job_bank.company_id != tenant.get("company_id"):
+                raise HTTPException(404, "البنك غير موجود")
+            job_user = session.get(models.User, uid)
+            if job_user is None:
+                raise HTTPException(401, "المستخدم غير موجود")
+            if role:
+                job_user._company_role = role  # type: ignore[attr-defined]
+            return _import_statement_bytes(
+                content, file.filename or "", job_bank, session, job_user,
+                preview=preview,
+                progress=import_jobs.Progress(job_id, mode="preview" if preview else "apply"),
+            )
+        finally:
+            session.close()
+
+    import_jobs.run_job(job_id, _work)
+    return {"job_id": job_id, "mode": "preview" if preview else "apply"}
+
+
+@router.get("/import/jobs/{job_id}")
+def statement_import_job_status(job_id: str, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
+    try:
+        return import_jobs.snapshot(job_id, company_id=db.info["company_id"], user_id=user.id)
+    except import_jobs.JobNotFound:
+        raise HTTPException(404, "مهمة الاستيراد غير موجودة أو انتهت صلاحيتها") from None
 
 
 @router.post("/{line_id}/match", response_model=schemas.BankStatementLineOut)

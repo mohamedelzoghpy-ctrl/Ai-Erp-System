@@ -70,11 +70,15 @@ export default function Quality() {
     });
   };
 
-  const deleteTemplate = (tpl: QcTemplate) => {
-    if (!window.confirm(`${t("حذف نموذج الفحص")} «${tpl.name}»؟`)) return;
+  // حذف بمودال تأكيد بدل window.confirm الخام (تدقيق 2026-11-19)
+  const [deleting, setDeleting] = useState<QcTemplate | null>(null);
+
+  const deleteTemplate = () => {
+    if (!deleting) return;
     void run(async () => {
-      await api.del(`/qc/templates/${tpl.id}`);
+      await api.del(`/qc/templates/${deleting.id}`);
       setMsg(`✅ ${t("حُذف النموذج")}`);
+      setDeleting(null);
       templates.reload();
     });
   };
@@ -165,7 +169,7 @@ export default function Quality() {
                   <td><span className={`badge ${tp.is_active ? "badge-active" : "badge-inactive"}`}>{tp.is_active ? t("نشط") : t("موقوف")}</span></td>
                   <td className="actions">
                     <button className="btn-edit" onClick={() => openEdit(tp)}>{t("تعديل")}</button>
-                    <button className="btn-delete" onClick={() => deleteTemplate(tp)}>{t("حذف")}</button>
+                    <button className="btn-delete" onClick={() => setDeleting(tp)}>{t("حذف")}</button>
                   </td>
                 </tr>
               ))}
@@ -233,6 +237,17 @@ export default function Quality() {
               <button type="button" className="btn" onClick={() => setCreating(false)}>{t("إلغاء")}</button>
             </div>
           </form>
+        </Modal>
+      )}
+      {deleting && (
+        <Modal title={`${t("حذف نموذج الفحص")} «${deleting.name}»`} onClose={() => setDeleting(null)}>
+          <p style={{ marginTop: 0, fontSize: 13.5 }}>
+            {t("هل أنت متأكد من حذف نموذج الفحص")} <b>«{deleting.name}»</b>؟
+          </p>
+          <div className="form-actions">
+            <button type="button" className="btn-delete" disabled={busy} onClick={deleteTemplate}>{busy ? t("…") : t("تأكيد الحذف")}</button>
+            <button type="button" className="btn" onClick={() => setDeleting(null)}>{t("إلغاء")}</button>
+          </div>
         </Modal>
       )}
     </>

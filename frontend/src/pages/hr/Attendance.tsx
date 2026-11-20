@@ -67,12 +67,14 @@ function AttendanceCorrectionsCard({ setError }: { setError: (e: string | null) 
   );
 }
 
-/** استيراد حضور من جهاز البصمة — لصق CSV: كود الموظف، التاريخ، الدخول، الخروج، الحالة. */
+/** استيراد حضور من جهاز البصمة — لصق CSV: كود الموظف، التاريخ، الدخول، الخروج، الحالة.
+ * تدفق خطوتين: فحص (dry_run بلا كتابة) يعرض العدّاد والأخطاء والتكرار، ثم تأكيد يطبّق. */
 function AttendanceImportCard() {
   const { t } = useI18n();
   const [text, setText] = useState("");
   const { busy, error, run } = useAction();
-  const [result, setResult] = useState<{ created: number; updated: number; errors: string[] } | null>(null);
+  const [check, setCheck] = useState<{ created: number; updated: number; duplicates: number; errors: string[] } | null>(null);
+  const [result, setResult] = useState<{ created: number; updated: number; duplicates: number; errors: string[] } | null>(null);
 
   const parse = (): { employee_code: string; work_date: string; check_in: string | null; check_out: string | null; status: string | null }[] => {
     const rows: { employee_code: string; work_date: string; check_in: string | null; check_out: string | null; status: string | null }[] = [];
@@ -87,10 +89,22 @@ function AttendanceImportCard() {
   const submit = (e: FormEvent) => {
     e.preventDefault();
     const rows = parse();
-    if (rows.length === 0) { setResult({ created: 0, updated: 0, errors: [t("لا صفوف صالحة — تأكد من التنسيق")] }); return; }
+    setCheck(null);
+    setResult(null);
+    if (rows.length === 0) { setCheck({ created: 0, updated: 0, duplicates: 0, errors: [t("لا صفوف صالحة — تأكد من التنسيق")] }); return; }
     void run(async () => {
-      const out = await api.post<{ created: number; updated: number; errors: string[] }>("/hr/attendance/import", { rows });
+      const out = await api.post<{ created: number; updated: number; duplicates: number; errors: string[]; preview: boolean }>("/hr/attendance/import", { rows, dry_run: true });
+      setCheck(out);
+    });
+  };
+
+  const confirmApply = () => {
+    const rows = parse();
+    if (rows.length === 0) return;
+    void run(async () => {
+      const out = await api.post<{ created: number; updated: number; duplicates: number; errors: string[]; preview: boolean }>("/hr/attendance/import", { rows, dry_run: false });
       setResult(out);
+      setCheck(null);
       setText("");
     });
   };
@@ -231,7 +245,23 @@ function AttendanceImportCard() {
       {result && (
         <Alert kind={result.errors.length ? "error" : "info"}>
           ✅ {t("جديد")}: {result.created} · {t("محدّث")}: {result.updated}
+          {result.duplicates > 0 && <> · ⚠️ {t("مكرر داخل الطلب")}: {result.duplicates}</>}
           {result.errors.length > 0 && <div>{result.errors.join(" · ")}</div>}
+        </Alert>
+      )}
+      {check && (
+        <Alert kind={check.errors.length ? "error" : "info"}>
+          🔍 {t("فحص بدون تسجيل")} — ✅ {t("جديد")}: {check.created} · {t("محدّث")}: {check.updated}
+          {check.duplicates > 0 && <> · ⚠️ {t("مكرر داخل الطلب")}: {check.duplicates} {t("(يُطبَّق أول سطر)")}</>}
+          {check.errors.length > 0 && <div>{check.errors.join(" · ")}</div>}
+          {check.created + check.updated > 0 && (
+            <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+              <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={confirmApply}>
+                {busy ? "…" : t("تأكيد الاستيراد")}
+              </button>
+              <button type="button" className="btn btn-sm" disabled={busy} onClick={() => setCheck(null)}>{t("تعديل البيانات")}</button>
+            </div>
+          )}
         </Alert>
       )}
       <form onSubmit={submit}>
@@ -244,7 +274,9 @@ function AttendanceImportCard() {
           onChange={(e) => setText(e.target.value)}
         />
         <div className="form-actions" style={{ marginTop: 8 }}>
-          <button type="submit" className="btn btn-primary" disabled={busy || !text.trim()}>{t("استيراد")}</button>
+          <button type="submit" className="btn btn-primary" disabled={busy || !text.trim()}>
+            {busy && !check && !result ? t("… جارٍ الفحص") : t("فحص قبل الاستيراد")}
+          </button>
         </div>
       </form>
     </div>

@@ -402,11 +402,16 @@ def release_lot_qc(
             move_stock(db, product, lot.warehouse_id, -remaining, "qc_reject", reference=lot.lot_code, user_id=user.id)
             value = (remaining * dec(product.cost_price)).quantize(Decimal("0.01"))
             company_id = db.info["company_id"]
-            inventory_acc = db.query(models.ChartAccount).filter(models.ChartAccount.company_id == company_id, models.ChartAccount.code == "1101").first()
-            scrap_acc = db.query(models.ChartAccount).filter(models.ChartAccount.company_id == company_id, models.ChartAccount.code == "5600").first()
+            # خرائط حسابات الشركة (تدقيق 2026-11-19: كانت 1101/5600 ثابتة خلافًا لخرائط التصنيع)
+            qc_codes = db.query(models.Company.mfg_inventory_code, models.Company.mfg_scrap_code).filter(
+                models.Company.id == company_id
+            ).first()
+            inv_code, scrap_code = qc_codes if qc_codes else ("1101", "5600")
+            inventory_acc = db.query(models.ChartAccount).filter(models.ChartAccount.company_id == company_id, models.ChartAccount.code == (inv_code or "1101")).first()
+            scrap_acc = db.query(models.ChartAccount).filter(models.ChartAccount.company_id == company_id, models.ChartAccount.code == (scrap_code or "5600")).first()
             if inventory_acc is None or scrap_acc is None or scrap_acc.is_group:
                 db.rollback()
-                raise HTTPException(409, "حسابات فحص الجودة (1101/5600) غير مهيأة")
+                raise HTTPException(409, f"حسابات فحص الجودة ({inv_code or '1101'}/{scrap_code or '5600'}) غير مهيأة")
             if value > 0:
                 AccountingEngine.create_entry(
                     db=db,
