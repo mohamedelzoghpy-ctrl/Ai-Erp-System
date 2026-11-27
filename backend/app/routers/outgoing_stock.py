@@ -58,8 +58,6 @@ def list_outgoing_stock(
         models.StockMovement.change < 0,
         models.StockMovement.reference.in_(page_refs or [""]),
     ).order_by(models.StockMovement.created_at.desc(), models.StockMovement.id.desc()).all()
-    from ..permissions import can
-    can_view_cost = can("inventory.product.cost_view")
     grouped = {}
     for movement, product, warehouse in rows:
         grouped.setdefault(movement.reference, []).append((movement, product, warehouse))

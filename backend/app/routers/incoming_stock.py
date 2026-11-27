@@ -59,16 +59,6 @@ def list_incoming_stock(
         models.StockMovement.change > 0,
         models.StockMovement.reference.in_(page_refs or [""]),
     ).order_by(models.StockMovement.created_at.desc(), models.StockMovement.id.desc()).all()
-    qc_refs = {row.reference for row, _, _ in rows if row.reference}
-    qc_pending_refs = set(
-        value for (value,) in db.query(models.StockLot.reference).filter(
-            models.StockLot.company_id == company_id,
-            models.StockLot.reference.in_(qc_refs or [""]),
-            models.StockLot.qc_status == "pending",
-        ).all()
-    )
-    from ..permissions import can
-    can_view_cost = can("inventory.product.cost_view")
     grouped = {}
     for movement, product, warehouse in rows:
         grouped.setdefault(movement.reference, []).append((movement, product, warehouse))
