@@ -353,6 +353,7 @@ def platform_list_branches(company_id: int, db: Session = Depends(get_db), _: mo
     company = db.get(models.Company, company_id)
     if company is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Company not found")
+    db.info["ignore_tenant_scope"] = True
     return db.query(models.Branch).filter(models.Branch.company_id == company_id).order_by(models.Branch.id).all()
 
 
@@ -449,11 +450,16 @@ def platform_create_branch(company_id: int, payload: schemas.BranchCreate, db: S
         code = raw_code
     branch = models.Branch(company_id=company_id, name=payload.name.strip(), code=code, location=payload.location)  # type: ignore
     db.add(branch)
+    db.info["ignore_tenant_scope"] = True
+    db.info["allow_company_provisioning"] = True
     try:
         db.commit()
     except IntegrityError:
         db.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, "Branch code already exists for this company")
+    finally:
+        db.info.pop("allow_company_provisioning", None)
+        db.info.pop("ignore_tenant_scope", None)
     db.refresh(branch)
     audit(db, actor, "create", "branch", branch, f"{branch.code} · {company.code}")
     return branch
@@ -791,6 +797,7 @@ def platform_create_warehouse(company_id: int, payload: schemas.WarehouseCreate,
     company = db.get(models.Company, company_id)
     if company is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Company not found")
+    db.info["ignore_tenant_scope"] = True
     branch_id = payload.branch_id
     if branch_id is None:
         branch = db.query(models.Branch).filter(models.Branch.company_id == company_id).order_by(models.Branch.id).first()
@@ -811,11 +818,16 @@ def platform_create_warehouse(company_id: int, payload: schemas.WarehouseCreate,
     )
     wh = models.Warehouse(company_id=company_id, branch_id=branch_id, name=payload.name.strip(), code=code, location=payload.location, is_active=payload.is_active)  # type: ignore
     db.add(wh)
+    db.info["ignore_tenant_scope"] = True
+    db.info["allow_company_provisioning"] = True
     try:
         db.commit()
     except IntegrityError:
         db.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, "Warehouse code already exists for this company")
+    finally:
+        db.info.pop("allow_company_provisioning", None)
+        db.info.pop("ignore_tenant_scope", None)
     db.refresh(wh)
     audit(db, actor, "create", "warehouse", wh, f"{wh.code} · {company.code}")
     return wh
@@ -875,8 +887,8 @@ def create_branch(
         location=payload.location,  # type: ignore
     )
     db.add(branch)
-    audit(db, user, "create", "branch", branch, f"{branch.code} · {branch.name}")
     try:
+        audit(db, user, "create", "branch", branch, f"{branch.code} · {branch.name}")
         db.commit()
     except IntegrityError as exc:
         db.rollback()

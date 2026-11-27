@@ -126,14 +126,28 @@ export function canvasToEscPos(canvas: HTMLCanvasElement, cut = true): Uint8Arra
   return new Uint8Array(bytes);
 }
 
+/** أنواع WebUSB الدنيا التي يستخدمها هذا الملف (غير مضمّنة في مكتبة DOM الافتراضية). */
+interface UsbEndpoint { direction: "in" | "out"; endpointNumber: number }
+interface UsbAlternate { interfaceClass: number; endpoints: UsbEndpoint[] }
+interface UsbInterface { interfaceNumber: number; alternates: UsbAlternate[] }
+interface UsbDevice {
+  /** يُفحص null بعد open() في الكود أدناه، ويُختار التهيئة 1 عند الحاجة. */
+  configuration: { interfaces: UsbInterface[] } | null;
+  open(): Promise<void>;
+  close(): Promise<void>;
+  selectConfiguration(configurationValue: number): Promise<void>;
+  claimInterface(interfaceNumber: number): Promise<void>;
+  transferOut(endpointNumber: number, data: BufferSource): Promise<unknown>;
+}
+
 export interface UsbPrinter {
-  device: any; // USBDevice — WebUSB غير مضمن في أنواع TS القياسية هنا
+  device: UsbDevice;
   endpointNumber: number;
 }
 
 /** يطلب اختيار طابعة USB ويجهزها — يجب استدعاؤها بإيماءة مستخدم (زر). */
 export async function connectThermalPrinter(): Promise<UsbPrinter> {
-  const usb = (navigator as any).usb;
+  const usb = (navigator as Navigator & { usb?: { requestDevice(options: { filters: unknown[] }): Promise<UsbDevice> } }).usb;
   if (!usb) throw new Error("المتصفح لا يدعم WebUSB — استخدم Chrome/Edge، أو اطبع PDF");
   const device = await usb.requestDevice({ filters: [] }); // المُستخدم يختار الطابعة من القائمة
   await device.open();
@@ -142,9 +156,9 @@ export async function connectThermalPrinter(): Promise<UsbPrinter> {
   let ifaceNumber = 0;
   let endpointNumber = 1;
   let found = false;
-  for (const iface of device.configuration.interfaces) {
+  for (const iface of device.configuration?.interfaces ?? []) {
     for (const alt of iface.alternates) {
-      const out = alt.endpoints.find((e: any) => e.direction === "out");
+      const out = alt.endpoints.find((e: UsbEndpoint) => e.direction === "out");
       if (out && (alt.interfaceClass === 7 || !found)) {
         ifaceNumber = iface.interfaceNumber;
         endpointNumber = out.endpointNumber;

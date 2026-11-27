@@ -1043,7 +1043,7 @@ def stock_analytics(
     cumulative = 0.0
     for r in valued:
         share = float(r[4]) * float(r[5]) / total_value if total_value > 0 else 0.0
-        cumulative += share
+        cumulative = round(cumulative + share, 9)  # تجنب خطأ الفاصلة العائمة عند حدود 80% و95%
         abc[r[0]] = "A" if cumulative <= 0.80 else ("B" if cumulative <= 0.95 else "C")
 
     rows = []

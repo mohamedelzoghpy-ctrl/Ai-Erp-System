@@ -240,7 +240,7 @@ def adjust(stocktake_id: int, payload: schemas.StocktakeCounts, db: Session = De
         if c.counted_qty is None:
             continue
         old = l.counted_qty if l.counted_qty is not None else l.system_qty
-        delta = c.counted_qty - old
+        delta = stock.dec(c.counted_qty) - old  # float من الـ API مع Decimal من الـ DB
         target = wid if wid is not None else stock.home_warehouse_id(db, products[c.product_id])  # type: ignore
         if delta < 0 and stock.available(db, c.product_id, target) + delta < 0:  # type: ignore
             problems.append(f"{products[c.product_id].name}: current {stock.available(db, c.product_id, target)} adjustment {delta:+}")  # type: ignore
@@ -254,7 +254,7 @@ def adjust(stocktake_id: int, payload: schemas.StocktakeCounts, db: Session = De
         if l is None or c.counted_qty is None:
             continue
         old = l.counted_qty if l.counted_qty is not None else l.system_qty
-        delta = c.counted_qty - old
+        delta = stock.dec(c.counted_qty) - old  # float من الـ API مع Decimal من الـ DB
         if delta == 0:
             continue
         target = wid if wid is not None else stock.home_warehouse_id(db, products[c.product_id])  # type: ignore
@@ -264,7 +264,7 @@ def adjust(stocktake_id: int, payload: schemas.StocktakeCounts, db: Session = De
             surplus_value += value
         else:
             shortage_value += -value
-        l.counted_qty = c.counted_qty
+        l.counted_qty = stock.dec(c.counted_qty)
         changed += 1
     # ترحيل التعديلات اللاحقة للجرد المعتمد على الدفاتر — تدقيق 2026-11-18
     if surplus_value > 0:

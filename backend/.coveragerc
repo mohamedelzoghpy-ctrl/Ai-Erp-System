@@ -1,0 +1,10 @@
+# coverage: run + report config for backend (pytest-cov)
+# committed so `coverage` and `pytest --cov` behave identically locally and in CI.
+
+[run]
+branch = True
+source = app
+
+[report]
+show_missing = true
+skip_covered = false
