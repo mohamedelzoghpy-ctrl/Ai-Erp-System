@@ -13,6 +13,7 @@ from ...codegen import unique_code
 from ...database import get_db
 from ...deps import get_current_user, require_manager
 from ...pagination import paginate
+from ...permissions import apply_field_masks
 from .common import (
     _ALLOWED_DOC_MIMES,
     _MAX_FILE_BYTES,
@@ -113,7 +114,7 @@ def create_employee(payload: schemas.HrEmployeeCreate, db: Session = Depends(get
     if payload.basic_salary is not None and job_title_id:
         jt = db.get(models.HrJobTitle, job_title_id)
         if jt is not None and jt.max_salary is not None and payload.basic_salary > jt.max_salary:  # type: ignore[union-attr]
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "الراتب يجاوز أقصى حد للمسمى الوظيفي")
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "الراتب يجاوز أقصى حد للمسمى الوظيفي")
     emp = models.HrEmployee(
         company_id=company_id,
         code=code,
@@ -186,7 +187,7 @@ def update_employee(employee_id: int, payload: schemas.HrEmployeeUpdate, db: Ses
         if field in data:
             data[field] = _validate_fk(db, db.info["company_id"], data[field], model, label)
     if "manager_id" in data and data["manager_id"] == employee_id:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "لا يمكن أن يكون الموظف مديرًا لنفسه")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "لا يمكن أن يكون الموظف مديرًا لنفسه")
     if "user_id" in data:
         _validate_user_link(db, db.info["company_id"], data["user_id"], exclude_id=employee_id)
     for key, value in data.items():
@@ -223,14 +224,19 @@ def delete_employee(employee_id: int, db: Session = Depends(get_db), user: model
 @router.get("/employees/{employee_id}/contracts", response_model=List[schemas.HrContractOut])
 def list_contracts(employee_id: int, db: Session = Depends(get_db), _: models.User = Depends(get_current_user)):
     emp = _employee_or_404(db, employee_id)
-    return list(emp.contracts)
+    result = []
+    for contract in emp.contracts:
+        out = schemas.HrContractOut.model_validate(contract)
+        apply_field_masks("HrContract", out)
+        result.append(out)
+    return result
 
 
 @router.post("/employees/{employee_id}/contracts", response_model=schemas.HrContractOut, status_code=status.HTTP_201_CREATED)
 def create_contract(employee_id: int, payload: schemas.HrContractCreate, db: Session = Depends(get_db), user: models.User = Depends(require_manager)):
     emp = _employee_or_404(db, employee_id)
     if payload.kind != "unlimited" and payload.end_date is None:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "عقد محدد المدة/الإضافي يتطلب تاريخ نهاية")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "عقد محدد المدة/الإضافي يتطلب تاريخ نهاية")
     company_id = db.info["company_id"]
     code_base = (payload.code if hasattr(payload, "code") else None) or unique_code(db, models.HrContract, company_id, f"{emp.code}-CTR", "CTR")
 
@@ -258,7 +264,9 @@ def create_contract(employee_id: int, payload: schemas.HrContractCreate, db: Ses
     audit(db, user, "create", "hr_contract", contract, f"{emp.code} · {contract.code} · {contract.kind}")
     db.commit()
     db.refresh(contract)
-    return contract
+    out = schemas.HrContractOut.model_validate(contract)
+    apply_field_masks("HrContract", out)
+    return out
 
 
 @router.patch("/contracts/{contract_id}", response_model=schemas.HrContractOut)
@@ -275,15 +283,17 @@ def update_contract(contract_id: int, payload: schemas.HrContractUpdate, db: Ses
     end = data.get("end_date") or contract.end_date
     kind = data.get("kind") or contract.kind
     if kind != "unlimited" and end is None:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "عقد محدد المدة يتطلب تاريخ نهاية")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "عقد محدد المدة يتطلب تاريخ نهاية")
     if end is not None and start and end < start:  # type: ignore[operator]
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "تاريخ النهاية يجب أن يكون بعد تاريخ البداية")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "تاريخ النهاية يجب أن يكون بعد تاريخ البداية")
     for key, value in data.items():
         setattr(contract, key, value)
     audit(db, user, "update", "hr_contract", contract, f"{contract.code} · " + "، ".join(data.keys()))
     db.commit()
     db.refresh(contract)
-    return contract
+    out = schemas.HrContractOut.model_validate(contract)
+    apply_field_masks("HrContract", out)
+    return out
 
 
 @router.delete("/contracts/{contract_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -322,7 +332,7 @@ async def upload_document(
 ):
     emp = _employee_or_404(db, employee_id)
     if doc_type not in schemas._DOC_TYPES:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "نوع المستند غير مدعوم")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "نوع المستند غير مدعوم")
     file_name = None
     file_blob = None
     file_mime = None

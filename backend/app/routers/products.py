@@ -33,7 +33,7 @@ def _validate_image_url(value: Optional[str]):
     if not value:
         return
     if not value.strip().lower().startswith(("http://", "https://")):
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "صورة المنتج: الرابط يجب أن يبدأ http:// أو https:// — أو ارفع الملف من جهازك")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "صورة المنتج: الرابط يجب أن يبدأ http:// أو https:// — أو ارفع الملف من جهازك")
 
 
 def _product_image_or_404(db: Session, product_id: int) -> models.Product:
@@ -172,18 +172,24 @@ def list_products(
     is_active: Optional[bool] = None,
     stock_warehouse_id: Optional[int] = None,
     with_availability: bool = False,
+    min_qty: Optional[float] = None,
     skip: int = 0,
     limit: int = 100,
     db: Session = Depends(get_db),
 ):
-    """`stock_warehouse_id` adds `warehouse_quantity` (what is on the shelf in that warehouse) to each row."""
+    """`stock_warehouse_id` adds `warehouse_quantity` (what is on the shelf in that warehouse) to each row.
+
+    `min_qty` keeps only rows whose quantity reaches it — per `stock_warehouse_id` when given,
+    else the product total (أرصدة المخازن: إظهار المتوفر فقط يخفي أصناف الرصيد الصفري).
+    """
     query = db.query(models.Product)
     if search:
-        # Smart search: split the typed text into words; every word must match a *word prefix*
-        # in the product name (e.g. "طش نان" finds «طشت نانسي») or the start of the SKU.
+        # بحث جزئي بالكلمات: كل كلمة مكتوبة يجب أن تظهر في اسم الصنف (أي موضع، لا
+        # يشرط أن تكون بادئة) أو في الكود — نفس سلوك تصفية الشبكة السابق
+        # («سنت» تجد «فوم بسنت…») (طلب 2026-11-21).
         for tok in (t for t in search.split() if t):
-            pat = r"(^|\s)" + _re.escape(tok)
-            query = query.filter(models.Product.name.op("~*")(pat) | models.Product.sku.ilike(f"{tok}%"))
+            pat = _re.escape(tok)
+            query = query.filter(models.Product.name.op("~*")(pat) | models.Product.sku.ilike(f"%{tok}%"))
     if warehouse_id is not None:
         query = query.filter(models.Product.warehouse_id == warehouse_id)
     if supplier_id is not None:
@@ -192,6 +198,18 @@ def list_products(
         query = query.filter(models.Product.is_active == is_active)
     if low_stock:
         query = query.filter(models.Product.quantity <= models.Product.reorder_level)
+    if min_qty is not None and stock_warehouse_id is not None:
+        query = query.filter(
+            db.query(models.ProductStock.product_id)
+            .filter(
+                models.ProductStock.product_id == models.Product.id,
+                models.ProductStock.warehouse_id == stock_warehouse_id,
+                models.ProductStock.quantity >= min_qty,
+            )
+            .exists()
+        )
+    elif min_qty is not None:
+        query = query.filter(models.Product.quantity >= min_qty)
     rows = paginate(query, response, skip, limit, models.Product.id)
     if stock_warehouse_id is not None and rows:
         pairs = (
@@ -206,6 +224,22 @@ def list_products(
             p.warehouse_quantity = have.get(p.id, 0)
             p.warehouse_min_level = mins.get(p.id)
             p.warehouse_max_level = maxs.get(p.id)
+    if stock_warehouse_id is not None:
+        # إجماليات المجموعة المصفّاة كاملة (لا الصفحة فقط) — للفوتر والطباعة في «أرصدة المخازن»
+        ids_sel = query.with_entities(models.Product.id).statement
+        agg = (
+            db.query(
+                func.coalesce(func.sum(models.ProductStock.quantity), 0),
+                func.coalesce(func.sum(models.ProductStock.quantity * models.Product.cost_price), 0),
+                func.coalesce(func.sum(models.ProductStock.quantity * models.Product.sale_price), 0),
+            )
+            .join(models.Product, models.Product.id == models.ProductStock.product_id)
+            .filter(models.ProductStock.warehouse_id == stock_warehouse_id, models.ProductStock.product_id.in_(ids_sel))
+            .one()
+        )
+        response.headers["X-Stock-Qty"] = str(agg[0] or 0)
+        response.headers["X-Stock-Cost-Value"] = str(agg[1] or 0)
+        response.headers["X-Stock-Sale-Value"] = str(agg[2] or 0)
     if with_availability and rows:
         avail = _availability_map(db, [p.id for p in rows])
         for p in rows:
@@ -531,7 +565,7 @@ async def upload_product_image(product_id: int, file: UploadFile = File(...), db
         raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "نوع الملف غير مدعوم — استخدم صورة PNG أو JPEG أو WebP أو GIF")
     data = await file.read()
     if len(data) == 0:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "الملف فارغ")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "الملف فارغ")
     if len(data) > _MAX_IMAGE_BYTES:
         raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "حجم الصورة يتجاوز 3 ميجابايت")
     product.image_blob = data  # type: ignore[assignment]

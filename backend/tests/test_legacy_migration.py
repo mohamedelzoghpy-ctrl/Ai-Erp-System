@@ -245,7 +245,7 @@ def _verify_tenant_ownership(database_url: str) -> None:
             assert [(r.code, float(r.quantity), r.company_id) for r in stock_rows] == [("legacy", 25, company_id)]
             assert connection.execute(
                 text("SELECT version_num FROM alembic_version")
-            ).scalar_one() == "l1m2n3o4p5q6"
+            ).scalar_one() == "doc2026112001"
     finally:
         engine.dispose()
 

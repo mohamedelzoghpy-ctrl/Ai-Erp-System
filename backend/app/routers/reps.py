@@ -62,7 +62,7 @@ def _assign_branches(db: Session, rep: models.SalesRep, company_id: int, branch_
             .all()
         )
         if len(valid) != len(unique_ids):
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "فرع غير موجود في هذه الشركة")
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "فرع غير موجود في هذه الشركة")
     # Replace access rows explicitly (avoid unique violations on re-assignment)
     db.query(models.SalesRepBranchAccess).filter(models.SalesRepBranchAccess.rep_id == rep.id).delete(synchronize_session=False)
     for bid in unique_ids:
@@ -413,7 +413,7 @@ def me_create_collection(
     if safe_id is not None:
         safe = db.get(models.Safe, safe_id)
         if safe is None or safe.company_id != company_id:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "الخزينة غير موجودة")
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "الخزينة غير موجودة")
     else:
         # الافتراضي: خزينة فاتورة العميل الأخيرة المؤكدة، ثم أول خزينة نشطة بالشركة
         last_order = (
@@ -438,7 +438,7 @@ def me_create_collection(
             )
             safe_id = first_safe.id if first_safe else None
     if safe_id is None:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "لا خزينة متاحة للتحصيل — أنشئ خزينة أو حدد واحدة")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "لا خزينة متاحة للتحصيل — أنشئ خزينة أو حدد واحدة")
 
     from .payments import create_payment
 
@@ -504,7 +504,7 @@ def create_commission_run(
         models.SalesRep.company_id == company_id, models.SalesRep.is_active.is_(True)
     ).all()
     if not reps:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "لا مندوبين نشطين")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "لا مندوبين نشطين")
 
     # مبيعات مؤكدة خلال النافذة (لحظة التأكيد = updated_at) وغير مُدرجة في دورة سابقة
     sales_q = (

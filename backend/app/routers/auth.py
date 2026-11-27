@@ -11,7 +11,7 @@ from sqlalchemy import func, or_
 
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.exc import IntegrityError
@@ -43,10 +43,11 @@ def _make_user(
     actor: Optional[models.User] = None,
     branch_ids: Optional[List[int]] = None,
     warehouse_ids: Optional[List[int]] = None,
+    accounting_read_only: bool = False,
 ) -> models.User:
     weakness = validate_password_strength(payload.password)
     if weakness:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, weakness)
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, weakness)
     company_id = db.info.get("company_id")
     if company_id is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "No company is configured for user creation")
@@ -64,6 +65,7 @@ def _make_user(
                 user_id=user.id,
                 company_id=company_id,
                 role=role,
+                accounting_read_only=accounting_read_only,
             )
         )
         user.active_company_id = company_id
@@ -236,6 +238,7 @@ def refresh_session(payload: RefreshIn, db: Session = Depends(get_db)):
 def me(user: models.User = Depends(get_current_user), db: Session = Depends(get_db)):
     out = schemas.UserOut.model_validate(user)
     out.permissions = sorted(effective_permissions(db, user))
+    out.accounting_read_only = bool(db.info.get("accounting_read_only", False))
     return out
 
 
@@ -309,6 +312,7 @@ def switch_company(payload: schemas.SwitchCompany, db: Session = Depends(get_db)
     db.refresh(user)
     out = schemas.UserOut.model_validate(user)
     out.permissions = sorted(effective_permissions(db, user, company_id=payload.company_id))
+    out.accounting_read_only = bool(membership.accounting_read_only)
     return out
 
 
@@ -317,6 +321,13 @@ def create_user(
     payload: schemas.UserCreate, db: Session = Depends(get_db), admin: models.User = Depends(require_permission_or_role("admin.user.create", "admin"))
 ):
     company_id = db.info["company_id"]
+    if payload.role in ("manager", "admin"):
+        admin_role = getattr(admin, "_company_role", admin.role)
+        admin_permissions = effective_permissions(db, admin, company_id)
+        if payload.role == "admin" and not admin.is_platform_admin and admin_role != "admin":
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "تعيين دور المدير العام حصري لمدير عام")
+        if admin_role not in ("admin", "manager") and "admin.user.role_manage" not in admin_permissions and "*" not in admin_permissions:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "ليس لديك صلاحية تعيين هذا الدور")
     if payload.role == "staff" and not payload.branch_ids and not payload.warehouse_ids:
         raise HTTPException(422, "Assign at least one branch or warehouse to a staff member")
     branch_count = (
@@ -334,18 +345,23 @@ def create_user(
     )
     if branch_count != len(set(payload.branch_ids)) or warehouse_count != len(set(payload.warehouse_ids)):
         raise HTTPException(422, "One or more access targets do not belong to this company")
-    return _make_user(
+    user = _make_user(
         db,
         payload,
         role=payload.role,
         actor=admin,
         branch_ids=payload.branch_ids,
         warehouse_ids=payload.warehouse_ids,
+        accounting_read_only=payload.accounting_read_only,
     )
+    out = schemas.UserOut.model_validate(user)
+    out.accounting_read_only = payload.accounting_read_only
+    return out
 
 
 @router.get("/users", response_model=List[schemas.UserOut])
 def list_users(
+    status_filter: Optional[str] = Query(None, alias="status", pattern="^(active|inactive|all)$"),
     db: Session = Depends(get_db),
     _: models.User = Depends(require_permission_or_role("admin.user.view", "admin")),
 ):
@@ -353,11 +369,31 @@ def list_users(
         db.query(models.User)
         .join(models.UserCompanyMembership)
         .filter(models.UserCompanyMembership.company_id == db.info["company_id"])
+        # مدير النظام (المنصة) لا يُعرض كصف قابل للتعديل/الحذف في قائمة إدارة المستخدمين —
+        # حسابه الجذري محمي من كل المسارات (الحذف/التغيير) ولا يحتاج إدارة من هنا.
+        .filter(models.User.is_platform_admin.is_(False))
         .order_by(models.User.id)
-        .all()
     )
+    # فلتر الحالة: النشطون افتراضيًا في الواجهة — المعطلون متاحون عند الطلب لإعادة التنشيط
+    if status_filter == "active":
+        users = users.filter(models.User.is_active.is_(True))
+    elif status_filter == "inactive":
+        users = users.filter(models.User.is_active.is_(False))
+    users = users.all()
     BA, WA = models.UserBranchAccess, models.UserWarehouseAccess
     user_ids = [u.id for u in users]
+    read_only_map = {
+        uid: bool(read_only)
+        for uid, read_only in db.query(
+            models.UserCompanyMembership.user_id,
+            models.UserCompanyMembership.accounting_read_only,
+        )
+        .filter(
+            models.UserCompanyMembership.user_id.in_(user_ids or [-1]),
+            models.UserCompanyMembership.company_id == db.info["company_id"],
+        )
+        .all()
+    }
     branch_map: dict = {}
     if user_ids:
         # حجب الشركة: أفرع الشركات الحالية فقط — لا تسريب لبيانات وصول شركات أخرى
@@ -382,6 +418,7 @@ def list_users(
         item = schemas.UserOut.model_validate(u)
         item.branch_ids = branch_map.get(u.id, [])  # type: ignore[union-attr]
         item.warehouse_ids = wh_map.get(u.id, [])  # type: ignore[union-attr]
+        item.accounting_read_only = read_only_map.get(u.id, False)
         out.append(item)
     return out
 
@@ -448,9 +485,40 @@ def update_user(
     if user.is_platform_admin and user.id != admin.id:  # type: ignore
         raise HTTPException(status.HTTP_403_FORBIDDEN, "The platform administrator cannot be managed as a company employee")
     data = payload.model_dump(exclude_unset=True)
+    accounting_read_only_changed = (
+        "accounting_read_only" in data
+        and data["accounting_read_only"] != membership.accounting_read_only
+    )
+    if "accounting_read_only" in data:
+        if user.id == admin.id and data["accounting_read_only"] != membership.accounting_read_only:
+            raise HTTPException(status.HTTP_409_CONFLICT, "لا يمكنك تغيير وضع القراءة فقط لحسابك بنفسك")
+        membership.accounting_read_only = data.pop("accounting_read_only")
+    if "role" in data:
+        if user.id == admin.id:
+            raise HTTPException(status.HTTP_409_CONFLICT, "لا يمكنك تغيير دور حسابك بنفسك")
+        admin_role = getattr(admin, "_company_role", admin.role)
+        admin_permissions = effective_permissions(db, admin, db.info["company_id"])
+        if data["role"] == "admin" and not admin.is_platform_admin and admin_role != "admin":
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "تعيين دور المدير العام حصري لمدير عام")
+        if admin_role not in ("admin", "manager") and "admin.user.role_manage" not in admin_permissions and "*" not in admin_permissions:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "ليس لديك صلاحية تغيير أدوار المستخدمين")
+        if user.id == admin.id:
+            raise HTTPException(status.HTTP_409_CONFLICT, "لا يمكنك تغيير دور حسابك بنفسك")
     # An admin must not lock themselves out by demoting or deactivating their own account.
     if user.id == admin.id and (data.get("role", "admin") != "admin" or data.get("is_active") is False):  # type: ignore
         raise HTTPException(status.HTTP_409_CONFLICT, "You cannot demote or deactivate your own account")
+    # تغيير اسم المستخدم: تطبيع (أحرف صغيرة) + فحص التفرد العالمي باستثناء صاحبه
+    if "username" in data:
+        new_username = str(data["username"]).strip().lower()
+        if new_username != user.username:
+            taken = (
+                db.query(models.User.id)
+                .filter(models.User.username == new_username, models.User.id != user.id)
+                .first()
+            )
+            if taken is not None:
+                raise HTTPException(status.HTTP_409_CONFLICT, f"اسم المستخدم «{new_username}» محجوز لمستخدم آخر")
+        data["username"] = new_username
     password_changed = "password" in data
     if "password" in data:
         weakness = validate_password_strength(data["password"])
@@ -461,13 +529,19 @@ def update_user(
         user.token_version = int(user.token_version or 1) + 1  # type: ignore
     if "role" in data:
         membership.role = data["role"]
-    changed = [k for k in data] + (['password'] if password_changed else [])
+    changed = [k for k in data]
+    if password_changed:
+        changed.append("password")
+    if accounting_read_only_changed:
+        changed.append("accounting_read_only")
     for key, value in data.items():
         setattr(user, key, value)
     audit(db, admin, "update", "user", user, f"{user.username}: " + "، ".join(changed))
     db.commit()
     db.refresh(user)
-    return user
+    out = schemas.UserOut.model_validate(user)
+    out.accounting_read_only = bool(membership.accounting_read_only)
+    return out
 
 
 @router.delete("/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT)

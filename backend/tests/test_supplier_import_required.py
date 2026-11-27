@@ -15,6 +15,16 @@ from app.main import app
 
 FULL = "الكود,الاسم,جهة الاتصال,الهاتف,البريد الإلكتروني,العنوان,الرصيد الافتتاحي,نشط\n"
 
+# تخطيط القالب المولّد فعليًا: عنوان + سطر تعليمات يذكر أسماء الأعمدة + صف فاضي ثم العناوين
+TEMPLATE_LIKE = (
+    "اسم شركتك — نموذج استيراد الموردون\n"
+    "املأ الصفوف تحت العناوين ثم استوردها — غيّر الأسماء أو احذف صفوف الأمثلة"
+    " — إجباري: الكود · الاسم · الرصيد الافتتاحي · النشط، والباقي اختياري\n"
+    "\n"
+    + FULL +
+    "SUP-9,مورد من القالب,,,,,0,نعم\n"
+)
+
 
 @pytest.fixture()
 def api():
@@ -41,6 +51,22 @@ def api():
 def ok(r, code=200):
     assert r.status_code == code, r.text
     return r.json()
+
+
+def test_template_instruction_row_is_not_header(api):
+    """سطر تعليمات القالب يذكر الكود/الاسم/الرصيد في خلية واحدة — يجب ألا يُؤخذ كصف عناوين.
+
+    الخطأ 2026-11-21: كانت عناوين الأعمدة تُقرأ من سطر التعليمات فيتطابق كل عمود
+    مع العمود الأول فيفشل الاستيراد برصيد افتتاحي غير صالح «الكود».
+    """
+    c = api
+    out = ok(c.post("/data-io/parties/import/xlsx?kind=supplier",
+                    files={"file": ("template.csv", TEMPLATE_LIKE.encode("utf-8"), "text/csv")}))
+    assert out["errors"] == [], out["errors"]
+    assert out["created"] == 1
+    sup = ok(c.get("/suppliers"))[0]
+    assert sup["name"] == "مورد من القالب" and sup["code"] == "SUP-9"
+    assert int(float(sup["opening_balance"])) == 0
 
 
 def test_supplier_full_import_required_columns(api):

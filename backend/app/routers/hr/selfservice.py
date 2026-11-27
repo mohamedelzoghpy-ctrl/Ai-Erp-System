@@ -98,11 +98,11 @@ def me_create_leave_request(payload: schemas.HrMeLeaveRequestCreate, db: Session
     company_id = db.info["company_id"]
     lt_model = db.get(models.HrLeaveType, payload.leave_type_id)
     if lt_model is None or lt_model.company_id != company_id or not lt_model.is_active:  # type: ignore[union-attr]
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "نوع الإجازة غير موجود أو غير مفعّل في هذه الشركة")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "نوع الإجازة غير موجود أو غير مفعّل في هذه الشركة")
     if payload.to_date < payload.from_date:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "تاريخ النهاية يجب أن يكون بعد تاريخ البداية")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "تاريخ النهاية يجب أن يكون بعد تاريخ البداية")
     if payload.from_date < emp.hire_date:  # type: ignore[operator]
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "لا يمكن طلب إجازة قبل تاريخ مباشرة العمل")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "لا يمكن طلب إجازة قبل تاريخ مباشرة العمل")
     _check_leave_overlap(db, company_id, emp.id, payload.from_date, payload.to_date)
     row = models.HrLeaveRequest(
         company_id=company_id,
@@ -171,14 +171,14 @@ def me_create_attendance_correction(payload: schemas.HrAttendanceCorrectionCreat
     emp = _employee_for_user(db, user)
     company_id = db.info["company_id"]
     if payload.work_date > date.today():
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "لا يمكن طلب تصحيح ليوم مستقبلي")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "لا يمكن طلب تصحيح ليوم مستقبلي")
     if not payload.requested_check_in and not payload.requested_check_out:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "أدخل وقت دخول أو وقت خروج للتصحيح")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "أدخل وقت دخول أو وقت خروج للتصحيح")
     if (
         payload.requested_check_in and payload.requested_check_out
         and payload.requested_check_out < payload.requested_check_in
     ):
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "وقت الخروج يجب أن يكون بعد الدخول")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "وقت الخروج يجب أن يكون بعد الدخول")
     existing = (
         db.query(models.HrAttendanceCorrection)
         .filter(

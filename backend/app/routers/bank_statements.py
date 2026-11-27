@@ -420,7 +420,7 @@ def post_unmatched(
     if bank is None or bank.company_id != company_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Bank not found")
     if bank.chart_account_id is None:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "لا يوجد حساب محاسبي مرتبط بالبنك")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "لا يوجد حساب محاسبي مرتبط بالبنك")
     seed_default_coa(db, company_id)
     variance = (
         db.query(models.ChartAccount)
@@ -428,7 +428,7 @@ def post_unmatched(
         .first()
     )
     if variance is None:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "حساب الفروق 5600 غير موجود في شجرة الحسابات")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "حساب الفروق 5600 غير موجود في شجرة الحسابات")
 
     lines = (
         db.query(models.BankStatementLine)

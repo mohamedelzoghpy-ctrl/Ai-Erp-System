@@ -486,7 +486,7 @@ def platform_create_safe(company_id: int, payload: schemas.SafeCreate, db: Sessi
         models.Branch.is_active.is_(True),
     ).one_or_none()
     if branch is None:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Choose an active branch belonging to this company")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Choose an active branch belonging to this company")
     if company.max_safes_per_branch is not None:
         count = db.query(models.Safe).filter(models.Safe.branch_id == branch.id).count()
         if count >= company.max_safes_per_branch:
@@ -541,7 +541,7 @@ def platform_update_safe(
             models.Branch.is_active.is_(True),
         ).one_or_none()
         if branch is None:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Choose an active branch belonging to this company")
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Choose an active branch belonging to this company")
         safe.branch_id = data["branch_id"]
     if "is_active" in data and data["is_active"] is not None:
         safe.is_active = data["is_active"]
@@ -718,7 +718,7 @@ def platform_update_warehouse(
             models.Branch.company_id == company_id,
         ).one_or_none()
         if branch is None:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Branch does not belong to this company")
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Branch does not belong to this company")
         company = db.get(models.Company, company_id)
         if company and company.max_warehouses_per_branch is not None:
             count = db.query(models.Warehouse).filter(
@@ -802,12 +802,12 @@ def platform_create_warehouse(company_id: int, payload: schemas.WarehouseCreate,
     if branch_id is None:
         branch = db.query(models.Branch).filter(models.Branch.company_id == company_id).order_by(models.Branch.id).first()
         if branch is None:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Create a branch first")
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Create a branch first")
         branch_id = branch.id
     else:
         branch = db.get(models.Branch, branch_id)
         if branch is None or branch.company_id != company_id:  # type: ignore
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Branch does not belong to this company")
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Branch does not belong to this company")
     # Enforce per-branch warehouse limit.
     if company.max_warehouses_per_branch is not None:
         count = db.query(models.Warehouse).filter(models.Warehouse.branch_id == branch_id).count()
@@ -1113,7 +1113,7 @@ def self_register(payload: schemas.SelfRegisterIn, db: Session = Depends(get_db)
     from ..security import validate_password_strength
     weakness = validate_password_strength(payload.admin_password)
     if weakness:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, weakness)
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, weakness)
 
     trial_days = int(os.getenv("REGISTRATION_TRIAL_DAYS", "14"))
     company = create_company(

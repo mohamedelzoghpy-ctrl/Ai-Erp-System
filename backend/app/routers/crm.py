@@ -203,7 +203,7 @@ def create_lead(
     if payload.assigned_rep_id is not None:
         rep = db.get(models.SalesRep, payload.assigned_rep_id)
         if rep is None or rep.company_id != company_id:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Assigned rep does not exist in this company")
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Assigned rep does not exist in this company")
     code = (payload.code or "").strip() or unique_code(db, models.CrmLead, company_id, payload.name, "LEAD", max_length=50)
     if db.query(models.CrmLead).filter(models.CrmLead.company_id == company_id, models.CrmLead.code == code).first():
         raise HTTPException(status.HTTP_409_CONFLICT, "Lead code already exists")
@@ -228,7 +228,7 @@ def update_lead(
     if data.get("assigned_rep_id") is not None:
         rep = db.get(models.SalesRep, data["assigned_rep_id"])
         if rep is None or rep.company_id != db.info["company_id"]:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Assigned rep does not exist in this company")
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Assigned rep does not exist in this company")
     if "name" in data and data["name"] is not None:
         lead.name = data["name"].strip()
     for field in ("company_name", "phone", "email", "address", "source", "status", "expected_value", "assigned_rep_id", "next_follow_up_at", "lost_reason", "notes"):
@@ -236,7 +236,7 @@ def update_lead(
             setattr(lead, field, data[field])
     # النقل إلى lost يتطلب سببًا
     if data.get("status") == "lost" and not (data.get("lost_reason") or lead.lost_reason or "").strip():
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "سبب الفقد مطلوب عند نقل القائد إلى مفقود")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "سبب الفقد مطلوب عند نقل القائد إلى مفقود")
     # سجل نظامي عند تغيير المرحلة
     new_status = data.get("status")
     if new_status and new_status != old_status:
@@ -310,11 +310,11 @@ def create_lead_quotation(
     company_id = db.info["company_id"]
     warehouse = db.get(models.Warehouse, payload.warehouse_id)
     if warehouse is None or warehouse.company_id != company_id:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "المخزن غير موجود")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "المخزن غير موجود")
     for it in payload.items:
         prod = db.get(models.Product, it.product_id)
         if prod is None or prod.company_id != company_id:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"الصنف {it.product_id} غير موجود")
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"الصنف {it.product_id} غير موجود")
 
     # تحويل ضمني عند الحاجة
     if lead.converted_customer_id is None:
@@ -412,7 +412,7 @@ def toggle_task_complete(
     if row is None or row.company_id != db.info["company_id"]:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "النشاط غير موجود")
     if row.kind != "task":
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "الإتمام للمهام فقط")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "الإتمام للمهام فقط")
     row.done_at = None if row.done_at else datetime.now(timezone.utc)
     db.commit()
     db.refresh(row)
@@ -461,9 +461,9 @@ def bulk_update_leads(
     if payload.action == "assign_rep":
         rep = db.get(models.SalesRep, payload.assigned_rep_id or 0)
         if rep is None or rep.company_id != company_id:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "المندوب غير موجود")
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "المندوب غير موجود")
     if payload.action == "set_stage" and payload.status == "lost" and not (payload.lost_reason or "").strip():
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "سبب الفقد مطلوب عند النقل إلى مفقود")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "سبب الفقد مطلوب عند النقل إلى مفقود")
     updated, skipped = 0, []
     for lid in payload.ids:
         lead = db.get(models.CrmLead, lid)
@@ -503,7 +503,7 @@ def _import_leads_bytes(content: bytes, preview: bool, db: Session, user: models
     try:
         wb = openpyxl.load_workbook(_io.BytesIO(content), data_only=True)
     except Exception:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "ملف Excel غير صالح")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "ملف Excel غير صالح")
     ws = wb.active
     rows_iter = ws.iter_rows(values_only=True)
     header = [str(c).strip() if c is not None else "" for c in next(rows_iter, [])]
@@ -652,7 +652,7 @@ def add_activity(
 ):
     lead = _get_lead(db, obj_id)
     if payload.kind == "task" and payload.due_at is None:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "المهمة تتطلب موعد استحقاق")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "المهمة تتطلب موعد استحقاق")
     activity = models.CrmActivity(
         company_id=db.info["company_id"],
         lead_id=lead.id,

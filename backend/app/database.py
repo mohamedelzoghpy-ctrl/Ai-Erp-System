@@ -26,10 +26,16 @@ def _pool_int_setting(name: str, default: int, minimum: int) -> int:
 
 DATABASE_POOL_SIZE = _pool_int_setting("DATABASE_POOL_SIZE", 5, 1)
 DATABASE_MAX_OVERFLOW = _pool_int_setting("DATABASE_MAX_OVERFLOW", 10, 0)
+DATABASE_POOL_TIMEOUT = _pool_int_setting("DATABASE_POOL_TIMEOUT", 30, 1)
+DATABASE_POOL_RECYCLE = _pool_int_setting("DATABASE_POOL_RECYCLE", 3600, 30)
 
 engine = create_engine(
     DATABASE_URL,
     pool_pre_ping=True,
+    # الشفاء الذاتي للاتصالات: pre_ping يتحقق قبل الاستخدام، وrecycle يُجدد الاتصال
+    # الطويل بعد نوم الجهاز/انقطاعات الشبكة بدل فشل مفاجئ في منتصف العملية
+    pool_recycle=DATABASE_POOL_RECYCLE,
+    pool_timeout=DATABASE_POOL_TIMEOUT,
     pool_size=DATABASE_POOL_SIZE,
     max_overflow=DATABASE_MAX_OVERFLOW,
 )

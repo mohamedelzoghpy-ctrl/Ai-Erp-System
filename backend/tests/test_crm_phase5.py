@@ -90,9 +90,9 @@ def test_stale_leads_detection(api):
     # اصنع راكدًا حقيقيًا: قائد قديم بلا نشاط — عدّل created_at في القاعدة عبر جلسة اختبار
     from app import models
     db = factory()
-    lead_orm = db.query(models.CrmLead).get(stale["id"])
+    lead_orm = db.get(models.CrmLead, stale["id"])
     lead_orm.created_at = now - timedelta(days=30)
-    won_orm = db.query(models.CrmLead).get(won_lead["id"])
+    won_orm = db.get(models.CrmLead, won_lead["id"])
     won_orm.created_at = now - timedelta(days=60)
     db.commit()
     db.close()

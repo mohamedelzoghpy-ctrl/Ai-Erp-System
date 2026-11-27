@@ -137,6 +137,26 @@ def test_saved_reports_builder_lifecycle():
         prow = next(r for r in prev2["rows"] if r[0] == "صنف منشئ")
         assert Decimal(str(prow[2])) == Decimal("2") and Decimal(str(prow[3])) == Decimal("200")
 
+        # تجميع المبيعات برقم الفاتورة وعرض صافي قيمة الفاتورة النهائية
+        prev_invoice = ok(c.post("/reports/saved/run-preview", json={
+            "name": "فاتورة صافية", "source": "sales", "group_by": "invoice", "config": {},
+        }))
+        assert prev_invoice["columns"] == ["رقم الفاتورة", "عدد الفواتير", "صافي قيمة الفاتورة"]
+        assert prev_invoice["rows"]
+        assert any(Decimal(str(row[2])) == Decimal("200") for row in prev_invoice["rows"])
+
+        supplier = ok(c.post("/suppliers", json={"name": "مورد منشئ"}), 201)
+        purchase = ok(c.post("/purchase-orders", json={
+            "supplier_id": supplier["id"], "warehouse_id": wh["id"],
+            "items": [{"product_id": p1["id"], "quantity": 2, "unit_cost": "40"}],
+        }), 201)
+        prev_purchase_invoice = ok(c.post("/reports/saved/run-preview", json={
+            "name": "مشتريات صافية", "source": "purchases", "group_by": "invoice", "config": {},
+        }))
+        assert prev_purchase_invoice["columns"] == ["رقم الفاتورة", "عدد الفواتير", "صافي قيمة الفاتورة"]
+        purchase_row = next(row for row in prev_purchase_invoice["rows"] if row[0] == f"PO-{purchase['id']}")
+        assert purchase_row[1] == 1 and Decimal(str(purchase_row[2])) == Decimal(str(purchase["total_amount"]))
+
         # تجميع غير مسموح → 422
         bad = c.post("/reports/saved/run-preview", json={"name": "x", "source": "sales", "group_by": "supplier", "config": {}})
         assert bad.status_code == 422

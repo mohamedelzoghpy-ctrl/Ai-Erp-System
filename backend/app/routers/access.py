@@ -66,8 +66,8 @@ class SectionOut(BaseModel):
 class UserPermissionDetail(BaseModel):
     user_id: int
     company_id: int
-    section_id: Optional[int]  # القسم الأول (توافق مع الواجهات السابقة)
-    section_name: Optional[str]
+    section_id: Optional[int] = None  # القسم الأول (توافق مع الواجهات السابقة)
+    section_name: Optional[str] = None
     section_ids: List[int] = []  # كل الأقسام المسندة — الصلاحية اتحادها
     section_names: List[str] = []
     role: str
@@ -179,7 +179,7 @@ def set_section_permissions(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "القسم غير موجود")
     unknown = [c for c in payload.permission_codes if c not in KNOWN_CODES]
     if unknown:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"أكواد صلاحيات غير معروفة: {unknown[:5]}")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"أكواد صلاحيات غير معروفة: {unknown[:5]}")
 
     perm_ids = [
         get_or_create_permission(db, code).id for code in payload.permission_codes
@@ -382,7 +382,7 @@ def set_user_overrides(
 
     unknown = [o.permission_code for o in payload.overrides if o.permission_code not in KNOWN_CODES]
     if unknown:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"أكواد صلاحيات غير معروفة: {unknown[:5]}")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"أكواد صلاحيات غير معروفة: {unknown[:5]}")
 
     from ..permissions import get_or_create_permission
 

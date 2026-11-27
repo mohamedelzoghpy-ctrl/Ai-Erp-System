@@ -146,7 +146,7 @@ def _parse_date(value: Optional[str], default: date) -> date:
     try:
         return date.fromisoformat(value)
     except ValueError:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Invalid date")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Invalid date")
 
 
 def _vat_tables(r: dict) -> list:

@@ -134,6 +134,7 @@ def get_current_user(
     db.info.update(
         company_id=company_id,
         company_role=role,
+        accounting_read_only=bool(membership.accounting_read_only),
         user_id=user.id,
         is_platform_admin=user.is_platform_admin,
         branch_ids=tuple(branch_ids),

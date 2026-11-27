@@ -179,12 +179,12 @@ def create_leave_request(payload: schemas.HrLeaveRequestCreate, db: Session = De
     company_id = db.info["company_id"]
     emp = db.get(models.HrEmployee, payload.employee_id)
     if emp is None or emp.company_id != company_id or not emp.is_active:  # type: ignore[union-attr]
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "الموظف غير موجود أو غير نشط في هذه الشركة")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "الموظف غير موجود أو غير نشط في هذه الشركة")
     leave_type = db.get(models.HrLeaveType, payload.leave_type_id)
     if leave_type is None or leave_type.company_id != company_id or not leave_type.is_active:  # type: ignore[union-attr]
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "نوع الإجازة غير موجود أو غير مفعّل في هذه الشركة")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "نوع الإجازة غير موجود أو غير مفعّل في هذه الشركة")
     if payload.to_date < payload.from_date:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "تاريخ النهاية يجب أن يكون بعد تاريخ البداية")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "تاريخ النهاية يجب أن يكون بعد تاريخ البداية")
     _check_leave_overlap(db, company_id, payload.employee_id, payload.from_date, payload.to_date)
     row = models.HrLeaveRequest(
         company_id=company_id,

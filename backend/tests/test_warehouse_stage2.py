@@ -1,8 +1,9 @@
 """مخازن م2: استلام جزئي لأوامر الشراء + بوابة فحص جودة الاستلام (PO_QC_GATE)
 + التحويلات بمرحلة النقل (مخزن عابر + حساب «مخزون تحت النقل» 1103)."""
 
-import pytest
 from decimal import Decimal
+
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -130,7 +131,7 @@ def test_po_partial_over_receipt_needs_permission(api):
 
     ok(c.post("/company/employees", json={"username": "buyer", "password": "buyer-password-123", "role": "staff", "warehouse_ids": [w1["id"]]}), 201)
     buyer = [u for u in ok(c.get("/auth/users")) if u["username"] == "buyer"][0]
-    give_section(c, buyer["id"], ["purchasing.order.create", "purchasing.order.view", "purchasing.order.receive"])
+    give_section(c, buyer["id"], ["purchasing.order.create", "purchasing.order.view", "purchasing.order.receive", "purchasing.order.post"])
     tok = ok(c.post("/auth/login", data={"username": "buyer", "password": "buyer-password-123"}))["access_token"]
     staff = TestClient(app, headers={"Authorization": f"Bearer {tok}"})
 
@@ -333,8 +334,101 @@ def test_transfer_cancel_returns_remaining_to_source(api):
     ok(c.post(f"/stock-transfers/{t['id']}/receive", json={"items": [{"product_id": p["id"], "quantity": 2}]}))
     t = ok(c.post(f"/stock-transfers/{t['id']}/cancel"))
     assert t["status"] == "cancelled"
-    tr = transit_wh(c)
+    transit_wh(c)
     assert by_wh(c, p["id"]) == {w1["id"]: 8, w2["id"]: 2} and total_qty(c, p) == 10
+    assert_books_match(c)
+
+
+def test_transfer_edit_changes_source_and_is_atomic_on_shortage(api):
+    c = api
+    w1, w2 = make_warehouses(c)
+    w3 = ok(c.post("/warehouses", json={"name": "Reserve", "code": "W3"}), 201)
+    p = seed_stock(c, "TR-EDIT-SOURCE", w1["id"], 10)
+    # خزّن كمية مستقلة في المصدر البديل.
+    reason = ok(c.post("/products/adjustment-reasons", json={"name": "تهيئة اختبار مصدر"}), 201)
+    ok(c.post(f"/products/{p['id']}/adjust-stock", json={
+        "change": 7, "reason_id": reason["id"], "warehouse_id": w3["id"], "note": "تهيئة اختبار",
+    }))
+    transfer = ok(c.post("/stock-transfers", json={
+        "from_warehouse_id": w1["id"], "to_warehouse_id": w2["id"],
+        "items": [{"product_id": p["id"], "quantity": 4}],
+    }), 201)
+    transfer = ok(c.post(f"/stock-transfers/{transfer['id']}/approve"))
+    transit = transit_wh(c)
+    assert by_wh(c, p["id"]) == {w1["id"]: 6, w3["id"]: 7, transit: 4}
+
+    # غيّر المصدر والكمية: يعاد القديم للمصدر القديم، ويُحجز الجديد من المصدر البديل.
+    transfer = ok(c.put(f"/stock-transfers/{transfer['id']}/edit", json={
+        "from_warehouse_id": w3["id"], "to_warehouse_id": w2["id"],
+        "items": [{"product_id": p["id"], "quantity": 3}], "notes": "مصدر بديل",
+    }))
+    assert transfer["status"] == "in_transit" and transfer["notes"] == "مصدر بديل"
+    assert by_wh(c, p["id"]) == {w1["id"]: 10, w3["id"]: 4, transit: 3}
+    assert_books_match(c)
+
+    # نقص المصدر البديل يرفض التعديل ذريًا: لا يتغير السند أو أي مخزون.
+    response = c.put(f"/stock-transfers/{transfer['id']}/edit", json={
+        "from_warehouse_id": w3["id"], "to_warehouse_id": w2["id"],
+        "items": [{"product_id": p["id"], "quantity": 8}], "notes": "يجب ألا يُحفظ",
+    })
+    assert response.status_code == 409, response.text
+    current = ok(c.get(f"/stock-transfers/{transfer['id']}"))
+    assert current["notes"] == "مصدر بديل" and current["items"][0]["quantity"] == 3
+    assert by_wh(c, p["id"]) == {w1["id"]: 10, w3["id"]: 4, transit: 3}
+    assert_books_match(c)
+
+
+def test_completed_transfer_can_be_edited_and_deleted_atomically(api):
+    c = api
+    w1, w2 = make_warehouses(c)
+    p = seed_stock(c, "TR-EDIT-DONE", w1["id"], 10)
+    transfer = ok(c.post("/stock-transfers", json={
+        "from_warehouse_id": w1["id"], "to_warehouse_id": w2["id"],
+        "items": [{"product_id": p["id"], "quantity": 4}],
+    }), 201)
+    transfer = ok(c.post(f"/stock-transfers/{transfer['id']}/approve"))
+    transfer = ok(c.post(f"/stock-transfers/{transfer['id']}/receive"))
+    assert transfer["status"] == "completed"
+    assert by_wh(c, p["id"]) == {w1["id"]: 6, w2["id"]: 4}
+
+    transfer = ok(c.put(f"/stock-transfers/{transfer['id']}/edit", json={
+        "from_warehouse_id": w1["id"], "to_warehouse_id": w2["id"],
+        "items": [{"product_id": p["id"], "quantity": 3}], "notes": "تعديل مكتمل",
+    }))
+    assert transfer["status"] == "completed" and transfer["notes"] == "تعديل مكتمل"
+    assert transfer["items"][0]["quantity"] == 3
+    assert transfer["items"][0]["received_quantity"] == 3
+    assert by_wh(c, p["id"]) == {w1["id"]: 7, w2["id"]: 3}
+    assert_books_match(c)
+
+    ok(c.delete(f"/stock-transfers/{transfer['id']}"), 204)
+    assert by_wh(c, p["id"]) == {w1["id"]: 10}
+    assert_books_match(c)
+
+
+def test_completed_transfer_edit_rejected_when_destination_stock_was_consumed(api):
+    c = api
+    w1, w2 = make_warehouses(c)
+    p = seed_stock(c, "TR-EDIT-DONE-SHORT", w1["id"], 10)
+    transfer = ok(c.post("/stock-transfers", json={
+        "from_warehouse_id": w1["id"], "to_warehouse_id": w2["id"],
+        "items": [{"product_id": p["id"], "quantity": 4}],
+    }), 201)
+    transfer = ok(c.post(f"/stock-transfers/{transfer['id']}/approve"))
+    transfer = ok(c.post(f"/stock-transfers/{transfer['id']}/receive"))
+    reason = ok(c.post("/products/adjustment-reasons", json={"name": "صرف بعد التحويل"}), 201)
+    ok(c.post(f"/products/{p['id']}/adjust-stock", json={
+        "change": -1, "reason_id": reason["id"], "warehouse_id": w2["id"], "note": "صرف لاحق للاختبار",
+    }))
+
+    response = c.put(f"/stock-transfers/{transfer['id']}/edit", json={
+        "from_warehouse_id": w1["id"], "to_warehouse_id": w2["id"],
+        "items": [{"product_id": p["id"], "quantity": 3}],
+    })
+    assert response.status_code == 409, response.text
+    current = ok(c.get(f"/stock-transfers/{transfer['id']}"))
+    assert current["status"] == "completed" and current["items"][0]["quantity"] == 4
+    assert by_wh(c, p["id"]) == {w1["id"]: 6, w2["id"]: 3}
     assert_books_match(c)
 
 

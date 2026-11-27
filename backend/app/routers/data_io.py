@@ -108,11 +108,14 @@ def _pick_header_rows(all_rows: List[Tuple]) -> Tuple[List[str], List[Tuple]]:
     keywords = ("الاسم", "المنتج", "الكود", "sku", "الكمية", "الرصيد")
     header_idx = None
     for i, row in enumerate(all_rows[:10]):
-        row_text = " ".join(str(c) for c in row).lower()
+        cells = [str(c).strip() for c in row if str(c).strip()]
+        row_text = " ".join(cells).lower()
         # Titles/subtitles often mention a single field (for example, "new quantity").
-        # A header row has multiple independent column labels.
+        # A header row has multiple independent column labels — and the template's
+        # instruction line names several fields (الكود · الاسم · الرصيد) but sits in
+        # ONE cell, so a single-cell row must never be taken as the header.
         matched = sum(1 for keyword in keywords if keyword in row_text)
-        if matched >= 2:
+        if matched >= 2 and len(cells) >= 2:
             header_idx = i
             break
     if header_idx is None:

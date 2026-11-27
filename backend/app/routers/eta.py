@@ -753,7 +753,7 @@ def _import_incoming_bytes(
 
 @router.post("/incoming/import", status_code=status.HTTP_201_CREATED)
 async def incoming_import(
-    file: "fastapi.UploadFile" = fastapi.File(...),  # type: ignore[name-defined]
+    file: "fastapi.UploadFile" = fastapi.File(...),
     preview: bool = False,
     db: Session = Depends(get_db),
     user: models.User = Depends(get_current_user),
@@ -766,7 +766,7 @@ async def incoming_import(
 
 @router.post("/incoming/import/jobs", status_code=202)
 async def start_incoming_import_job(
-    file: "fastapi.UploadFile" = fastapi.File(...),  # type: ignore[name-defined]
+    file: "fastapi.UploadFile" = fastapi.File(...),
     preview: bool = fastapi.Form(False),
     db: Session = Depends(get_db),
     user: models.User = Depends(get_current_user),

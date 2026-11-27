@@ -261,7 +261,7 @@ def _cycle_or_404(db: Session, cycle_id: int) -> models.HrReviewCycle:
 @router.post("/review-cycles", response_model=schemas.HrReviewCycleOut, status_code=status.HTTP_201_CREATED)
 def create_review_cycle(payload: schemas.HrReviewCycleCreate, db: Session = Depends(get_db), user: models.User = Depends(require_manager)):
     if payload.period_end < payload.period_start:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "نهاية الفترة يجب أن تكون بعد بدايتها")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "نهاية الفترة يجب أن تكون بعد بدايتها")
     row = models.HrReviewCycle(
         company_id=db.info["company_id"],
         name=payload.name.strip(),
@@ -306,7 +306,7 @@ def create_performance_review(cycle_id: int, payload: schemas.HrReviewCreate, db
         raise HTTPException(status.HTTP_409_CONFLICT, "دورة التقييم مغلقة — لا تقييمات جديدة")
     emp = _employee_or_404(db, payload.employee_id)
     if emp.id and emp.status == "terminated":
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "لا تقييم لموظف منتهي الخدمة")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "لا تقييم لموظف منتهي الخدمة")
     dup = (
         db.query(models.HrPerformanceReview)
         .filter(
@@ -410,7 +410,7 @@ def _enrollment_or_404(db: Session, enrollment_id: int) -> models.HrTrainingEnro
 @router.post("/trainings", response_model=schemas.HrTrainingOut, status_code=status.HTTP_201_CREATED)
 def create_training(payload: schemas.HrTrainingCreate, db: Session = Depends(get_db), user: models.User = Depends(require_manager)):
     if payload.to_date < payload.from_date:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "نهاية الدورة يجب أن تكون بعد بدايتها")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "نهاية الدورة يجب أن تكون بعد بدايتها")
     row = models.HrTraining(
         company_id=db.info["company_id"],
         code=unique_code(db, models.HrTraining, db.info["company_id"], payload.title, "TRN"),
@@ -450,7 +450,7 @@ def update_training(training_id: int, payload: schemas.HrTrainingUpdate, db: Ses
     from_date = data.get("from_date", row.from_date)
     to_date = data.get("to_date", row.to_date)
     if from_date and to_date and to_date < from_date:  # type: ignore[operator]
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "نهاية الدورة يجب أن تكون بعد بدايتها")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "نهاية الدورة يجب أن تكون بعد بدايتها")
     for field, value in data.items():
         setattr(row, field, value)
     audit(db, user, "update", "hr_training", row, f"تعديل دورة تدريب {row.code}")
@@ -464,7 +464,7 @@ def create_enrollment(training_id: int, payload: schemas.HrEnrollmentCreate, db:
     training = _training_or_404(db, training_id)
     emp = _employee_or_404(db, payload.employee_id)
     if emp.status == "terminated":
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "لا تسجيل لموظف منتهي الخدمة")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "لا تسجيل لموظف منتهي الخدمة")
     dup = (
         db.query(models.HrTrainingEnrollment)
         .filter(

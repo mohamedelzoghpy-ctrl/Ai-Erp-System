@@ -14,6 +14,7 @@ from ...audit import audit
 from ...database import get_db
 from ...deps import get_current_user, require_manager, require_permission_or_role, user_role
 from ...pagination import paginate
+from ...permissions import apply_field_masks
 from .common import (
     _PAYROLL_ACCRUED_CODE,
     _PAYROLL_PAYABLE_CODE,
@@ -52,9 +53,9 @@ def create_salary_component(payload: schemas.HrSalaryComponentCreate, db: Sessio
     ).first():
         raise HTTPException(status.HTTP_409_CONFLICT, "اسم المكوّن مستخدم بالفعل لهذا الموظف")
     if payload.amount_mode == "fixed" and payload.fixed_amount is None:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "المكوّن الثابت يتطلب قيمة المبلغ")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "المكوّن الثابت يتطلب قيمة المبلغ")
     if payload.amount_mode == "percent_of_base" and payload.percent_value is None:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "مكوّن النسبة يتطلب قيمة النسبة المئوية")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "مكوّن النسبة يتطلب قيمة النسبة المئوية")
     row = models.HrSalaryComponent(
         company_id=company_id,
         employee_id=emp.id,
@@ -103,9 +104,9 @@ def update_salary_component(component_id: int, payload: schemas.HrSalaryComponen
         raise HTTPException(status.HTTP_404_NOT_FOUND, "المكوّن غير موجود")
     data = payload.model_dump(exclude_unset=True)
     if data.get("amount_mode") == "fixed" and data.get("fixed_amount") is None and row.fixed_amount is None:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "المكوّن الثابت يتطلب قيمة المبلغ")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "المكوّن الثابت يتطلب قيمة المبلغ")
     if data.get("amount_mode") == "percent_of_base" and data.get("percent_value") is None and row.percent_value is None:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "مكوّن النسبة يتطلب قيمة النسبة")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "مكوّن النسبة يتطلب قيمة النسبة")
     for field, value in data.items():
         setattr(row, field, value)
     audit(db, user, "update", "hr_salary_component", row, row.name)
@@ -380,12 +381,18 @@ def list_run_payslips(
     run = db.query(models.HrPayrollRun).filter(models.HrPayrollRun.company_id == db.info["company_id"], models.HrPayrollRun.id == run_id).one_or_none()
     if run is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "المسير غير موجود")
-    return (
+    slips = (
         db.query(models.HrPayslip)
         .filter(models.HrPayslip.run_id == run_id)
         .order_by(models.HrPayslip.employee_id)
         .all()
     )
+    result = []
+    for slip in slips:
+        out = schemas.HrPayslipOut.model_validate(slip)
+        apply_field_masks("HrPayslip", out)
+        result.append(out)
+    return result
 
 
 @router.get("/payslips/{payslip_id}", response_model=List[schemas.HrPayslipLineOut])
@@ -759,7 +766,7 @@ def create_settlement(employee_id: int, payload: schemas.HrSettlementCreate, db:
 
     base_salary = _employee_base_salary(emp)
     if base_salary <= 0:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "الموظف بلا راتب معروف — عنوان التسوية محتاج للأساس")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "الموظف بلا راتب معروف — عنوان التسوية محتاج للأساس")
     service_days, service_years, eosb_days = _eosb_days_and_service(emp.hire_date, emp.terminated_at)  # type: ignore[arg-type]
     eosb_amount = (base_salary / Decimal("30") * eosb_days).quantize(Decimal("0.01"))
 
@@ -862,7 +869,7 @@ def post_settlement(
         .first()
     )
     if payable is None:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "حساب الرواتب المستحقة 2140 غير موجود")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "حساب الرواتب المستحقة 2140 غير موجود")
 
     total_due = Decimal(str(st.total_due or 0))
     entry = AccountingEngine.create_entry(
@@ -898,7 +905,7 @@ def overtime_review(
     if att is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "سجل الحضور غير موجود")
     if int(att.overtime_minutes or 0) <= 0:  # type: ignore[union-attr]
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "لا ساعات إضافية في هذا السجل")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "لا ساعات إضافية في هذا السجل")
     att.overtime_approved = payload.approved  # type: ignore[assignment]
     audit(db, user, "update", "hr_attendance", att,
           f"مراجعة أوفر تايم {att.overtime_minutes} دقيقة ({att.overtime_type}): {'موافقة' if payload.approved else 'رفض'}")

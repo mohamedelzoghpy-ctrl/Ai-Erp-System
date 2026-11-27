@@ -297,3 +297,24 @@ def test_staff_only_see_and_move_stock_of_their_own_warehouses(api):
     assert r.status_code == 422, r.text  # cannot send to a warehouse they have no access to
     assert by_wh(api, p["id"]) == {w1["id"]: 6, w2["id"]: 4}
     del me, branch
+
+
+def test_products_min_qty_filter_hides_zero_stock_rows(api):
+    """أرصدة المخازن: min_qty=1 مع stock_warehouse_id يعرض المتوفر فقط — أصناف الرصيد الصفري وأصناف المخازن الأخرى تختفي."""
+    w1, w2 = make_warehouses(api)
+    make_product(api, "SKU-FULL", 10, w1["id"])
+    make_product(api, "SKU-ONE", 1, w1["id"])
+    make_product(api, "SKU-ZERO", 0, w1["id"])
+    make_product(api, "SKU-OTHER", 5, w2["id"])
+    rows = ok(api.get(f"/products?stock_warehouse_id={w1['id']}&min_qty=1&limit=1000")
+              )
+    got = {r["sku"]: r["warehouse_quantity"] for r in rows}
+    assert set(got) == {"SKU-FULL", "SKU-ONE"}, got
+    assert got["SKU-FULL"] == 10 and got["SKU-ONE"] == 1
+    rows_all = ok(api.get(f"/products?stock_warehouse_id={w1['id']}&limit=1000"))
+    assert len(rows_all) == 4  # بدون الفلتر يبقى السلوك القديم: كل الأصناف النشطة (ومعها رصيد مخزن آخر = 0)
+    # رؤوس الإجماليات تخص المجموعة المصفّاة كاملة لا الصفحة: 10+1 قطعة، التكلفة والبيع بسعر الصنف (5/10)
+    r = api.get(f"/products?stock_warehouse_id={w1['id']}&min_qty=1&limit=1")
+    assert float(r.headers["x-stock-qty"]) == 11.0
+    assert float(r.headers["x-stock-cost-value"]) == 55.0
+    assert float(r.headers["x-stock-sale-value"]) == 110.0

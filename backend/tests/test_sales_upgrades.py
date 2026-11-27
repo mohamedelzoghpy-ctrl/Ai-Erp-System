@@ -95,7 +95,7 @@ def test_price_list_is_permission_base_for_increase(api):
     uid = r.json()["id"]
     sec = ok(c.post("/access-sections", json={"code": f"pl{uid}", "name": "قسم أسعار"}), 201)
     ok(c.put(f"/access-sections/{sec['id']}/permissions", json={"permission_codes": [
-        "sales.order.view", "sales.order.create", "sales.order.confirm",
+        "sales.order.view", "sales.order.create", "sales.order.confirm", "sales.order.post",
     ]}))
     ok(c.put(f"/auth/users/{uid}/section", json={"section_id": sec["id"]}))
     tok = c.post("/auth/login", data={"username": "plclerk", "password": "long-password-123"}).json()["access_token"]

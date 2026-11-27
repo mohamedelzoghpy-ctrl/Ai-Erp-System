@@ -136,7 +136,7 @@ def set_prefs(payload: dict, db: Session = Depends(get_db), user: models.User = 
     allowed = {"alert", "ops_digest", "event"}
     kinds = payload.get("muted_kinds")
     if not isinstance(kinds, list) or any(k not in allowed for k in kinds):
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"muted_kinds يجب أن تكون قائمة من {sorted(allowed)}")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"muted_kinds يجب أن تكون قائمة من {sorted(allowed)}")
     db.query(models.UserNotificationPref).filter(models.UserNotificationPref.user_id == user.id).delete(synchronize_session=False)
     for k in sorted(set(kinds)):
         db.add(models.UserNotificationPref(user_id=user.id, kind=k))

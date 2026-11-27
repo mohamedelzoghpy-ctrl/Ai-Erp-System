@@ -114,7 +114,7 @@ def _validate_fk(db: Session, company_id: int, payload_field: Optional[int], mod
         return None
     row = db.get(model, payload_field)
     if row is None or getattr(row, "company_id", None) != company_id:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"{label} غير موجود في هذه الشركة")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, f"{label} غير موجود في هذه الشركة")
     return payload_field
 
 
@@ -135,14 +135,14 @@ def _validate_user_link(db: Session, company_id: int, user_id: Optional[int], ex
         return
     link_user = db.get(models.User, user_id)
     if link_user is None:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "حساب الدخول غير موجود")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "حساب الدخول غير موجود")
     member = (
         db.query(models.UserCompanyMembership)
         .filter(models.UserCompanyMembership.user_id == user_id, models.UserCompanyMembership.company_id == company_id)
         .first()
     )
     if member is None:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "حساب الدخول لا ينتمي إلى هذه الشركة")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "حساب الدخول لا ينتمي إلى هذه الشركة")
     taken = (
         db.query(models.HrEmployee)
         .filter(
@@ -641,7 +641,7 @@ _EOSB_AFTER5_DAYS_PER_YEAR = 30  # 30 يوم لكل سنة بعد الخامسة
 def _eosb_days_and_service(hire_date: date, term_date: date) -> tuple[int, Decimal, Decimal]:
     """(أيام الخدمة، سنوات الخدمة، أيام EOSB): 21 يوم/سنة لأول 5 سنوات ثم 30، تناسب جزئي بالأيام/365.25."""
     if term_date < hire_date:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "تاريخ الإنهاء قبل تاريخ التعيين")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "تاريخ الإنهاء قبل تاريخ التعيين")
     service_days = (term_date - hire_date).days + 1
     years = Decimal(service_days) / Decimal("365.25")
     first = min(years, Decimal("5"))

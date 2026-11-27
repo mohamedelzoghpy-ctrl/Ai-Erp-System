@@ -172,10 +172,21 @@ async def permission_gate(
             f"Route {method} {path} is not covered by any permission rule",
         )
 
+    if db.info.get("accounting_read_only") and method not in ("GET", "HEAD", "OPTIONS"):
+        scoped_permissions = (*rule.perms, *rule.perms_all)
+        if any(code.startswith(("accounting.", "admin.audit.")) for code in scoped_permissions):
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "هذا الحساب للقراءة فقط في المحاسبة والتدقيق",
+            )
+
     perms = effective_permissions(db, user)
     request.state.permissions = perms
     current_permissions.set(perms)
-    if user_has_permission(perms, *rule.perms):
+    if rule.perms_all:
+        if "*" in perms or all(code in perms for code in rule.perms_all):
+            return
+    elif user_has_permission(perms, *rule.perms):
         return
     raise HTTPException(
         status.HTTP_403_FORBIDDEN,
@@ -202,6 +213,14 @@ def require_permission(*needed: str):
 
 FIELD_MASKS: Dict[str, Dict[str, str]] = {
     "HrEmployee": {"basic_salary": "hr.employee.salary_view", "bank_account": "hr.employee.bank_view"},
+    "HrContract": {"basic_salary": "hr.employee.salary_view"},
+    "HrPayslip": {
+        "base_salary": "hr.employee.salary_view",
+        "absence_deduction": "hr.employee.salary_view",
+        "total_earnings": "hr.employee.salary_view",
+        "total_deductions": "hr.employee.salary_view",
+        "net_pay": "hr.employee.salary_view",
+    },
     "Product": {"cost_price": "inventory.product.cost_view"},
     "Customer": {"balance": "sales.customer.balance_view"},
     "Supplier": {"balance": "purchasing.supplier.price_view"},

@@ -79,9 +79,9 @@ def _out(ch: "models.NotificationChannel") -> dict:
 def _validate(kind: str, url: str, chat_id: Optional[str]) -> None:
     if kind == "webhook":
         if not url.lower().startswith(("http://", "https://")):
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "عنوان الويبهوك يجب أن يبدأ بـ http:// أو https://")
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "عنوان الويبهوك يجب أن يبدأ بـ http:// أو https://")
     elif kind == "telegram" and not (chat_id or "").strip():
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "بوت Telegram يحتاج chat_id (معرّف المحادثة أو المجموعة)")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "بوت Telegram يحتاج chat_id (معرّف المحادثة أو المجموعة)")
 
 
 def _get(db: Session, channel_id: int) -> "models.NotificationChannel":

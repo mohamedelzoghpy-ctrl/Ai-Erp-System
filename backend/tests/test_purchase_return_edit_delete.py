@@ -100,6 +100,72 @@ def test_update_return_quantity_adjusts_stock_and_ledger(api):
     assert stock_of(c, p["id"], w1["id"]) == 2  # 9 − 7
 
 
+def test_update_can_add_remove_order_line_and_change_unit_cost(api):
+    c = api
+    w1, _ = make_warehouses(c)
+    sup = ok(c.post("/suppliers", json={"name": "مورد تعديل البنود"}), 201)
+    p1 = ok(c.post("/products", json={"sku": "AD1", "name": "الصنف الأول", "sale_price": "10", "cost_price": "5", "quantity": 0}), 201)
+    p2 = ok(c.post("/products", json={"sku": "AD2", "name": "الصنف الثاني", "sale_price": "20", "cost_price": "8", "quantity": 0}), 201)
+    po = ok(c.post("/purchase-orders", json={
+        "supplier_id": sup["id"], "warehouse_id": w1["id"], "payment_mode": "credit",
+        "items": [
+            {"product_id": p1["id"], "quantity": 5, "unit_cost": "5"},
+            {"product_id": p2["id"], "quantity": 4, "unit_cost": "8"},
+        ],
+    }), 201)
+    ret = make_return(c, po, qty=2)
+    original_item_id = ret["items"][0]["id"]
+
+    added = ok(c.put(f"/purchase-returns/{ret['id']}", json={
+        "items": [
+            {"return_item_id": original_item_id, "quantity": 1, "unit_price": "6.25"},
+            {"order_item_id": po["items"][1]["id"], "quantity": 2, "unit_price": "9"},
+        ],
+        "notes": "إضافة بند وتعديل التكلفة",
+    }))
+    assert added["id"] == ret["id"]
+    assert len(added["items"]) == 2
+    assert Decimal(str(added["total_amount"])) == Decimal("24.25")
+    assert stock_of(c, p1["id"], w1["id"]) == 4
+    assert stock_of(c, p2["id"], w1["id"]) == 2
+
+    removed = ok(c.put(f"/purchase-returns/{ret['id']}", json={
+        "items": [{"return_item_id": added["items"][1]["id"], "quantity": 1}],
+        "notes": "تم حذف البند الأول",
+    }))
+    assert removed["id"] == ret["id"]
+    assert len(removed["items"]) == 1
+    assert removed["items"][0]["product_id"] == p2["id"]
+    assert Decimal(str(removed["total_amount"])) == Decimal("9.00")
+    assert stock_of(c, p1["id"], w1["id"]) == 5
+    assert stock_of(c, p2["id"], w1["id"]) == 3
+
+
+def test_update_can_add_and_remove_standalone_items(api):
+    c = api
+    w1, _ = make_warehouses(c)
+    p1 = ok(c.post("/products", json={"sku": "SA1", "name": "صنف مستقل أول", "sale_price": "10", "cost_price": "5", "quantity": 0}), 201)
+    p2 = ok(c.post("/products", json={"sku": "SA2", "name": "صنف مستقل ثان", "sale_price": "20", "cost_price": "8", "quantity": 0}), 201)
+    reason = ok(c.post("/products/adjustment-reasons", json={"name": "تهيئة مرتجع مستقل"}), 201)
+    ok(c.post(f"/products/{p1['id']}/adjust-stock", json={"reason_id": reason["id"], "change": 10, "warehouse_id": w1["id"]}))
+    ok(c.post(f"/products/{p2['id']}/adjust-stock", json={"reason_id": reason["id"], "change": 10, "warehouse_id": w1["id"]}))
+    ret = ok(c.post("/purchase-returns", json={
+        "warehouse_id": w1["id"], "items": [{"product_id": p1["id"], "quantity": 2, "unit_price": "5"}],
+        "refund_amount": "0", "method": "credit",
+    }), 201)
+
+    updated = ok(c.put(f"/purchase-returns/{ret['id']}", json={
+        "items": [
+            {"return_item_id": ret["items"][0]["id"], "quantity": 1, "unit_price": "6"},
+            {"product_id": p2["id"], "quantity": 2, "unit_price": "7"},
+        ],
+    }))
+    assert updated["id"] == ret["id"]
+    assert Decimal(str(updated["total_amount"])) == Decimal("20.00")
+    assert stock_of(c, p1["id"], w1["id"]) == 9
+    assert stock_of(c, p2["id"], w1["id"]) == 8
+
+
 def test_update_rejects_over_line_cap_and_missing_line(api):
     c = api
     w1, _ = make_warehouses(c)

@@ -4,18 +4,26 @@
 """
 
 import os
+import traceback as _traceback
+import uuid
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import models  # noqa: F401  (importing registers the tables on Base.metadata)
 from .database import Base, engine, get_db
 from .deps import get_current_user
+from .errorlog import log_error, retention_loop, setup_error_logging, sanitize_body
 from .permissions import permission_gate, seed_all
-from .routers import access, attachments, backups, currencies, price_lists, audit as audit_router, auth, bank_statements, eta as eta_router, cheques, coa, cost_centers, crm, data_io, departments, documents, fixed_assets, fiscal_years, general_ledger, hr, journal_entries, lots, manufacturing, pos, qc, recurring_journals, reports, reports_analytics, reports_fin, returns, reps, shifts, stocktakes, taxes, transfers, budgets, masterdata, notification_channels, notifications, orders, payments, products, tenancy, safes_banks, sync
+from .routers import access, attachments, backups, currencies, price_lists, audit as audit_router, auth, bank_statements, eta as eta_router, cheques, coa, cost_centers, crm, data_io, departments, documents, doctemplates, fixed_assets, fiscal_years, general_ledger, hr, journal_entries, lots, manufacturing, pos, qc, recurring_journals, reports, reports_analytics, reports_fin, returns, reps, shifts, stocktakes, taxes, transfers, budgets, masterdata, notification_channels, notifications, orders, payments, products, tenancy, safes_banks, sync
+from .routers import errorlog as errorlog_router
 
 
 @asynccontextmanager
@@ -29,13 +37,29 @@ async def lifespan(_: FastAPI):
         seed_all(engine)
     except Exception as exc:  # noqa: BLE001 — البذر لا يُسقط الإقلاع
         print(f"[permissions] seed skipped: {exc}")
-    # النسخ JSON التلقائية المجدولة (كل ساعة، احتفاظ بأحدث 2 — لا تمس اليدوية).
+    # زرع الأشكال الجاهزة لنماذج المستندات (4 لكل نوع — idempotent، لا يمس ما أنشأه المستخدم).
+    try:
+        from .database import SessionLocal as _SL
+        from .doctemplates import seed_all_companies
+        _s = _SL()
+        try:
+            n = seed_all_companies(_s)
+            if n:
+                print(f"[doctemplates] seeded {n} preset templates")
+        finally:
+            _s.close()
+    except Exception as exc:  # noqa: BLE001 — الزرع لا يُسقط الإقلاع
+        print(f"[doctemplates] seed skipped: {exc}")
+    # النسخ JSON التلقائية المجدولة (كل ساعتين، احتفاظ بأحدث 10 — لا تمس اليدوية).
     import threading as _threading
     from .routers.backups import _auto_json_backup_loop
     _threading.Thread(target=_auto_json_backup_loop, daemon=True, name="auto-json-backup").start()
     # تقييم قواعد التنبيه النشطة تلقائيًا (كل 6 ساعات — ALERTS_INTERVAL_SECONDS).
     from .scheduler import _alerts_scheduler_loop
     _threading.Thread(target=_alerts_scheduler_loop, daemon=True, name="alerts-scheduler").start()
+    # سجل الأخطاء: ملفات دوارة + تنظيف يومي للأرشيف القديم (ERROR_LOG_RETENTION_DAYS=90)
+    setup_error_logging()
+    _threading.Thread(target=retention_loop, daemon=True, name="errorlog-retention").start()
     yield
 
 
@@ -53,6 +77,16 @@ app = FastAPI(
     redoc_url="/redoc" if _docs else None,
     openapi_url="/openapi.json" if _docs else None,
 )
+
+
+@app.middleware("http")
+async def add_request_id(request: Request, call_next):
+    """Attach a correlation ID to every request and response for support diagnostics."""
+    request_id = uuid.uuid4().hex
+    request.state.request_id = request_id
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = request_id
+    return response
 
 # Browser origins allowed to call the API, e.g. CORS_ORIGINS="http://localhost:5173,https://erp.example.com".
 # Unset = no cross-origin access (same-origin / server-to-server only).
@@ -129,6 +163,88 @@ app.include_router(general_ledger.router, dependencies=_protected)
 app.include_router(journal_entries.router, dependencies=_protected)
 app.include_router(fixed_assets.router, dependencies=_protected)
 app.include_router(access.router)  # إدارة الصلاحيات — محمي داخلياً بـ permissions_manage
+app.include_router(doctemplates.router, dependencies=_protected)  # نماذج المستندات: إدارة المدراء + الحل للمستخدم
+app.include_router(errorlog_router.router)  # سجل الأخطاء: تصفح المدراء + نقطة استقبال العملاء العامة
+
+
+# ---------------------------------------------------------------- التقاط الأخطاء في سجل دائم
+async def _log_request_error(request: Request, *, kind: str, level: str, status_code: int,
+                             exc_type: str, message: str, tb: str = "") -> None:
+    """أفضل جهد لالتقاط سياق الخطأ — يقرأ من الطلب ما هو متاح ويكتب بجلسة مستقلة."""
+    from .database import SessionLocal
+
+    user = getattr(request.state, "_current_user", None)
+    body = None
+    try:
+        body = sanitize_body(await request.body(), request.headers.get("content-type", ""))
+    except Exception:  # noqa: BLE001 — الجسم قد يكون مستهلكًا (نماذج) أو تالفًا
+        body = None
+    db = SessionLocal()
+    try:
+        log_error(
+            db,
+            level=level,
+            source="backend",
+            kind=kind,
+            path=request.url.path,
+            method=request.method,
+            status_code=status_code,
+            user=user,
+            exception_type=exc_type,
+            message=message,
+            traceback_text=tb,
+            request_body=body,
+            user_agent=request.headers.get("user-agent", ""),
+            request_id=getattr(request.state, "request_id", None),
+        )
+    finally:
+        db.close()
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_logger(request: Request, exc: StarletteHTTPException):
+    """كل خطأ HTTP (4xx) يُسجل كتحذير — الأخطاء المتكررة تُحلل عبر /error-logs/summary."""
+    if request.url.path not in ("/health", "/"):
+        await _log_request_error(
+            request,
+            kind="http_4xx",
+            level="warning" if exc.status_code < 500 else "error",
+            status_code=exc.status_code,
+            exc_type="HTTPException",
+            message=str(exc.detail)[:1000],
+        )
+    headers = getattr(exc, "headers", None) or {}
+    return JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=headers)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_logger(request: Request, exc: RequestValidationError):
+    """أخطاء التحقق 422: أكثر ما يواجهه المستخدم عمليًا — تُسجل بأسبابها التفصيلية."""
+    await _log_request_error(
+        request,
+        kind="validation",
+        level="warning",
+        status_code=422,
+        exc_type="RequestValidationError",
+        message=str(exc.errors())[:1000],
+    )
+    return JSONResponse({"detail": jsonable_encoder(exc.errors())}, status_code=422)
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_logger(request: Request, exc: Exception):
+    """الأخطاء غير المتوقعة (500): تُسجل بالأثر الكامل وتُعاد رسالة مرجعية للمستخدم."""
+    tb = _traceback.format_exc()
+    await _log_request_error(
+        request,
+        kind="http_5xx",
+        level="error",
+        status_code=500,
+        exc_type=type(exc).__name__,
+        message=str(exc)[:1000],
+        tb=tb,
+    )
+    return JSONResponse({"detail": "خطأ داخلي غير متوقع — سُجل للفريق المختص بالمرجع الزمني الحالي"}, status_code=500)
 
 
 @app.get("/", tags=["system"])

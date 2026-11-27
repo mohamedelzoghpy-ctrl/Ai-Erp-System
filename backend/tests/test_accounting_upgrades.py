@@ -461,7 +461,7 @@ def _sales_staff(c, username: str, extra_perms: list, warehouse_id=None):
     uid = r.json()["id"]
     sec = ok(c.post("/access-sections", json={"code": f"cl{uid}", "name": f"قسم {username}"}), 201)
     ok(c.put(f"/access-sections/{sec['id']}/permissions", json={"permission_codes": [
-        "sales.order.view", "sales.order.create", "sales.order.confirm", *extra_perms,
+        "sales.order.view", "sales.order.create", "sales.order.confirm", "sales.order.post", *extra_perms,
     ]}))
     ok(c.put(f"/auth/users/{uid}/section", json={"section_id": sec["id"]}))
     tok = c.post("/auth/login", data={"username": username, "password": "long-password-123"}).json()["access_token"]

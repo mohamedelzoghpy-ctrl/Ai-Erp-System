@@ -41,7 +41,7 @@ def create_job_title(payload: schemas.HrJobTitleCreate, db: Session = Depends(ge
     if db.query(models.HrJobTitle).filter(models.HrJobTitle.company_id == company_id, models.HrJobTitle.name == name).first():
         raise HTTPException(status.HTTP_409_CONFLICT, "المسمى الوظيفي مستخدم بالفعل")
     if payload.min_salary is not None and payload.max_salary is not None and payload.max_salary < payload.min_salary:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "أقصى راتب يجب أن يكون أكبر من الحد الأدنى")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "أقصى راتب يجب أن يكون أكبر من الحد الأدنى")
     row = models.HrJobTitle(
         company_id=company_id,
         name=name,
@@ -129,7 +129,7 @@ def create_grade(payload: schemas.HrGradeCreate, db: Session = Depends(get_db), 
     if db.query(models.HrGrade).filter(models.HrGrade.company_id == company_id, models.HrGrade.name == name).first():
         raise HTTPException(status.HTTP_409_CONFLICT, "الدرجة مستخدمة بالفعل")
     if payload.min_salary is not None and payload.max_salary is not None and payload.max_salary < payload.min_salary:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "أقصى راتب يجب أن يكون أكبر من الحد الأدنى")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "أقصى راتب يجب أن يكون أكبر من الحد الأدنى")
     row = models.HrGrade(company_id=company_id, name=name, min_salary=payload.min_salary, max_salary=payload.max_salary, is_active=payload.is_active)
     db.add(row)
     db.commit()

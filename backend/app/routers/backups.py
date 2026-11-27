@@ -152,26 +152,25 @@ def create_backup(
     return {"name": name, "size": size, "tables": tables}
 
 
-# ---------------- المجدول: نسخ JSON تلقائية كل ساعة (احتفاظ بأحدث 2) ----------------
+# ---------------- المجدول: نسخ JSON تلقائية كل ساعتين (احتفاظ بأحدث 10 نسخ تلقائية) ----------------
 _SCHED_LOCK = __import__("threading").Lock()
+_MAX_AUTO_BACKUPS = 10
 
 
 def run_scheduled_json_backup() -> dict:
-    """نسخة JSON تلقائية واحدة + تنظيف الاحتفاظ (التلقائية الأقدم من يوم واحد —
-    لا تمس النسخ اليدوية backup-*). يعيد ملخصًا للتشخيص."""
-    import time as _time
+    """نسخة JSON تلقائية واحدة + تنظيف الاحتفاظ لأحدث 10 نسخ تلقائية إجمالًا
+    (JSON وSQL)، من دون لمس النسخ اليدوية backup-*)."""
     from ..database import SessionLocal
     db = SessionLocal()
     try:
         name, size, tables = _write_json_backup(db, "auto-json")
-        # الاحتفاظ بيوم كامل (طلب 2026-11-19): التلقائية الأقدم من 24 ساعة تُحذف — بالوقت لا بالعدد
-        cutoff = _time.time() - 24 * 3600
         removed = 0
-        for old_path in sorted(_backup_dir().glob("auto-json-*.json.gz"), key=lambda p: p.stat().st_mtime):
+        auto_paths = list(_backup_dir().glob("auto-json-*.json.gz"))
+        auto_paths += list(_backup_dir().glob("auto-erp_db-*.sql.gz"))
+        for old_path in sorted(auto_paths, key=lambda p: p.stat().st_mtime, reverse=True)[_MAX_AUTO_BACKUPS:]:
             try:
-                if old_path.stat().st_mtime < cutoff:
-                    old_path.unlink()
-                    removed += 1
+                old_path.unlink()
+                removed += 1
             except OSError:
                 pass
         db.commit()
@@ -194,21 +193,32 @@ def run_scheduled_json_backup() -> dict:
 
 
 def _auto_json_backup_loop() -> None:
-    """حلقة الخلفية: أول نسخة بعد دقيقة من الإقلاع ثم كل ساعة (AUTO_JSON_BACKUP_SECONDS)."""
+    """حلقة الخلفية: أول نسخة بعد دقيقة من الإقلاع ثم كل ساعتين (AUTO_JSON_BACKUP_SECONDS).
+
+    تعمل بنبضة كل 60 ثانية مع عدّاد زمني بدل نوم طويل — فإذا نُم الجهاز أو أُغلق
+    ثم فُتح، تكتشف الحلقة الفارق الزمني عند الاستيقاظ وتأخذ النسخة فورًا
+    بدل انتظار ما تبقى من الساعة (طلب 2026-11-21)."""
     import time as _time
-    interval = int(os.getenv("AUTO_JSON_BACKUP_SECONDS", "3600"))
+    interval = int(os.getenv("AUTO_JSON_BACKUP_SECONDS", "7200"))
     first_delay = int(os.getenv("AUTO_JSON_BACKUP_FIRST_DELAY", "60"))
+    tick = int(os.getenv("AUTO_JSON_BACKUP_TICK_SECONDS", "60"))
+    last_run = 0.0
     _time.sleep(first_delay)
     while True:
-        if _SCHED_LOCK.acquire(blocking=False):
-            try:
-                result = run_scheduled_json_backup()
-                print(f"[auto-backup] {result}")
-            except Exception as exc:  # noqa: BLE001 — الخلفية لا تُسقط التطبيق
-                print(f"[auto-backup] failed: {exc}")
-            finally:
-                _SCHED_LOCK.release()
-        _time.sleep(interval)
+        now = _time.time()
+        if now - last_run >= interval:
+            if _SCHED_LOCK.acquire(blocking=False):
+                try:
+                    result = run_scheduled_json_backup()
+                    print(f"[auto-backup] {result}")
+                    last_run = _time.time()
+                except Exception as exc:  # noqa: BLE001 — الخلفية لا تُسقط التطبيق
+                    print(f"[auto-backup] failed: {exc}")
+                    # إعادة المحاولة بعد 5 دقائق بدل الانتظار ساعة كاملة
+                    last_run = now - interval + 300
+                finally:
+                    _SCHED_LOCK.release()
+        _time.sleep(tick)
 
 
 @router.get("/{name}/download")

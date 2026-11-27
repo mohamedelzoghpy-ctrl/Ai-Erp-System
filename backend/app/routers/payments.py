@@ -9,7 +9,7 @@ from decimal import Decimal
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from .. import accounts, exports, models, schemas
 from ..pagination import paginate
@@ -439,7 +439,16 @@ def list_payments(
     limit: int = 100,
     db: Session = Depends(get_db),
 ):
-    q = db.query(models.Payment)
+    # Eager-load كل علاقات _out (طرف/شركة/خزينة→فرع/بنك/استقطاع) في استعلام واحد —
+    # القائمة كانت N+1 (تدقيق 2026-11-18): استعلام لكل سند عند التسلسل
+    q = db.query(models.Payment).options(
+        joinedload(models.Payment.customer),
+        joinedload(models.Payment.supplier),
+        joinedload(models.Payment.company),
+        joinedload(models.Payment.safe).joinedload(models.Safe.branch),
+        joinedload(models.Payment.bank),
+        joinedload(models.Payment.withholding_code),
+    )
     if customer_id is not None:
         q = q.filter(models.Payment.customer_id == customer_id)
     if supplier_id is not None:
@@ -581,16 +590,16 @@ def _file(content: bytes, media_type: str, filename: str) -> Response:
 
 def _register_statement_routes(router: APIRouter, kind: str) -> None:
     @router.get("/{party_id}/statement", response_model=schemas.Statement)
-    def statement(party_id: int, date_from: Optional[date] = None, date_to: Optional[date] = None, db: Session = Depends(get_db)):
+    def statement(party_id: int, date_from: Optional[date] = None, date_to: Optional[date] = None, db: Session = Depends(get_db), _: models.User = Depends(get_current_user)):
         return _statement(db, kind, party_id, date_from, date_to)
 
     @router.get("/{party_id}/statement/pdf")
-    def statement_pdf(party_id: int, date_from: Optional[date] = None, date_to: Optional[date] = None, db: Session = Depends(get_db)):
+    def statement_pdf(party_id: int, date_from: Optional[date] = None, date_to: Optional[date] = None, db: Session = Depends(get_db), _: models.User = Depends(get_current_user)):
         s = _statement(db, kind, party_id, date_from, date_to)
         return _file(exports.build_statement_pdf(s.model_dump()), exports.PDF_MIME, f"statement-{kind}-{party_id}.pdf")
 
     @router.get("/{party_id}/statement/xlsx")
-    def statement_xlsx(party_id: int, date_from: Optional[date] = None, date_to: Optional[date] = None, db: Session = Depends(get_db)):
+    def statement_xlsx(party_id: int, date_from: Optional[date] = None, date_to: Optional[date] = None, db: Session = Depends(get_db), _: models.User = Depends(get_current_user)):
         s = _statement(db, kind, party_id, date_from, date_to)
         return _file(exports.build_statement_xlsx(s.model_dump()), exports.XLSX_MIME, f"statement-{kind}-{party_id}.xlsx")
 

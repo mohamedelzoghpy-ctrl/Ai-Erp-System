@@ -140,13 +140,13 @@ def test_followup_notifications_deduped_daily(env):
 
     from app import models as m
     db = factory()
-    rep_orm = db.query(m.SalesRep).get(rep["id"])
+    rep_orm = db.get(m.SalesRep, rep["id"])
     created1 = ensure_followup_notifications(db, rep_orm)
     db.close()
     assert created1 == 2  # المتأخرة + اليوم، لا اللاحقة
     # استدعاء ثانٍ في نفس اليوم = صفر (dedup)
     db = factory()
-    created2 = ensure_followup_notifications(db, db.query(m.SalesRep).get(rep["id"]))
+    created2 = ensure_followup_notifications(db, db.get(m.SalesRep, rep["id"]))
     db.close()
     assert created2 == 0
     # صندوق الإشعارات فيه الاثنان

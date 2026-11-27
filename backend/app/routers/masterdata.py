@@ -145,7 +145,7 @@ def _crud(router: APIRouter, model, label: str, create_s, update_s, out_s, kind:
         return obj
 
     @router.get("", response_model=List[out_s])
-    def list_all(response: Response, search: Optional[str] = None, is_active: Optional[bool] = None, skip: int = 0, limit: int = 100, db: Session = Depends(get_db)):
+    def list_all(response: Response, _: models.User = Depends(get_current_user), search: Optional[str] = None, is_active: Optional[bool] = None, skip: int = 0, limit: int = 100, db: Session = Depends(get_db)):
         query = db.query(model)
         if search:
             like = f"%{search.strip()}%"
@@ -158,7 +158,7 @@ def _crud(router: APIRouter, model, label: str, create_s, update_s, out_s, kind:
         return rows
 
     @router.get("/{obj_id}", response_model=out_s)
-    def read(obj_id: int, db: Session = Depends(get_db)):
+    def read(obj_id: int, db: Session = Depends(get_db), _: models.User = Depends(get_current_user)):
         obj = _get_or_404(db, model, obj_id, label)
         _attach_balances(db, kind, obj)
         return obj

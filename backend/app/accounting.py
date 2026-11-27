@@ -72,12 +72,12 @@ def postable_account(db: Session, company_id: int, account_id: int) -> "models.C
     )
     if acc is None:
         raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
             f"الحساب {account_id} غير موجود ضمن هذه الشركة",
         )
     if acc.is_group:
         raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
             f"لا يمكن الترحيل على حساب مجموعي «{acc.code} — {acc.name}» — اختر حسابًا فرعيًا",
         )
     return acc

@@ -166,7 +166,7 @@ def push_to_tokens(tokens: List[str], title: str, body: str, data: dict | None =
 def notify_rep(db, rep_id: int, *, kind: str, title: str, body: str, ref_id: int | None = None) -> bool:
     """تسجيل تنبيه في صندوق المندوب + دفعه لأجهزته المسجلة (إن ضُبط FCM)."""
     from . import models
-    rep = db.query(models.SalesRep).get(rep_id)
+    rep = db.get(models.SalesRep, rep_id)
     if rep is None:
         return False
     notif = models.RepNotification(

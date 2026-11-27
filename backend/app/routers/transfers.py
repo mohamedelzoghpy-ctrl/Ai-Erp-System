@@ -9,7 +9,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy.orm import Session, joinedload
 
-from .. import exports, models, schemas, stock
+from .. import doctemplates, exports, models, schemas, stock
 from ..audit import audit
 from ..database import get_db
 from ..deps import get_current_user
@@ -46,14 +46,12 @@ def _get(db: Session, transfer_id: int) -> models.StockTransfer:
 
 
 def _get_locked(db: Session, transfer_id: int) -> models.StockTransfer:
-    """Fetch the transfer with a row lock (SELECT ... FOR UPDATE) so concurrent
-    approve/reject calls are serialized before the status is checked."""
-    t = (
-        db.query(models.StockTransfer)
-        .filter(models.StockTransfer.id == transfer_id)
-        .with_for_update()
-        .first()
-    )
+    """Fetch a company-scoped transfer with a row lock for serialized state changes."""
+    company_id = db.info.get("company_id")
+    query = db.query(models.StockTransfer).filter(models.StockTransfer.id == transfer_id)
+    if company_id is not None:
+        query = query.filter(models.StockTransfer.company_id == company_id)  # type: ignore[attr-defined]
+    t = query.with_for_update().first()
     if t is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Transfer {transfer_id} not found")
     return t
@@ -176,6 +174,7 @@ def create_transfer(payload: schemas.TransferCreate, db: Session = Depends(get_d
 @router.get("", response_model=List[schemas.TransferOut])
 def list_transfers(
     response: Response,
+    _: models.User = Depends(get_current_user),
     warehouse_id: Optional[int] = None,
     from_warehouse_id: Optional[int] = None,
     to_warehouse_id: Optional[int] = None,
@@ -456,7 +455,7 @@ def cancel_in_transit_transfer(transfer_id: int, db: Session = Depends(get_db), 
 
 
 @router.get("/{transfer_id}", response_model=schemas.TransferOut)
-def get_transfer(transfer_id: int, db: Session = Depends(get_db)):
+def get_transfer(transfer_id: int, db: Session = Depends(get_db), _: models.User = Depends(get_current_user)):
     return _get(db, transfer_id)
 
 
@@ -531,33 +530,48 @@ def edit_transfer(transfer_id: int, payload: schemas.TransferCreate, db: Session
     from ..deps import user_role
     if user_role(user) not in ("admin", "manager"):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only a manager or admin can edit an in-transit transfer")
-    t = _get(db, transfer_id)
-    if t.status != "in_transit":  # type: ignore
-        raise HTTPException(409, f"Only in-transit transfers can be edited (current: {t.status})")
-    if any(stock.dec(i.received_quantity) > 0 for i in t.items):  # type: ignore
+    company_id = db.info.get("company_id")
+    transfer_query = db.query(models.StockTransfer).filter(models.StockTransfer.id == transfer_id)
+    if company_id is not None:
+        transfer_query = transfer_query.filter(models.StockTransfer.company_id == company_id)  # type: ignore[attr-defined]
+    t = transfer_query.with_for_update().first()
+    if t is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Transfer {transfer_id} not found")
+    if t.status not in ("in_transit", "completed"):  # type: ignore
+        raise HTTPException(409, f"Only in-transit or completed transfers can be edited (current: {t.status})")
+    was_completed = t.status == "completed"
+    if not was_completed and any(stock.dec(i.received_quantity) > 0 for i in t.items):  # type: ignore
         raise HTTPException(409, "لا يمكن تعديل تحويل استُلم منه جزئيًا")
     if payload.from_warehouse_id == payload.to_warehouse_id:
         raise HTTPException(422, "Source and destination warehouses must differ")
+    company_id = db.info.get("company_id")
     for wid in (payload.from_warehouse_id, payload.to_warehouse_id):
-        w = db.get(models.Warehouse, wid)
+        warehouse_query = db.query(models.Warehouse).filter(models.Warehouse.id == wid)
+        if company_id is not None:
+            warehouse_query = warehouse_query.filter(models.Warehouse.company_id == company_id)  # type: ignore[attr-defined]
+        w = warehouse_query.first()
         if w is None or not w.is_active:  # type: ignore
             raise HTTPException(422, f"Warehouse {wid} is invalid or inactive")
         if w.is_transit:  # type: ignore
             raise HTTPException(422, f"المخزن العابر '{w.name}' ليس مصدرًا أو هدفًا للتحويلات")
-    # merge new items
-    new_wanted = {}
+    if payload.valuation not in (None, "cost", "sale"):
+        raise HTTPException(422, "Transfer valuation must be 'cost' or 'sale'")
+    # merge lines using Decimal arithmetic to avoid float drift in stock quantities.
+    new_wanted: dict[int, Decimal] = {}
     for it in payload.items:
-        new_wanted[it.product_id] = new_wanted.get(it.product_id, 0) + it.quantity
-    # old items
-    old_wanted = {}
+        new_wanted[it.product_id] = new_wanted.get(it.product_id, Decimal("0")) + stock.q3(it.quantity)
+    old_wanted: dict[int, Decimal] = {}
     for i in t.items:
-        old_wanted[i.product_id] = old_wanted.get(i.product_id, 0) + i.quantity
+        old_wanted[i.product_id] = old_wanted.get(i.product_id, Decimal("0")) + stock.dec(i.quantity)
 
     # fetch products
     all_pids = sorted(set(new_wanted) | set(old_wanted))
     products = {}
     for pid in all_pids:
-        p = db.query(models.Product).filter(models.Product.id == pid).with_for_update().one_or_none()
+        product_query = db.query(models.Product).filter(models.Product.id == pid)
+        if company_id is not None:
+            product_query = product_query.filter(models.Product.company_id == company_id)  # type: ignore[attr-defined]
+        p = product_query.with_for_update().one_or_none()
         if p is None:
             raise HTTPException(422, f"Product {pid} does not exist")
         products[pid] = p
@@ -568,32 +582,68 @@ def edit_transfer(transfer_id: int, payload: schemas.TransferCreate, db: Session
     old_src = t.from_warehouse_id
     transit = _transit_warehouse(db)
     shortages = []
+    old_dst = t.to_warehouse_id
     for pid, qty in new_wanted.items():
-        # available = current + what we'll get back from reversing old (if same warehouse)
+        # نحسب الرصيد بعد عكس التحويل القديم، قبل التحقق من الحجز الجديد.
         base_avail = stock.available(db, pid, new_src)
-        if old_src == new_src:  # type: ignore
-            base_avail += old_wanted.get(pid, 0)  # reversed back
+        if was_completed:
+            if old_src == new_src:  # type: ignore
+                base_avail += old_wanted.get(pid, Decimal("0"))
+            if old_dst == new_src:  # type: ignore
+                base_avail -= old_wanted.get(pid, Decimal("0"))
+        elif old_src == new_src:  # type: ignore
+            base_avail += old_wanted.get(pid, Decimal("0"))
         if base_avail < qty:
             shortages.append(stock.shortage_message(db, products[pid], new_src, qty))
     if shortages:
         raise HTTPException(status.HTTP_409_CONFLICT, "Insufficient stock: " + "; ".join(shortages))
 
+    if was_completed:
+        # المكتمل يُعكس من الوجهة إلى المصدر. لا نمس الحركة إن لم تبقَ الكمية
+        # اللازمة في الوجهة؛ بذلك لا تتجاوز عملية التعديل مبيعات/صرفًا لاحقًا.
+        for pid, qty in old_wanted.items():
+            destination_qty = stock.available(db, pid, old_dst)  # type: ignore[arg-type]
+            if destination_qty < qty:
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    "لا يمكن تعديل التحويل المكتمل: الكمية لم تعد متاحة في مخزن الوصول — "
+                    + stock.shortage_message(db, products[pid], old_dst, qty),  # type: ignore[arg-type]
+                )
+    else:
+        # لا نعكس التحويل إذا كانت كمية العابر قد تغيّرت خارج هذا المستند.
+        for pid, qty in old_wanted.items():
+            transit_qty = stock.available(db, pid, transit.id)
+            if transit_qty < Decimal(str(qty)):
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    "Insufficient stock in transit warehouse: "
+                    + stock.shortage_message(db, products[pid], transit.id, qty),
+                )
+
     ref = f"TR-{t.id}"
-    # عكس مرحلة النقل القديمة: العابر يعود إلى المصدر القديم + تصفير حصة 1103
     old_booked = _booked_value(t)
-    for pid, qty in old_wanted.items():
-        stock.move_stock(db, products[pid], transit.id, -qty, "transfer_edit_revert", ref)  # type: ignore
-        stock.move_stock(db, products[pid], old_src, qty, "transfer_edit_revert", ref)  # type: ignore
+    if was_completed:
+        for pid, qty in old_wanted.items():
+            stock.move_stock(db, products[pid], old_dst, -qty, "transfer_edit_revert", ref, user_id=user.id)  # type: ignore[arg-type]
+            stock.move_stock(db, products[pid], old_src, qty, "transfer_edit_revert", ref, user_id=user.id)  # type: ignore[arg-type]
+    else:
+        # عكس مرحلة النقل القديمة: العابر يعود إلى المصدر القديم + تصفير حصة 1103
+        for pid, qty in old_wanted.items():
+            stock.move_stock(db, products[pid], transit.id, -qty, "transfer_edit_revert", ref, user_id=user.id)  # type: ignore
+            stock.move_stock(db, products[pid], old_src, qty, "transfer_edit_revert", ref, user_id=user.id)  # type: ignore
     # apply new movement — كل الحركات (عكس القديم + تطبيق الجديد) معاملة واحدة:
     # أي فشل يرفع 409 ويُرجع كل شيء ذريًا، فلا حاجة لتراجع يدوي يبتلع الأخطاء
     new_booked = Decimal("0")
     for pid, qty in new_wanted.items():
-        new_booked += (stock.dec(products[pid].cost_price) * Decimal(str(qty))).quantize(Decimal("0.01"))
-        stock.move_stock(db, products[pid], new_src, -Decimal(str(qty)), "transfer_edit", ref)
-        stock.move_stock(db, products[pid], transit.id, Decimal(str(qty)), "transfer_edit", ref)
+        quantity = stock.dec(qty)
+        new_booked += (stock.dec(products[pid].cost_price) * quantity).quantize(Decimal("0.01"))
+        stock.move_stock(db, products[pid], new_src, -quantity, "transfer_edit", ref, user_id=user.id)
+        target_warehouse = new_dst if was_completed else transit.id
+        stock.move_stock(db, products[pid], target_warehouse, quantity, "transfer_edit", ref, user_id=user.id)
 
-    # قيدا العكس وإعادة الحجز (صافي الفرق بين القيمتين على 1103)
-    if old_booked > 0 or new_booked > 0:
+    # قيدا العكس وإعادة الحجز يخصان التحويلات التي ما زالت في الطريق فقط؛
+    # التحويل المكتمل يبقى داخل حساب المخزون 1101 ولا يغير صافي القيمة المحاسبية.
+    if not was_completed and (old_booked > 0 or new_booked > 0):
         from ..accounting import AccountingEngine
         transit_acc = _in_transit_account(db)
         inventory_acc = (
@@ -620,22 +670,22 @@ def edit_transfer(transfer_id: int, payload: schemas.TransferCreate, db: Session
     t.from_warehouse_id = new_src  # type: ignore
     t.to_warehouse_id = new_dst  # type: ignore
     t.booked_value = new_booked  # type: ignore
-    if payload.notes is not None:
-        t.notes = payload.notes  # type: ignore
+    t.status = "completed" if was_completed else "in_transit"  # type: ignore
+    t.notes = payload.notes  # type: ignore
     if payload.valuation:
         t.valuation = payload.valuation  # type: ignore
     t.items.clear()
     db.flush()
     for pid, qty in new_wanted.items():
-        t.items.append(models.StockTransferItem(product_id=pid, quantity=qty))  # type: ignore
-    audit(db, user, "update", "stock_transfer", t, f"edited in transit · {len(new_wanted)} صنف")
+        t.items.append(models.StockTransferItem(product_id=pid, quantity=qty, received_quantity=qty if was_completed else Decimal("0")))  # type: ignore
+    audit(db, user, "update", "stock_transfer", t, f"edited {'completed' if was_completed else 'in transit'} · {len(new_wanted)} صنف")
     db.commit()
     db.refresh(t)
     return t
 
 
 @router.get("/{transfer_id}/pdf")
-def transfer_pdf(transfer_id: int, db: Session = Depends(get_db)):
+def transfer_pdf(transfer_id: int, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
     t = _get(db, transfer_id)
     status_label = exports.STATUS_LABEL.get(t.status, t.status)
     doc = {
@@ -667,6 +717,7 @@ def transfer_pdf(transfer_id: int, db: Session = Depends(get_db)):
         "notes": (t.notes or "") + (f" · سبب الرفض: {t.rejection_reason}" if getattr(t, "rejection_reason", None) else ""),
         "signature_lines": ["توقيع المُرسِل", "توقيع المُستلِم"],
     }
+    doc["template"] = doctemplates.resolve_template(db, db.info.get("company_id"), user, "transfer")
     content = exports.build_document_pdf(doc)
     return Response(
         content=content,

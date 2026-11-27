@@ -4,6 +4,7 @@ DELETE /purchase-orders/{id}: المسودة/الملغاة تُحذف مباش�
 الحراس تمنع العكس: مرتجع مسجل · دفعة مسددة · بضاعة مصروفة · أصناف تسلسلية (409).
 """
 from decimal import Decimal
+import io
 import os
 
 import pytest
@@ -11,6 +12,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
+from pypdf import PdfReader
+from openpyxl import load_workbook
 
 from app.database import Base, get_db
 from app.main import app
@@ -315,6 +318,56 @@ def test_repeated_received_po_edits_reverse_only_current_net_entry_and_cost(api)
     assert Decimal(str(product["cost_price"])) == Decimal("20.00")
     assert_books = ok(c.get("/reports/financial/inventory-reconcile"))
     assert Decimal(str(assert_books["difference"])) == 0
+
+
+def test_edit_received_po_keeps_number_updates_preview_pdf_and_duplicate_product_costs(api):
+    c = api
+    w1, _ = make_warehouses(c)
+    sup = ok(c.post("/suppliers", json={"name": "مورد تكرار البنود"}), 201)
+    p1 = ok(c.post("/products", json={"sku": "DUP1", "name": "صنف متكرر أول", "sale_price": "80", "cost_price": "10", "quantity": 0}), 201)
+    p2 = ok(c.post("/products", json={"sku": "DUP2", "name": "صنف مضاف", "sale_price": "80", "cost_price": "12", "quantity": 0}), 201)
+    po = make_draft_po(c, sup["id"], w1["id"], p1["id"], qty=2, cost="10")
+    original_id = po["id"]
+    ok(c.post(f"/purchase-orders/{original_id}/receive"), 200)
+
+    updated = ok(c.put(f"/purchase-orders/{original_id}", json={
+        "supplier_id": sup["id"], "warehouse_id": w1["id"],
+        "items": [
+            {"product_id": p1["id"], "quantity": 3, "unit_cost": "20"},
+            {"product_id": p1["id"], "quantity": 2, "unit_cost": "30"},
+            {"product_id": p2["id"], "quantity": 4, "unit_cost": "12"},
+        ],
+    }))
+    assert updated["id"] == original_id
+    assert updated["status"] == "received"
+    assert [(i["product_id"], Decimal(str(i["quantity"])), Decimal(str(i["unit_cost"]))) for i in updated["items"]] == [
+        (p1["id"], Decimal("3.0"), Decimal("20.00")),
+        (p1["id"], Decimal("2.0"), Decimal("30.00")),
+        (p2["id"], Decimal("4.0"), Decimal("12.00")),
+    ]
+    assert Decimal(str(updated["total_amount"])) == Decimal("191.52")
+    assert Decimal(str(stock_of(c, p1["id"], w1["id"]))) == Decimal("5.0")
+    assert Decimal(str(stock_of(c, p2["id"], w1["id"]))) == Decimal("4.0")
+    p1_after = ok(c.get(f"/products/{p1['id']}"))
+    assert Decimal(str(p1_after["cost_price"])) == Decimal("24.00")
+
+    # قراءة التفاصيل بعد التعديل هي مصدر معاينة الفاتورة، وتبقى بنفس الرقم والبنود الجديدة.
+    preview = ok(c.get(f"/purchase-orders/{original_id}"))
+    assert preview["id"] == original_id
+    assert [i["product_name"] for i in preview["items"]] == ["صنف متكرر أول", "صنف متكرر أول", "صنف مضاف"]
+    pdf = c.get(f"/purchase-orders/{original_id}/pdf")
+    assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF")
+    pdf_text = "\\n".join(page.extract_text() or "" for page in PdfReader(io.BytesIO(pdf.content)).pages)
+    assert str(original_id) in pdf_text
+    xlsx = c.get(f"/purchase-orders/{original_id}/xlsx")
+    assert xlsx.status_code == 200
+    cells = [str(cell) for row in load_workbook(io.BytesIO(xlsx.content), data_only=True).active.iter_rows(values_only=True) for cell in row if cell is not None]
+    assert "صنف متكرر أول" in cells and "صنف مضاف" in cells
+
+    rows = ok(c.get("/general-ledger?limit=500"))
+    descriptions = [row["description"] for row in rows]
+    assert f"Purchase Receipt Reversal PO-{original_id}" in descriptions
+    assert f"Purchase Receipt PO-{original_id} (edited)" in descriptions
 
 
 def test_reverse_received_po_rejected_after_later_stock_movement(api):

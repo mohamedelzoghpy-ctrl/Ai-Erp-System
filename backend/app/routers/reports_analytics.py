@@ -423,8 +423,8 @@ class SavedReportUpdate(BaseModel):
 
 
 _ALLOWED_GROUPS = {
-    "sales": ("day", "month", "customer", "product", "rep"),
-    "purchases": ("day", "month", "supplier"),
+    "sales": ("day", "month", "customer", "product", "rep", "invoice"),
+    "purchases": ("day", "month", "supplier", "invoice"),
     "stock": ("product", "warehouse"),
     "journal": ("account", "month"),
 }
@@ -451,7 +451,11 @@ def _saved_rows(db: Session, source: str, group_by: str, config: dict) -> tuple[
     if source == "sales":
         SO, SI, C, P, R = models.SalesOrder, models.SalesOrderItem, models.Customer, models.Product, models.SalesRep
         cond = (SO.status == "confirmed", SO.updated_at >= start_dt, SO.updated_at < end_dt)
-        if group_by == "product":
+        if group_by == "invoice":
+            key = SO.id
+            q = (db.query(key, func.count(func.distinct(SO.id)))
+                 .add_columns(func.coalesce(func.sum(func.coalesce(SO.total_amount, SO.subtotal, 0)), 0)))
+        elif group_by == "product":
             key = P.name
             q = (db.query(key, func.count(func.distinct(SO.id)))
                  .join(SI, SI.order_id == SO.id).join(P, P.id == SI.product_id)
@@ -471,16 +475,32 @@ def _saved_rows(db: Session, source: str, group_by: str, config: dict) -> tuple[
             q = (db.query(key, func.count(func.distinct(SO.id)))
                  .add_columns(func.coalesce(func.sum(func.coalesce(SO.subtotal, SO.total_amount)), 0)))
         rows = q.filter(*cond).group_by(key).order_by(func.count(func.distinct(SO.id)).desc()).limit(limit).all()
-        headers = {"day": "اليوم", "month": "الشهر", "customer": "العميل", "product": "الصنف", "rep": "المندوب"}[group_by]
-        cols = [headers, "عدد الفواتير"] + (["الكمية", "الإيراد"] if group_by == "product" else ["الإجمالي"])
+        headers = {"day": "اليوم", "month": "الشهر", "customer": "العميل", "product": "الصنف", "rep": "المندوب", "invoice": "رقم الفاتورة"}[group_by]
+        if group_by == "invoice":
+            cols = [headers, "عدد الفواتير", "صافي قيمة الفاتورة"]
+        else:
+            cols = [headers, "عدد الفواتير"] + (["الكمية", "الإيراد"] if group_by == "product" else ["الإجمالي"])
         data = [[("text", str(r[0])), ("int", int(r[1]))] + (
-            [("money", _q(r[2])), ("money", _q(r[3]))] if group_by == "product" else [("money", _q(r[2]))]
+            [("money", _q(r[2])), ("money", _q(r[3]))] if group_by == "product"
+            else [("money", _q(r[2]))]
         ) for r in rows]
+        if group_by == "invoice":
+            data = [[("text", f"SO-{r[0]}"), ("int", int(r[1])), ("money", _q(r[2]))] for r in rows]
         return cols, data
 
     if source == "purchases":
         PO, SU = models.PurchaseOrder, models.Supplier
         cond = (PO.status == "received", PO.updated_at >= start_dt, PO.updated_at < end_dt)
+        if group_by == "invoice":
+            rows = (
+                db.query(PO.id, func.count(func.distinct(PO.id)), func.coalesce(func.sum(PO.total_amount), 0))
+                .filter(*cond).group_by(PO.id)
+                .order_by(func.sum(PO.total_amount).desc()).limit(limit).all()
+            )
+            return (
+                ["رقم الفاتورة", "عدد الفواتير", "صافي قيمة الفاتورة"],
+                [[("text", f"PO-{r[0]}"), ("int", int(r[1])), ("money", _q(r[2]))] for r in rows],
+            )
         key = {"day": func.date(PO.updated_at),
                "month": _month_expr(PO.updated_at, db),
                "supplier": SU.name}

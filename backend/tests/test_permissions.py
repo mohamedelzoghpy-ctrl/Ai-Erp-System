@@ -1,5 +1,7 @@
 """اختبارات نظام الصلاحيات: تغطية OpenAPI الكاملة + سيناريوهات القسم/الفرد."""
 
+from decimal import Decimal
+
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -56,6 +58,24 @@ def test_rule_codes_exist_in_catalog():
     for rule in ROUTE_RULES:
         for code in rule.perms:
             assert code in ALL_PERMISSIONS, f"كود غير معروف في قاعدة {rule.method} {rule.pattern}: {code}"
+
+
+def test_sales_return_update_has_distinct_permission():
+    rule = match_rule("PUT", "/sales-returns/42")
+    assert rule is not None
+    assert "sales.return.update" in rule.perms
+    assert "sales.return.create" not in rule.perms
+
+
+def test_posting_actions_require_post_permission():
+    journal = match_rule("POST", "/journal-entries/42/approve")
+    sales = match_rule("POST", "/sales-orders/42/confirm")
+    purchase = match_rule("POST", "/purchase-orders/42/receive")
+    close = match_rule("POST", "/production-orders/42/close")
+    assert journal is not None and journal.perms_all == ("accounting.journal.approve", "accounting.journal.post")
+    assert sales is not None and sales.perms_all == ("sales.order.confirm", "sales.order.post")
+    assert purchase is not None and purchase.perms_all == ("purchasing.order.receive", "purchasing.order.post")
+    assert close is not None and close.perms_all == ("manufacturing.order.close", "manufacturing.order.post")
 
 
 # ---------- 2) سيناريوهات القسم + الفرد ----------
@@ -221,14 +241,171 @@ def test_individual_grant_above_no_section(client, admin_token):
     assert client.get("/auth/users", headers=_auth(staff)).status_code == 200
 
 
+def test_role_assignment_requires_separate_permission(client, admin_token):
+    actor_id = _create_staff(client, admin_token, "role-actor")
+    target_id = _create_staff(client, admin_token, "role-target")
+    actor_token = _staff_token(client, "role-actor")
+
+    grant = client.put(
+        f"/auth/users/{actor_id}/overrides",
+        json={"overrides": [{"permission_code": "admin.user.update", "effect": "grant", "reason": "اختبار التعديل"}]},
+        headers=_auth(admin_token),
+    )
+    assert grant.status_code == 200
+
+    actor_token = _staff_token(client, "role-actor")
+    denied = client.patch(
+        f"/auth/users/{target_id}",
+        json={"role": "admin"},
+        headers=_auth(actor_token),
+    )
+    assert denied.status_code == 403
+
+    grant_role = client.put(
+        f"/auth/users/{actor_id}/overrides",
+        json={"overrides": [
+            {"permission_code": "admin.user.update", "effect": "grant", "reason": "اختبار التعديل"},
+            {"permission_code": "admin.user.role_manage", "effect": "grant", "reason": "اختبار الأدوار"},
+        ]},
+        headers=_auth(admin_token),
+    )
+    assert grant_role.status_code == 200
+
+    actor_token = _staff_token(client, "role-actor")
+    allowed = client.patch(
+        f"/auth/users/{target_id}",
+        json={"role": "manager"},
+        headers=_auth(actor_token),
+    )
+    assert allowed.status_code == 200
+
+    self_change = client.patch(
+        f"/auth/users/{actor_id}",
+        json={"role": "admin"},
+        headers=_auth(actor_token),
+    )
+    assert self_change.status_code == 409
+
+
 def test_me_returns_effective_permissions(client, admin_token):
     me = client.get("/auth/me", headers=_auth(admin_token))
     assert me.status_code == 200
     assert me.json()["permissions"] == ["*"]
 
-    uid = _create_staff(client, admin_token, "mesect")
+    _create_staff(client, admin_token, "mesect")
     staff_me = client.get("/auth/me", headers=_auth(_staff_token(client, "mesect")))
     assert set(staff_me.json()["permissions"]) == {"hr.me.use", "sales.rep.mobile", "sales.customer.rep_mobile_balance"}
+
+
+def test_sensitive_financial_fields_are_masked(client, admin_token):
+    employee = client.post(
+        "/hr/employees",
+        json={"full_name": "موظف راتب حساس", "basic_salary": "12345", "bank_account": "EG123456"},
+        headers=_auth(admin_token),
+    )
+    assert employee.status_code == 201, employee.text
+    employee_id = employee.json()["id"]
+
+    warehouse = client.post(
+        "/warehouses",
+        json={"name": "مخزن اختبار الحساسية", "code": "MASK-WH"},
+        headers=_auth(admin_token),
+    )
+    assert warehouse.status_code == 201, warehouse.text
+    product = client.post(
+        "/products",
+        json={"sku": "MASK-COST", "name": "صنف التكلفة الحساسة", "sale_price": "100", "cost_price": "75", "quantity": 10},
+        headers=_auth(admin_token),
+    )
+    assert product.status_code == 201, product.text
+    product_id = product.json()["id"]
+
+    staff_id = _create_staff(client, admin_token, "financial-reader")
+    staff_token = _staff_token(client, "financial-reader")
+    grant = client.put(
+        f"/auth/users/{staff_id}/overrides",
+        json={"overrides": [
+            {"permission_code": "hr.employee.view", "effect": "grant", "reason": "عرض الموظفين"},
+            {"permission_code": "inventory.product.view", "effect": "grant", "reason": "عرض الأصناف"},
+        ]},
+        headers=_auth(admin_token),
+    )
+    assert grant.status_code == 200
+    staff_token = _staff_token(client, "financial-reader")
+
+    employee_row = client.get(f"/hr/employees/{employee_id}", headers=_auth(staff_token))
+    assert employee_row.status_code == 200
+    assert employee_row.json()["basic_salary"] is None
+    assert employee_row.json()["bank_account"] is None
+
+    product_row = client.get(f"/products/{product_id}", headers=_auth(staff_token))
+    assert product_row.status_code == 200
+    assert product_row.json()["cost_price"] is None
+
+    grant_sensitive = client.put(
+        f"/auth/users/{staff_id}/overrides",
+        json={"overrides": [
+            {"permission_code": "hr.employee.view", "effect": "grant", "reason": "عرض الموظفين"},
+            {"permission_code": "hr.employee.salary_view", "effect": "grant", "reason": "عرض الراتب"},
+            {"permission_code": "hr.employee.bank_view", "effect": "grant", "reason": "عرض البنك"},
+            {"permission_code": "inventory.product.view", "effect": "grant", "reason": "عرض الأصناف"},
+            {"permission_code": "inventory.product.cost_view", "effect": "grant", "reason": "عرض التكلفة"},
+        ]},
+        headers=_auth(admin_token),
+    )
+    assert grant_sensitive.status_code == 200
+    staff_token = _staff_token(client, "financial-reader")
+
+    employee_row = client.get(f"/hr/employees/{employee_id}", headers=_auth(staff_token))
+    assert employee_row.status_code == 200
+    assert Decimal(str(employee_row.json()["basic_salary"])) == Decimal("12345")
+    assert employee_row.json()["bank_account"] == "EG123456"
+
+    product_row = client.get(f"/products/{product_id}", headers=_auth(staff_token))
+    assert product_row.status_code == 200
+    assert Decimal(str(product_row.json()["cost_price"])) == Decimal("75")
+
+
+def test_accounting_read_only_blocks_writes_even_for_manager(client, admin_token):
+    created = client.post(
+        "/auth/users",
+        json={
+            "username": "audit-reader",
+            "password": "staff-password-123",
+            "role": "manager",
+            "accounting_read_only": True,
+        },
+        headers=_auth(admin_token),
+    )
+    assert created.status_code == 201, created.text
+    user_id = created.json()["id"]
+    assert created.json()["accounting_read_only"] is True
+
+    token = _staff_token(client, "audit-reader")
+    headers = _auth(token)
+    assert client.get("/auth/me", headers=headers).json()["accounting_read_only"] is True
+    assert client.get("/chart-of-accounts", headers=headers).status_code == 200
+    assert client.get("/audit-logs", headers=headers).status_code == 200
+    assert client.get("/customers", headers=headers).status_code == 200
+    assert client.put("/chart-of-accounts/1", json={}, headers=headers).status_code == 403
+    assert client.post("/journal-entries/42/approve", headers=headers).status_code == 403
+    assert client.patch(
+        f"/auth/users/{user_id}",
+        json={"accounting_read_only": False},
+        headers=headers,
+    ).status_code == 409
+
+    listed = client.get("/auth/users", headers=_auth(admin_token))
+    assert listed.status_code == 200
+    assert next(user for user in listed.json() if user["id"] == user_id)["accounting_read_only"] is True
+
+    updated = client.patch(
+        f"/auth/users/{user_id}",
+        json={"accounting_read_only": False},
+        headers=_auth(admin_token),
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["accounting_read_only"] is False
 
 
 def test_manager_bypasses_everything(client, admin_token):

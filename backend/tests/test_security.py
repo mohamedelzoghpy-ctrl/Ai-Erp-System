@@ -60,7 +60,7 @@ def test_access_token_expires_after_configured_minutes(monkeypatch):
 def test_access_token_rejects_tampered_signature():
     import jwt
 
-    tampered = jwt.encode({"sub": "99", "exp": 9999999999}, "wrong-secret", algorithm="HS256")
+    tampered = jwt.encode({"sub": "99", "exp": 9999999999}, "wrong-secret-that-is-at-least-32-bytes", algorithm="HS256")
     assert decode_access_token(tampered) is None
 
 

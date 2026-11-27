@@ -13,7 +13,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Dict, Iterable, List, Optional, Tuple
 
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from . import models, schemas
@@ -31,13 +31,24 @@ def _dec(value) -> Decimal:
 def _credits(db: Session, kind: str, ids: Optional[Iterable[int]] = None) -> Dict[int, Decimal]:
     """Net value of returns per party: gross effect (total − discount share + tax, matching the
     credit-note JE) minus the cash handed back at the time.
-    It lowers the balance exactly like a payment does, so it is counted with the payments everywhere."""
+    It lowers the balance exactly like a payment does, so it is counted with the payments everywhere.
+
+    المرتجع المرتبط بأمر **ملغى** لا يُحتسب: الإلغاء أسقط أصل الفاتورة من المديونية أصلًا،
+    فإضافة إشعارها الدائن كانت تُنشئ رصيدًا دائنًا مضاعفًا للعميل (تدقيق 2026-11-22).
+    المرتجعات المستقلة (بلا أمر) تبقى محتسبة كما هي."""
     ret = models.SalesReturn if kind == "customer" else models.PurchaseReturn
     col = ret.customer_id if kind == "customer" else ret.supplier_id
-    q = db.query(
-        col,
-        func.sum(ret.total_amount - ret.discount_share + ret.tax_amount - ret.refund_amount),
-    ).group_by(col)
+    order_model = models.SalesOrder if kind == "customer" else models.PurchaseOrder
+    done_status = "confirmed" if kind == "customer" else "received"
+    q = (
+        db.query(
+            col,
+            func.sum(ret.total_amount - ret.discount_share + ret.tax_amount - ret.refund_amount),
+        )
+        .outerjoin(order_model, ret.order_id == order_model.id)
+        .filter(or_(ret.order_id.is_(None), order_model.status == done_status))
+        .group_by(col)
+    )
     if ids is not None:
         q = q.filter(col.in_(list(ids) or [0]))
     return {pid: _dec(v) for pid, v in q.all()}
@@ -132,7 +143,12 @@ def build_statement(
     pays = db.query(models.Payment).filter(pay_party == party_id, models.Payment.status == "posted").all()
     pay_type, pay_prefix, pay_word = ("receipt", "RC", "سند قبض") if kind == "customer" else ("payment", "PY", "سند دفع")
     ret_prefix = "SR" if kind == "customer" else "PR"
+    # مرتجع أمر ملغى لا يظهر في كشف العميل: أصل الفاتورة سقط أصلًا، فإظهار إشعارها الدائن
+    # يعطي رصيدًا دائنًا وهميًا (نفس قاعدة _credits المستخدمة في party_balances/order_settlements)
+    committed_ids = {oid for (oid,) in db.query(order_model.id).filter(order_model.status == order_status)}
     for r in db.query(ret_model).filter(ret_party == party_id).all():
+        if r.order_id is not None and r.order_id not in committed_ids:
+            continue
         _return_entries(entries, r, f"{label}_return", ret_prefix)
     for p in pays:
         detail = " · ".join(x for x in (METHOD_LABEL.get(p.method, p.method), p.reference) if x)  # type: ignore

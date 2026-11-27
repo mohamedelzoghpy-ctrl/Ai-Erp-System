@@ -34,9 +34,11 @@ CATALOG: Dict[str, dict] = {
             "order": ("أوامر البيع", [
                 ("view", "عرض أوامر البيع", False, False),
                 ("create", "إنشاء أمر بيع", False, False),
+                ("update", "تعديل أمر بيع", False, False),
                 ("price_increase", "تعديل سعر البيع (زيادة فقط)", False, False),
                 ("credit_exceed", "تجاوز حد العميل الائتماني", False, False),
                 ("confirm", "تأكيد أمر بيع", False, False),
+                ("post", "ترحيل فاتورة البيع وتحديث المخزون", True, False),
                 ("reserve", "حجز مخزون أمر بيع", False, False),
                 ("cancel", "إلغاء أمر بيع", False, False),
                 ("pdf", "طباعة أمر البيع PDF", False, False),
@@ -54,6 +56,8 @@ CATALOG: Dict[str, dict] = {
             "return": ("مرتجعات البيع", [
                 ("view", "عرض مرتجعات البيع", False, False),
                 ("create", "إنشاء مرتجع بيع", False, False),
+                ("update", "تعديل مرتجع بيع", False, False),
+                ("delete", "حذف مرتجع بيع", True, False),
                 ("pdf", "طباعة مرتجع بيع", False, False),
             ]),
             "customer": ("العملاء", [
@@ -92,6 +96,7 @@ CATALOG: Dict[str, dict] = {
                 ("delete", "حذف أمر شراء", False, False),
                 ("cancel", "إلغاء أمر شراء", False, False),
                 ("receive", "استلام أمر شراء", False, False),
+                ("post", "ترحيل فاتورة/أمر شراء وتحديث المخزون والتكلفة", True, False),
                 ("over_receive", "استلام أكثر من الكمية المطلوبة", True, False),
                 ("pdf", "طباعة أمر الشراء", False, False),
                 ("export", "تصدير أوامر الشراء", False, False),
@@ -233,7 +238,9 @@ CATALOG: Dict[str, dict] = {
                 ("create", "إنشاء قيد", False, False),
                 ("update", "تعديل قيد", False, False),
                 ("delete", "حذف قيد", True, False),
-                ("approve", "اعتماد/رفض القيود المعلّقة", False, False),
+                ("approve", "اعتماد وترحيل القيود المعلّقة", False, False),
+                ("reject", "رفض القيود المعلّقة", False, False),
+                ("post", "ترحيل القيد واعتماد أثره المحاسبي", True, False),
             ]),
             "ledger": ("دفتر الأستاذ", [
                 ("view", "دفتر الأستاذ العام", False, False),
@@ -331,6 +338,7 @@ CATALOG: Dict[str, dict] = {
                 ("cancel", "إلغاء أمر", False, False),
                 ("cancel_running", "إلغاء أمر جارٍ", True, False),
                 ("close", "إغلاق أمر", False, False),
+                ("post", "ترحيل إغلاق أمر التصنيع وتكلفته", True, False),
                 ("costs", "إضافة تكاليف أمر", False, False),
                 ("costs_delete", "حذف تكلفة أمر", False, False),
                 ("children", "عرض أوامر الأبناء", False, False),
@@ -472,6 +480,7 @@ CATALOG: Dict[str, dict] = {
             ]),
             "payslip": ("قسائم الرواتب", [
                 ("view", "عرض القسائم", False, False),
+                ("bank_view", "عرض حساب بنك الموظف في القسائم وWPS", False, True),
             ]),
             "advance": ("السلف", [
                 ("view", "عرض السلف", False, False),
@@ -534,6 +543,7 @@ CATALOG: Dict[str, dict] = {
                 ("view", "عرض المستخدمين", False, False),
                 ("create", "إضافة مستخدم", False, False),
                 ("update", "تعديل مستخدم", False, False),
+                ("role_manage", "تعيين وتغيير أدوار المستخدمين", True, False),
                 ("delete", "حذف مستخدم", False, False),
                 ("activity", "عرض نشاط مستخدم", False, False),
                 ("permissions_manage", "إدارة الصلاحيات والأقسام", False, False),
@@ -560,6 +570,14 @@ CATALOG: Dict[str, dict] = {
             ]),
             "audit": ("سجل التدقيق", [
                 ("view", "عرض سجل التدقيق", False, False),
+            ]),
+            "doctemplates": ("نماذج المستندات", [
+                ("view", "عرض النماذج ومعاينتها", False, False),
+                ("manage", "إنشاء وتعديل النماذج وربطها بالمستخدمين", False, False),
+            ]),
+            "errors": ("سجل الأخطاء", [
+                ("view", "عرض الأخطاء وتشخيصها", False, False),
+                ("manage", "مسح السجل وإدارة الاحتفاظ", True, False),
             ]),
             "dataio": ("استيراد وتصدير البيانات", [
                 ("history", "عرض سجل العمليات", False, False),

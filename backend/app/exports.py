@@ -196,10 +196,10 @@ def build_shift_pdf(shift: Dict[str, Any]) -> bytes:
     """Shift closing report (A4): cash reconciliation plus signature lines."""
     pdf = _Pdf(f"تقرير وردية {shift['id']}")
     c = pdf.c
-    # ---- ترويسة موحّدة في الوسط (مطابقة باقي المستندات)
+    # ---- ترويسة موحّدة في الوسط (مطابقة باقي المستندات) — سطر الرقم بنفس المسافة المريحة (2026-11-20)
     _mixed_line(c, pdf, PAGE_W / 2, pdf.y - 24, "تقرير إغلاق وردية", size=20, font="Amiri-Bold")
-    _mixed_line(c, pdf, PAGE_W / 2, pdf.y - 42, f"رقم الوردية: {shift['id']}", size=10.5, color=MUTED)
-    pdf.y -= 52
+    _mixed_line(c, pdf, PAGE_W / 2, pdf.y - 50, f"رقم الوردية: {shift['id']}", size=10.5, color=MUTED)
+    pdf.y -= 60
     pdf.rule(pdf.y)
     pdf.y -= 24
     closed = shift["closed_at"] is not None
@@ -387,12 +387,33 @@ def _render_invoice_pdf(doc: Dict[str, Any]) -> bytes:
     pdf = _Pdf(f"{doc['screen_title']} {doc.get('number') or ''}".strip())
     c = pdf.c
 
+    # ---- نموذج المستند (إن وُجد): الشكل الجاهز + إعدادات الهوية — بلا نموذج = الكلاسيكي المدمج
+    tpl = doc.get("template") if isinstance(doc.get("template"), dict) else {}
+    layout = tpl.get("layout", "classic")
+    tpl_accent = tpl.get("accent")
+    tpl_accent_c = colors.HexColor(tpl_accent) if _is_valid_hex(tpl_accent) else ACCENT
+    accent_tint = _tint(tpl_accent_c, 0.85)  # خلفية فاتحة من لون الهوية
+    title_size = {"classic": 20, "modern": 22, "compact": 15}[layout if layout in ("classic", "modern", "compact") else "classic"]
+    row_size, row_lead, row_min_h = {"classic": (10.5, 14, 26), "modern": (10.5, 14, 26), "compact": (9.5, 12, 20)}[layout if layout in ("classic", "modern", "compact") else "classic"]
+    head_note = tpl.get("header_note")
+    foot_note = tpl.get("footer_note")
+
     # ---- ترويسة في الوسط (مطابقة quotation-editor-head على الشاشة)
     # النص العربي والأرقام يُرسمان منفصلين كي لا يقلب bidi مجموعات الأرقام (نمط التذييل)
-    _mixed_line(c, pdf, PAGE_W / 2, pdf.y - 24, doc["screen_title"], doc.get("title_number") or "", size=20, font="Amiri-Bold")
-    _mixed_line(c, pdf, PAGE_W / 2, pdf.y - 42, doc.get("number_line_rtl") or "", doc.get("number_line_ltr") or "", size=10.5, color=MUTED)
-    _mixed_line(c, pdf, PAGE_W / 2, pdf.y - 57, "التاريخ:", fmt_dt(doc["date"]), size=10.5, color=MUTED)
-    pdf.y -= 70
+    if layout == "modern":
+        # شريط هوية علوي بلون النموذج
+        c.setFillColor(accent_tint)
+        c.rect(0, PAGE_H - 8, PAGE_W, 8, stroke=0, fill=1)
+        c.rect(LEFT, pdf.y - 34, CONTENT_W, 34, stroke=0, fill=1)
+    _mixed_line(c, pdf, PAGE_W / 2, pdf.y - 24, doc["screen_title"], doc.get("title_number") or "", size=title_size, font="Amiri-Bold", color=(tpl_accent_c if layout == "modern" else INK))
+    # سطر الرقم يبعد 8 نقاط إضافية عن العنوان (ملاحظة 2026-11-20: المسافة كانت ضيقة في المعاينة والمطبوع)
+    _mixed_line(c, pdf, PAGE_W / 2, pdf.y - 50, doc.get("number_line_rtl") or "", doc.get("number_line_ltr") or "", size=10.5 if layout != "compact" else 9.5, color=MUTED)
+    _mixed_line(c, pdf, PAGE_W / 2, pdf.y - 66, "التاريخ:", fmt_dt(doc["date"]), size=10.5 if layout != "compact" else 9.5, color=MUTED)
+    if head_note:
+        _mixed_line(c, pdf, PAGE_W / 2, pdf.y - 82, head_note, "", size=9.5, color=MUTED)
+        pdf.y -= 88
+    else:
+        pdf.y -= 80
 
     # ---- حقول منظومة الضرائب (عند الإرسال): UUID + Long ID + QR للتحقق — متطلب على فاتورة البيع المرسلة
     if doc.get("eta_uuid"):
@@ -449,21 +470,21 @@ def _render_invoice_pdf(doc: Dict[str, Any]) -> bytes:
         return spans
 
     def table_header() -> None:
-        h = 24
-        c.setFillColor(HEAD_BG)
+        h = 24 if layout != "compact" else 20
+        c.setFillColor(accent_tint if layout in ("modern", "compact") else HEAD_BG)
         c.rect(LEFT, pdf.y - h, CONTENT_W, h, stroke=0, fill=1)
         for (name, _, _), (x0, x1) in zip(cols, col_spans()):
-            pdf.text((x0 + x1) / 2, pdf.y - 16, name, font="Amiri-Bold", size=10.5, align="c", color=MUTED)  # type: ignore
+            pdf.text((x0 + x1) / 2, pdf.y - 16 if layout != "compact" else pdf.y - 14, name, font="Amiri-Bold", size=10.5 if layout != "compact" else 9.5, align="c", color=MUTED)  # type: ignore
         pdf.y -= h
 
     table_header()
-    font, size, lead = "Amiri", 10.5, 14
+    font, size, lead = "Amiri", row_size, row_lead
     name_ci = int(doc.get("name_col", 0))  # عمود اسم الصنف الملفوف (الافتراضي أول عمود)
     for row in doc["rows"]:
         cells = row["cells"]
         name_w = cols[name_ci][1] - 2 * pad
         name_lines = pdf.wrap(row["name"], font, size, name_w)
-        row_h = max(26, len(name_lines) * lead + 10)
+        row_h = max(row_min_h, len(name_lines) * lead + 10)
         pdf.ensure(row_h + 4, on_new_page=table_header)
         base = pdf.y - 17
         for ci, ((_, _, align), (x0, x1)) in enumerate(zip(cols, col_spans())):
@@ -491,7 +512,7 @@ def _render_invoice_pdf(doc: Dict[str, Any]) -> bytes:
         for i, (label, value, accent) in enumerate(blocks):
             cx = RIGHT - bw / 2 - i * (bw + gap)
             pdf.text(cx, top - 16, label, size=9.5, color=MUTED, align="c")
-            pdf.text(cx, top - 38, f"{fmt_money(value)} {CURRENCY}", font="Amiri-Bold", size=15, align="c", color=ACCENT if accent else INK)  # type: ignore
+            pdf.text(cx, top - 38, f"{fmt_money(value)} {CURRENCY}", font="Amiri-Bold", size=15, align="c", color=(tpl_accent_c if (accent or layout == "modern") else INK))  # type: ignore
         pdf.y -= card_h + 12
 
     if doc.get("payment_line"):
@@ -504,10 +525,13 @@ def _render_invoice_pdf(doc: Dict[str, Any]) -> bytes:
         pdf.y -= 18
 
     # ---- ملاحظات في صندوق كحقل الشاشة
+    # تنسيق المسافات (ملاحظة 2026-11-20): فجوة مريحة بين السطر السابق والتسمية،
+    # وبين التسمية والصندوق، وبعد الصندوق — كانت محشورة (6 نقاط من كل جهة)
     if doc.get("notes"):
-        pdf.ensure(56)
+        pdf.ensure(90)
+        pdf.y -= 14
         pdf.text(RIGHT, pdf.y, "ملاحظات:", size=9.5, color=MUTED)
-        pdf.y -= 6
+        pdf.y -= 12
         note_lines = pdf.wrap(doc["notes"], "Amiri", 10.5, CONTENT_W - 20)
         h = max(32, len(note_lines) * 14 + 12)
         c.setStrokeColor(RULE)
@@ -517,10 +541,15 @@ def _render_invoice_pdf(doc: Dict[str, Any]) -> bytes:
         for ln in note_lines:
             pdf.text(RIGHT - 10, ly, ln, size=10.5)  # type: ignore
             ly -= 14
-        pdf.y -= h + 8
+        pdf.y -= h + 14
 
-    # ---- خطوط توقيع (سندات الحركة المادية كالتحويلات)
-    sigs = doc.get("signature_lines") or []
+    # ---- خطوط توقيع: المستند يمررها (التحويل) أو النموذج يفرضها/يخفيها
+    sigs = list(doc.get("signature_lines") or [])
+    show_sig = tpl.get("show_signature")
+    if show_sig is True and not sigs:
+        sigs = ["المستلم", "المسلّم"]
+    if show_sig is False:
+        sigs = []
     if sigs:
         pdf.ensure(64)
         pdf.y -= 42
@@ -530,9 +559,27 @@ def _render_invoice_pdf(doc: Dict[str, Any]) -> bytes:
             x_end = RIGHT - i * slot
             c.setStrokeColor(RULE)
             c.line(x_end - slot + 40, pdf.y, x_end, pdf.y)
-            pdf.text(x_end, pdf.y - 16, label, size=10.5, color=MUTED)  # type: ignore
+            pdf.text(x_end, pdf.y - 16, label, size=10.5 if layout != "compact" else 9.5, color=MUTED)  # type: ignore
+
+    if foot_note:
+        pdf.ensure(20)
+        pdf.text(PAGE_W / 2, pdf.y - 4, foot_note, size=9.5, align="c", color=MUTED)
 
     return pdf.finish()
+
+
+def _is_valid_hex(value: Any) -> bool:
+    v = str(value or "").strip()
+    return len(v) == 7 and v.startswith("#") and all(ch in "0123456789abcdefABCDEF" for ch in v[1:])
+
+
+def _tint(color, factor: float):
+    """مزج لون نحو الأبيض (خلفيات فاتحة من لون الهوية)."""
+    return colors.Color(
+        red=color.red + (1 - color.red) * factor,
+        green=color.green + (1 - color.green) * factor,
+        blue=color.blue + (1 - color.blue) * factor,
+    )
 
 
 def build_document_pdf(doc: Dict[str, Any]) -> bytes:

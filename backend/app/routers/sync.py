@@ -46,7 +46,7 @@ def bootstrap(
             since_dt = datetime.fromisoformat(since)
         except ValueError:
             from fastapi import HTTPException, status
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "since يجب أن يكون ISO datetime صالحاً")
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "since يجب أن يكون ISO datetime صالحاً")
 
     # المنتجات النشطة (دلتا أو كاملة) — بدون التكلفة (حقل حساس مُقنَّع لأقل من مدير)
     pq = db.query(models.Product).filter(

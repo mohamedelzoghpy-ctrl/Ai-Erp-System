@@ -119,7 +119,7 @@ def assign_shift(payload: schemas.HrShiftAssignmentSet, db: Session = Depends(ge
     if payload.shift_id is not None:
         shift = db.get(models.HrShift, payload.shift_id)
         if shift is None or shift.company_id != company_id or not shift.is_active:  # type: ignore[union-attr]
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "الوردية غير موجودة أو غير مفعلة في هذه الشركة")
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "الوردية غير موجودة أو غير مفعلة في هذه الشركة")
         row = models.HrShiftAssignment(company_id=company_id, employee_id=emp.id, shift_id=shift.id, created_by=user.id)
         db.add(row)
         created.append(row)
@@ -165,11 +165,11 @@ def create_attendance(payload: schemas.HrAttendanceCreate, db: Session = Depends
     company_id = db.info["company_id"]
     emp = db.get(models.HrEmployee, payload.employee_id)
     if emp is None or emp.company_id != company_id:  # type: ignore[union-attr]
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "الموظف غير موجود في هذه الشركة")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "الموظف غير موجود في هذه الشركة")
     if payload.status in ("present", "late") and not payload.check_in:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "الحضور يتطلب وقت دخول — أو سجّل الحالة «غياب»")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "الحضور يتطلب وقت دخول — أو سجّل الحالة «غياب»")
     if payload.check_in and payload.check_out and payload.check_out < payload.check_in:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "وقت الخروج يجب أن يكون بعد الدخول (للورديات الليلية استخدم وردية بعبور منتصف الليل)")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "وقت الخروج يجب أن يكون بعد الدخول (للورديات الليلية استخدم وردية بعبور منتصف الليل)")
     if db.query(models.HrAttendance).filter(
         models.HrAttendance.company_id == company_id,
         models.HrAttendance.employee_id == payload.employee_id,

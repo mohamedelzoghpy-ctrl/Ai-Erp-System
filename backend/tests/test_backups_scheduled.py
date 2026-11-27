@@ -1,4 +1,4 @@
-"""النسخ الاحتياطية المجدولة (JSON تلقائية كل ساعة) + عرض نسخ SQL في القائمة."""
+"""النسخ الاحتياطية المجدولة (JSON تلقائية كل ساعتين) + عرض نسخ SQL في القائمة."""
 import gzip
 import json
 
@@ -43,37 +43,32 @@ def ok(resp, code=200):
     return resp.json() if resp.content else None
 
 
-def test_scheduled_json_backup_with_24h_retention(env):
+def test_scheduled_json_backup_with_ten_backup_retention(env):
     client, factory, tmp_path = env
     from app.routers.backups import run_scheduled_json_backup
 
     # نسخة يدوية من الواجهة — لا يجب أن تمسها التلقائية
-    manual = ok(client.post("/admin/backups"), 201)
+    ok(client.post("/admin/backups"), 201)
 
     r1 = run_scheduled_json_backup()
     assert r1["ok"] is True and r1["name"].startswith("auto-json-")
-    r2 = run_scheduled_json_backup()
-    r3 = run_scheduled_json_backup()
+    for _ in range(9):
+        run_scheduled_json_backup()
 
     rows = ok(client.get("/admin/backups"))
     autos = [r for r in rows if r["type"] == "json_auto"]
     manuals = [r for r in rows if r["type"] == "json_manual"]
-    assert len(autos) == 3  # الاحتفاظ بيوم كامل — الحديثة كلها تبقى (بالوقت لا بالعدد)
+    assert len(autos) == 10
     assert len(manuals) == 1  # اليدوية لا تمس
     # كل التلقائية قابلة للاستعادة
     assert all(r["restorable"] for r in autos)
 
-    # نسخة عمرها يومان → تُحذف عند التشغيل التالي (تنظيف بالوقت)
-    import os as _os
-    import time as _time
-    old_file = tmp_path / r1["name"]
-    two_days_ago = _time.time() - 2 * 24 * 3600
-    _os.utime(old_file, (two_days_ago, two_days_ago))
-    r4 = run_scheduled_json_backup()
-    assert r4["removed"] == 1
+    # تشغيل إضافي يحذف الأقدم ويحافظ على عدد 10
+    r12 = run_scheduled_json_backup()
+    assert r12["ok"] is True
     rows = ok(client.get("/admin/backups"))
     autos = [r for r in rows if r["type"] == "json_auto"]
-    assert len(autos) == 3  # حُذفت القديمة وبقيت الحديثة ثلاثًا
+    assert len(autos) == 10
     assert r1["name"] not in {r["name"] for r in autos}
 
 
@@ -143,6 +138,20 @@ def test_scheduled_run_deletes_its_own_corrupt_output(env):
     # الملف التالف حُذف
     autos = list(tmp_path.glob("auto-json-*.json.gz"))
     assert autos == []
+
+
+def test_restore_replaces_test_database_with_backup_snapshot(env):
+    client, factory, tmp_path = env
+    original = ok(client.post("/customers", json={"name": "Snapshot customer"}), 201)
+    backup = ok(client.post("/admin/backups"), 201)
+    later = ok(client.post("/customers", json={"name": "Post-backup customer"}), 201)
+    assert original["id"] != later["id"]
+
+    restored = ok(client.post(f"/admin/backups/{backup['name']}/restore", json={"confirm": "استعادة"}))
+    assert restored["restored"] is True
+    names = {row["name"] for row in ok(client.get("/customers"))}
+    assert "Snapshot customer" in names
+    assert "Post-backup customer" not in names
 
 
 def test_restore_of_corrupt_json_returns_422_not_500(env):

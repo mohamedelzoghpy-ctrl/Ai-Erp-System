@@ -20,6 +20,11 @@ PUBLIC_ENDPOINTS: Set[Tuple[str, str]] = {
     ("POST", "/auth/setup"),
     ("GET", "/health"),
     ("GET", "/"),
+    # نقطة استقبال أخطاء الواجهة/التطبيق — عامة لأن الخطأ قد يقع قبل الدخول
+    # (حقول مقطوعة ومصدر محدود القيم في الـ router نفسه)
+    ("POST", "/error-logs/client"),
+    # حل نموذج الطباعة للمستخدم الحالي — مصادقة فقط (كل من يطبع يحتاجه)
+    ("GET", "/doc-templates/resolve"),
 }
 
 #: مسارات تتطلب مستخدماً مسجلاً فقط (بلا صلاحية إضافية) — خدمة المستخدم لنفسه.
@@ -47,6 +52,7 @@ class RouteRule:
     method: str
     pattern: str
     perms: Tuple[str, ...] = ()
+    perms_all: Tuple[str, ...] = ()
     regex: object = dc_field(default=None, compare=False)
 
     def __post_init__(self):
@@ -82,6 +88,13 @@ def _rule(method: str, pattern: str, *perms: str) -> RouteRule:
     return RouteRule(method=method.upper(), pattern=pattern, perms=tuple(perms))
 
 
+def _rule_all(method: str, pattern: str, *perms: str) -> RouteRule:
+    unknown = [p for p in perms if p not in KNOWN_CODES]
+    if unknown:
+        raise ValueError(f"Unknown permission codes in route rule: {unknown}")
+    return RouteRule(method=method.upper(), pattern=pattern, perms_all=tuple(perms))
+
+
 ROUTE_RULES: List[RouteRule] = [
     # ---------- المستخدمون (auth/users) ----------
     _rule("GET", "/auth/users", "admin.user.view"),
@@ -94,6 +107,24 @@ ROUTE_RULES: List[RouteRule] = [
     _rule("PUT", "/auth/users/{user_id}/section", PERM_MANAGE),
     # ---------- سجل التدقيق ----------
     _rule("GET", "/audit-logs", "admin.audit.view"),
+    # ---------- سجل الأخطاء ----------
+    _rule("GET", "/error-logs", "admin.errors.view"),
+    _rule("GET", "/error-logs/summary", "admin.errors.view"),
+    _rule("GET", "/error-logs/{error_id}", "admin.errors.view"),
+    _rule("DELETE", "/error-logs", "admin.errors.manage"),
+    # الإصلاح الذاتي: الكتالوج بصراحة view، والتنفيذ فعل manage صريح
+    _rule("GET", "/error-logs/remediate/catalog", "admin.errors.view"),
+    _rule("POST", "/error-logs/remediate", "admin.errors.manage"),
+    # ---------- نماذج المستندات ----------
+    _rule("GET", "/doc-templates", "admin.doctemplates.view"),
+    _rule("GET", "/doc-templates/types", "admin.doctemplates.view"),
+    _rule("GET", "/doc-templates/assignments", "admin.doctemplates.view"),
+    _rule("GET", "/doc-templates/preview", "admin.doctemplates.view"),
+    _rule("POST", "/doc-templates", "admin.doctemplates.manage"),
+    _rule("PATCH", "/doc-templates/{template_id}", "admin.doctemplates.manage"),
+    _rule("POST", "/doc-templates/{template_id}/set-default", "admin.doctemplates.manage"),
+    _rule("DELETE", "/doc-templates/{template_id}", "admin.doctemplates.manage"),
+    _rule("PUT", "/doc-templates/assignments", "admin.doctemplates.manage"),
     # ---------- البنوك ----------
     _rule("GET", "/banks", "accounting.bank.view"),
     _rule("POST", "/banks", "accounting.bank.create"),
@@ -362,7 +393,7 @@ ROUTE_RULES: List[RouteRule] = [
     _rule("POST", "/hr/settlements/{settlement_id}/post", "hr.payroll.post"),
     _rule("POST", "/hr/attendance/{attendance_id}/overtime-review", "hr.attendance.edit"),
     _rule("POST", "/hr/payroll-runs/{run_id}/recalculate", "hr.payroll.recalculate"),
-    _rule("GET", "/hr/payroll-runs/{run_id}/wps.csv", "hr.payroll.wps_csv"),
+    _rule_all("GET", "/hr/payroll-runs/{run_id}/wps.csv", "hr.payroll.wps_csv", "hr.payslip.bank_view"),
     _rule("GET", "/hr/payslips/{payslip_id}", "hr.payslip.view"),
     _rule("GET", "/hr/performance-reviews", "hr.review.view"),
     _rule("PATCH", "/hr/performance-reviews/{review_id}", "hr.review.update"),
@@ -391,8 +422,8 @@ ROUTE_RULES: List[RouteRule] = [
     # ---------- القيود اليومية ----------
     _rule("GET", "/journal-entries", "accounting.journal.view"),
     _rule("GET", "/journal-entries/pending", "accounting.journal.view"),
-    _rule("POST", "/journal-entries/{je_id}/approve", "accounting.journal.approve"),
-    _rule("POST", "/journal-entries/{je_id}/reject", "accounting.journal.approve"),
+    _rule_all("POST", "/journal-entries/{je_id}/approve", "accounting.journal.approve", "accounting.journal.post"),
+    _rule("POST", "/journal-entries/{je_id}/reject", "accounting.journal.reject"),
     _rule("POST", "/journal-entries", "accounting.journal.create"),
     _rule("GET", "/journal-entries/{je_id}", "accounting.journal.view"),
     _rule("PATCH", "/journal-entries/{je_id}", "accounting.journal.update"),
@@ -467,7 +498,7 @@ ROUTE_RULES: List[RouteRule] = [
     _rule("POST", "/production-orders/{order_id}/cancel", "manufacturing.order.cancel"),
     _rule("POST", "/production-orders/{order_id}/cancel-running", "manufacturing.order.cancel_running"),
     _rule("GET", "/production-orders/{order_id}/children", "manufacturing.order.children"),
-    _rule("POST", "/production-orders/{order_id}/close", "manufacturing.order.close"),
+    _rule_all("POST", "/production-orders/{order_id}/close", "manufacturing.order.close", "manufacturing.order.post"),
     _rule("POST", "/production-orders/{order_id}/costs", "manufacturing.order.costs"),
     _rule("DELETE", "/production-orders/{order_id}/costs/{cost_id}", "manufacturing.order.costs_delete"),
     _rule("POST", "/production-orders/{order_id}/issue", "manufacturing.order.issue"),
@@ -517,8 +548,8 @@ ROUTE_RULES: List[RouteRule] = [
     _rule("GET", "/purchase-orders/{order_id}", "purchasing.order.view"),
     _rule("POST", "/purchase-orders/{order_id}/cancel", "purchasing.order.cancel"),
     _rule("GET", "/purchase-orders/{order_id}/pdf", "purchasing.order.pdf"),
-    _rule("POST", "/purchase-orders/{order_id}/receive", "purchasing.order.receive"),
-    _rule("POST", "/purchase-orders/{order_id}/receive-partial", "purchasing.order.receive"),
+    _rule_all("POST", "/purchase-orders/{order_id}/receive", "purchasing.order.receive", "purchasing.order.post"),
+    _rule_all("POST", "/purchase-orders/{order_id}/receive-partial", "purchasing.order.receive", "purchasing.order.post"),
     _rule("PUT", "/purchase-orders/{order_id}", "purchasing.order.update"),
     _rule("DELETE", "/purchase-orders/{order_id}", "purchasing.order.delete"),
     _rule("GET", "/purchase-orders/{order_id}/xlsx", "purchasing.order.export"),
@@ -645,12 +676,14 @@ ROUTE_RULES: List[RouteRule] = [
     _rule("GET", "/reports/reps-commissions/xlsx", "reports.sales.commissions"),
     _rule("GET", "/reports/customer-credits", "reports.sales.customer_credits"),
     _rule("GET", "/reports/customer-credits/xlsx", "reports.sales.customer_credits"),
-    _rule("POST", "/sales-orders/{order_id}/confirm", "sales.order.confirm"),
-    _rule("POST", "/sales-orders/{order_id}/deliveries", "sales.order.confirm"),
+    _rule_all("POST", "/sales-orders/{order_id}/confirm", "sales.order.confirm", "sales.order.post"),
+    _rule_all("POST", "/sales-orders/{order_id}/deliveries", "sales.order.confirm", "sales.order.post"),
     _rule("POST", "/sales-orders/{order_id}/reserve", "sales.order.reserve"),
     _rule("DELETE", "/sales-orders/{order_id}/reserve", "sales.order.reserve"),
     _rule("GET", "/sales-orders/{order_id}/deliveries", "sales.order.view"),
     _rule("POST", "/sales-orders/{order_id}/cancel", "sales.order.cancel"),
+    _rule("POST", "/sales-orders/{order_id}/reverse", "sales.order.cancel"),
+    _rule("POST", "/sales-orders/{order_id}/update", "sales.order.update"),
     _rule("GET", "/sales-orders/{order_id}/pdf", "sales.order.pdf"),
     _rule("GET", "/sales-orders/{order_id}/quotation.pdf", "sales.order.quotation_pdf"),
     _rule("GET", "/sales-orders/{order_id}/receipt", "sales.order.receipt"),
@@ -658,6 +691,8 @@ ROUTE_RULES: List[RouteRule] = [
     # ---------- مرتجعات البيع ----------
     _rule("GET", "/sales-returns", "sales.return.view"),
     _rule("POST", "/sales-returns", "sales.return.create"),
+    _rule("PUT", "/sales-returns/{return_id}", "sales.return.update"),
+    _rule("DELETE", "/sales-returns/{return_id}", "sales.return.delete"),
     _rule("GET", "/sales-returns/{return_id}", "sales.return.view"),
     _rule("GET", "/sales-returns/{return_id}/pdf", "sales.return.pdf"),
     # ---------- ورديات الكاشير ----------
