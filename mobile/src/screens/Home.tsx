@@ -39,7 +39,7 @@ export default function HomeScreen({ navigation }: any) {
 
   useFocusEffect(
     useCallback(() => {
-      refresh();
+      void refresh();
     }, [refresh])
   );
 
@@ -53,7 +53,7 @@ export default function HomeScreen({ navigation }: any) {
         `✅ مزامنة: رُفع ${r.push.pushed} أوردر${r.push.failed ? ` — فشل ${r.push.failed}` : ""} · نُزل ${r.pull.products} صنف و${r.pull.customers} عميل`
       );
       r.push.errors.forEach((e) => setError((prev) => `${prev ? prev + "\n" : ""}${e}`));
-      refresh();
+      void refresh();
     } catch (e: any) {
       setError(e.message ?? "فشلت المزامنة — تحقق من الشبكة");
     } finally {

@@ -10,8 +10,30 @@ import { api, hasTokens, loadTokens, clearTokens } from "./src/api";
 import { initDb } from "./src/db";
 import { CartProvider } from "./src/cart";
 import { registerDeviceToken } from "./src/push";
+import { API_BASE } from "./src/config";
 
 import LoginScreen from "./src/screens/Login";
+
+// مُبلّغ الأخطاء: أي انهيار JS في التطبيق يُرسل لسجل الأخطاء الدائم — صامت ولا يعطل المعالج الافتراضي.
+let __errReported = 0;
+const __defaultHandler = (globalThis as any).ErrorUtils?.getGlobalHandler?.();
+(globalThis as any).ErrorUtils?.setGlobalHandler?.((error: any, isFatal?: boolean) => {
+  if (__errReported < 20) {
+    __errReported++;
+    try {
+      void fetch(`${API_BASE}/error-logs/client`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          message: String(error?.message ?? error).slice(0, 1000),
+          stack: String(error?.stack ?? "").slice(0, 8000),
+          source: "mobile",
+        }),
+      }).catch(() => {});
+    } catch {}
+  }
+  __defaultHandler?.(error, isFatal);
+});
 import HomeScreen from "./src/screens/Home";
 import CatalogScreen from "./src/screens/Catalog";
 import NewOrderScreen from "./src/screens/NewOrder";
@@ -68,7 +90,7 @@ export default function App() {
   const [profile, setProfile] = useState<any>(null);
 
   useEffect(() => {
-    (async () => {
+    void (async () => {
       initDb();
       await loadTokens();
       if (hasTokens()) {
@@ -77,7 +99,7 @@ export default function App() {
           (globalThis as any).__mozadFullName = me.full_name ?? me.username ?? "";
           setProfile(me);
           setAuthed(true);
-          registerDeviceToken(); // إشعارات FCM — صامت عند غياب الأذونات
+          void registerDeviceToken(); // إشعارات FCM — صامت عند غياب الأذونات
         } catch {
           await clearTokens();
         }
@@ -109,7 +131,7 @@ export default function App() {
               (globalThis as any).__mozadFullName = me.full_name ?? me.username ?? "";
               setProfile(me);
               setAuthed(true);
-              registerDeviceToken(); // إشعارات FCM — صامت عند غياب الأذونات
+              void registerDeviceToken(); // إشعارات FCM — صامت عند غياب الأذونات
             }}
           />
         )}

@@ -23,7 +23,7 @@ export default function ShiftScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      refresh();
+      void refresh();
     }, [refresh])
   );
 

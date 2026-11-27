@@ -13,7 +13,7 @@ export default function ManagerScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      (async () => {
+      void (async () => {
         try {
           const [s, a] = await Promise.allSettled([
             api.get<any>("/reps/me/manager-summary"),
