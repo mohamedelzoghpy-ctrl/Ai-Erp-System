@@ -8,7 +8,7 @@ Callers must hold the product's row lock (SELECT ... FOR UPDATE) before calling.
 """
 
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Optional, Union
+from typing import Any, Optional, Union
 
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
@@ -100,6 +100,26 @@ def move_stock(db: Session, product: models.Product, warehouse_id: int, change: 
     product.quantity = dec(product.quantity) + change  # type: ignore
     company_id = getattr(product, "company_id", None)
     db.add(models.StockMovement(product_id=product.id, warehouse_id=warehouse_id, company_id=company_id, change=change, reason=reason, reference=reference, user_id=user_id, reason_note=reason_note))  # type: ignore
+
+
+def restore_cached_stock(db: Session, product: "models.Product", warehouse_id: int, change: Union[int, float, Decimal]) -> None:
+    """يرجع الرصيد المُخزَّن (product_stock + products.quantity) **بدون** صف في دفتر الحركات.
+
+    إصلاح انحراف الدفتر 2026-11-27: حذف أذون الاستلام/الصرف كان يحذف حركات المستند الأصلية
+    ويضيف حركة تعويض عبر move_stock معًا — فيتضاعف أثر المستند في الدفتر بينما الرصيد صحيح
+    (ledger ≠ cache). الحذف هنا يعني "كأن المستند لم يكن"، فحركاته تُحذف من الدفتر والتعويض
+    يقتصر على الرصيد المُخزَّن فقط.
+    """
+    change = q3(change)
+    if change == 0:
+        return
+    row: Any = db.get(models.ProductStock, (product.id, warehouse_id))
+    if row is None:
+        company_id: Any = getattr(product, "company_id", None)
+        db.add(models.ProductStock(product_id=product.id, warehouse_id=warehouse_id, company_id=company_id, quantity=change))
+    else:
+        row.quantity = dec(row.quantity) + change
+    setattr(product, "quantity", dec(getattr(product, "quantity", 0)) + change)
 
 
 def assert_no_pending_qc_lots(db: Session, company_id: int, product: "models.Product", warehouse_id: int, qty: Union[int, float, Decimal]) -> None:

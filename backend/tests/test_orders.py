@@ -1,10 +1,11 @@
 from types import SimpleNamespace
 
 import pytest
-from fastapi import status
+from fastapi import HTTPException, status
 
 from app import models
 from app.routers import orders
+from app.routers.orders import sales_orders
 
 
 class FakeSession:
@@ -48,7 +49,7 @@ def test_apply_sale_stock_aggregates_duplicate_lines_and_locks_in_order(monkeypa
         locked_ids.append(product_id)
         return products[product_id]
 
-    monkeypatch.setattr(orders, "_locked_product", lock_product)
+    monkeypatch.setattr(sales_orders, "_locked_product", lock_product)
     db = FakeSession({(2, 3): SimpleNamespace(quantity=6), (7, 3): SimpleNamespace(quantity=10)})
     order = SimpleNamespace(
         id=42,
@@ -77,7 +78,7 @@ def test_apply_sale_stock_rolls_back_without_deducting_any_stock_on_shortage(mon
         2: SimpleNamespace(id=2, name="Product 2", quantity=6),
         7: SimpleNamespace(id=7, name="Product 7", quantity=4),
     }
-    monkeypatch.setattr(orders, "_locked_product", lambda _db, product_id: products[product_id])
+    monkeypatch.setattr(sales_orders, "_locked_product", lambda _db, product_id: products[product_id])
     db = FakeSession({(2, 3): SimpleNamespace(quantity=6), (7, 3): SimpleNamespace(quantity=4)})
     order = SimpleNamespace(
         id=43,
@@ -87,7 +88,7 @@ def test_apply_sale_stock_rolls_back_without_deducting_any_stock_on_shortage(mon
 
     if not hasattr(order, "created_by") or order.created_by is None:
         order.created_by = 1
-    with pytest.raises(orders.HTTPException) as exc_info:
+    with pytest.raises(HTTPException) as exc_info:
         orders.apply_sale_stock(db, order)
 
     assert exc_info.value.status_code == status.HTTP_409_CONFLICT

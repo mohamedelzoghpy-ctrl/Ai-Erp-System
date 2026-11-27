@@ -1,0 +1,48 @@
+# فحص SonarQube الثابت (Static Analysis) — متطابق مع الفحص المحلي الموثق في docs/SONAR_TRIAGE_2026-11-20.md
+# الخادم SonarQube Community Build يعمل محليًا (localhost:9000) — GitHub-hosted runner لا يصل إليه،
+# لذا الفحص يعمل عند التشغيل اليدوي فقط (workflow_dispatch) ضد خادم متاح:
+#   - من self-hosted runner على نفس الشبكة، أو
+#   - خادم SonarQube منشور داخليًا reachable من الـ runner.
+# المتطلبات: secrets SONAR_HOST_URL (مثل http://192.168.1.10:9000) و SONAR_TOKEN.
+# بوابة الجودة تعتمد تعريف "الكود الجديد" (آخر 30 يومًا) — القيود القديمة الموثقة في وثيقة الترياج لا تحجب.
+name: SonarQube
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sonar-scan:
+    name: Static analysis (SonarQube)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # SCM blame لسياق المشاكل الزمني
+      - name: SonarQube scan
+        uses: SonarSource/sonarqube-scan-action@v4
+        env:
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        with:
+          args: >
+            -Dsonar.projectKey=mozad-erp
+            -Dsonar.projectName="Mozad ERP"
+            -Dsonar.sources=backend,frontend,mobile
+            -Dsonar.python.version=3
+      - name: Quality Gate check
+        env:
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          # انتظار معالجة التقرير ثم قراءة بوابة الجودة — تفشل الخطوة إن فشلت البوابة
+          for i in $(seq 1 30); do
+            STATUS=$(curl -s -u "$SONAR_TOKEN:" "$SONAR_HOST_URL/api/qualitygates/project_status?projectKey=mozad-erp" | python3 -c "import json,sys; print(json.load(sys.stdin).get('projectStatus',{}).get('status','PENDING'))" 2>/dev/null || echo PENDING)
+            [ "$STATUS" = "OK" ] && echo "Quality Gate: PASSED" && exit 0
+            [ "$STATUS" = "ERROR" ] && echo "Quality Gate: FAILED" && exit 1
+            sleep 10
+          done
+          echo "Quality Gate: timeout" && exit 1

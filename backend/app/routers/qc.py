@@ -292,14 +292,14 @@ def record_batch_measurements(batch_id: int, payload: QcMeasurementsIn, db: Sess
                 attempt=attempt,  # type: ignore
                 parameter_id=param.id,  # type: ignore
                 template_id=param.template_id,  # type: ignore
-                parameter_name=param.name,  # type: ignore
+                parameter_name=param.name,
             )
             db.add(existing)
         existing.unit = param.unit
         existing.value_num = item.value_num
         existing.value_text = item.value_text
         existing.pass_fail = pass_fail
-        existing.recorded_by = user.id  # type: ignore
+        existing.recorded_by = user.id
         out_rows.append(QcResultRow(
             parameter_id=param.id, parameter_name=param.name, unit=param.unit,
             value_num=item.value_num, value_text=item.value_text, pass_fail=pass_fail,

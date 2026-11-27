@@ -115,6 +115,301 @@ def test_opening_stock_sits_in_the_products_warehouse(api):
     assert by_wh(api, q["id"]) == {w1["id"]: 3}
 
 
+def test_incoming_stock_adds_existing_product_at_current_cost_without_supplier(api):
+    main, shop = make_warehouses(api)
+    product = make_product(api, "GIFT-01", 2, main["id"], cost_price="7.25")
+    assert by_wh(api, product["id"]) == {main["id"]: 2}
+    branches = ok(api.get("/company/branches"))
+    branch_by_id = {branch["id"]: branch for branch in branches}
+    gift_branch = branch_by_id[shop["branch_id"]]
+
+    payload = {
+        "branch_id": gift_branch["id"],
+        "warehouse_id": shop["id"],
+        "product_id": product["id"],
+        "quantity": 3.5,
+        "note": "هدية تسويقية",
+    }
+    received = ok(api.post("/incoming-stock", json=payload), 201)
+
+    assert received["branch_id"] == gift_branch["id"]
+    assert received["warehouse_id"] == shop["id"]
+    assert received["product_id"] == product["id"]
+    assert received["quantity"] == 3.5
+    assert received["unit_cost"] == "7.25"
+    assert received["total_cost"] == "25.38"
+    assert received["reason"] == "هدية تسويقية"
+    assert received["reference"].startswith("IN-")
+    incoming_docs = ok(api.get(f"/incoming-stock?search={received['reference']}"))
+    assert len(incoming_docs) == 1
+    assert incoming_docs[0]["reference"] == received["reference"]
+    assert incoming_docs[0]["sku"] == "GIFT-01"
+    assert incoming_docs[0]["quantity"] == 3.5
+    assert by_wh(api, product["id"]) == {main["id"]: 2, shop["id"]: 3.5}
+    assert total(api, product["id"]) == 5.5
+    updated = ok(api.get(f"/products/{product['id']}"))
+    assert updated["cost_price"] == "7.25"
+    assert ok(api.get("/suppliers")) == []
+    movement = next(m for m in ok(api.get(f"/products/{product['id']}/movements")) if m["reference"] == received["reference"])
+    assert (movement["reason"], movement["change"], movement["warehouse_id"]) == ("incoming_stock", 3.5, shop["id"])
+
+
+def test_staff_can_record_incoming_stock_only_with_its_permission(api):
+    warehouse, _ = make_warehouses(api)
+    product = make_product(api, "GIFT-STAFF", 0, warehouse["id"])
+    employee = ok(api.post("/company/employees", json={
+        "username": "gift-clerk",
+        "password": "gift-clerk-password-123",
+        "role": "staff",
+        "branch_ids": [warehouse["branch_id"]],
+        "warehouse_ids": [warehouse["id"]],
+    }), 201)
+    section = give_section(api, employee["id"], ["inventory.product.view"])
+    token = api.post("/auth/login", data={"username": "gift-clerk", "password": "gift-clerk-password-123"}).json()["access_token"]
+    payload = {"branch_id": warehouse["branch_id"], "warehouse_id": warehouse["id"], "product_id": product["id"], "quantity": 1}
+    headers = {"Authorization": f"Bearer {token}"}
+    assert api.post("/incoming-stock", json=payload, headers=headers).status_code == 403
+    assert api.get("/incoming-stock", headers=headers).status_code == 403
+
+    ok(api.put(f"/access-sections/{section['id']}/permissions", json={
+        "permission_codes": ["inventory.product.view", "inventory.product.incoming_stock"],
+    }))
+    assert api.get("/company/branches", headers=headers).status_code == 200
+    assert api.get("/warehouses", headers=headers).status_code == 200
+    saved = api.post("/incoming-stock", json=payload, headers=headers)
+    assert saved.status_code == 201, saved.text
+    listed = api.get("/incoming-stock", headers=headers)
+    assert listed.status_code == 200, listed.text
+    assert listed.json()[0]["reference"] == saved.json()["reference"]
+    assert by_wh(api, product["id"]) == {warehouse["id"]: 1}
+
+
+def test_outgoing_stock_deducts_only_selected_warehouse_at_current_cost(api):
+    main, shop = make_warehouses(api)
+    product = make_product(api, "ISSUE-01", 5, main["id"], cost_price="4.25")
+    received = ok(api.post("/incoming-stock", json={
+        "branch_id": shop["branch_id"], "warehouse_id": shop["id"], "product_id": product["id"], "quantity": 4,
+    }), 201)
+    assert by_wh(api, product["id"]) == {main["id"]: 5, shop["id"]: 4}
+
+    issued = ok(api.post("/outgoing-stock", json={
+        "branch_id": shop["branch_id"],
+        "warehouse_id": shop["id"],
+        "product_id": product["id"],
+        "quantity": 1.5,
+        "note": "عينة للعميل",
+    }), 201)
+
+    assert issued["branch_id"] == shop["branch_id"]
+    assert issued["warehouse_id"] == shop["id"]
+    assert issued["product_id"] == product["id"]
+    assert issued["quantity"] == 1.5
+    assert issued["unit_cost"] == "4.25"
+    assert issued["total_cost"] == "6.38"
+    assert issued["reason"] == "عينة للعميل"
+    assert issued["reference"].startswith("OUT-")
+    assert issued["reference"] != received["reference"]
+    outgoing_docs = ok(api.get(f"/outgoing-stock?search={issued['reference']}"))
+    assert len(outgoing_docs) == 1
+    assert outgoing_docs[0]["reference"] == issued["reference"]
+    assert outgoing_docs[0]["sku"] == "ISSUE-01"
+    assert outgoing_docs[0]["quantity"] == 1.5
+    assert by_wh(api, product["id"]) == {main["id"]: 5, shop["id"]: 2.5}
+    assert total(api, product["id"]) == 7.5
+    movement = next(m for m in ok(api.get(f"/products/{product['id']}/movements")) if m["reference"] == issued["reference"])
+    assert (movement["reason"], movement["change"], movement["warehouse_id"]) == ("outgoing_stock", -1.5, shop["id"])
+    updated = ok(api.get(f"/products/{product['id']}"))
+    assert updated["cost_price"] == "4.25"
+
+
+def test_stock_documents_can_be_edited_and_deleted_safely(api):
+    warehouse, _ = make_warehouses(api)
+    product = make_product(api, "DOC-EDIT", 10, warehouse["id"], cost_price="2")
+    branch_id = warehouse["branch_id"]
+
+    incoming = ok(api.post("/incoming-stock", json={"branch_id": branch_id, "warehouse_id": warehouse["id"], "product_id": product["id"], "quantity": 2, "note": "قبل"}), 201)
+    edited_in = api.patch(f"/incoming-stock/{incoming['reference']}", json={"quantity": 3, "note": "بعد"})
+    assert edited_in.status_code == 200, edited_in.text
+    assert edited_in.json()["quantity"] == 3
+    assert edited_in.json()["reason"] == "بعد"
+    assert by_wh(api, product["id"])[warehouse["id"]] == 13
+    assert api.delete(f"/incoming-stock/{incoming['reference']}").status_code == 204
+    assert by_wh(api, product["id"])[warehouse["id"]] == 10
+
+    outgoing = ok(api.post("/outgoing-stock", json={"branch_id": branch_id, "warehouse_id": warehouse["id"], "product_id": product["id"], "quantity": 2, "note": "صرف"}), 201)
+    edited_out = api.patch(f"/outgoing-stock/{outgoing['reference']}", json={"quantity": 3, "note": "صرف معدل"})
+    assert edited_out.status_code == 200, edited_out.text
+    assert edited_out.json()["quantity"] == 3
+    assert edited_out.json()["reason"] == "صرف معدل"
+    assert by_wh(api, product["id"])[warehouse["id"]] == 7
+    assert api.delete(f"/outgoing-stock/{outgoing['reference']}").status_code == 204
+    assert by_wh(api, product["id"])[warehouse["id"]] == 10
+    assert ok(api.get(f"/incoming-stock?search={incoming['reference']}")) == []
+    assert ok(api.get(f"/outgoing-stock?search={outgoing['reference']}")) == []
+
+
+def test_stock_document_edit_can_replace_and_add_products(api):
+    warehouse, _ = make_warehouses(api)
+    branch_id = warehouse["branch_id"]
+    original = make_product(api, "DOC-MULTI-A", 5, warehouse["id"], cost_price="2")
+    replacement = make_product(api, "DOC-MULTI-B", 6, warehouse["id"], cost_price="3")
+    extra = make_product(api, "DOC-MULTI-C", 7, warehouse["id"], cost_price="4")
+
+    incoming = ok(api.post("/incoming-stock", json={"branch_id": branch_id, "warehouse_id": warehouse["id"], "product_id": original["id"], "quantity": 2}), 201)
+    incoming_doc = ok(api.get(f"/incoming-stock?search={incoming['reference']}"))[0]
+    edited_in = api.patch(f"/incoming-stock/{incoming['reference']}", json={"items": [
+        {"movement_id": incoming_doc["items"][0]["movement_id"], "product_id": replacement["id"], "quantity": 3},
+        {"product_id": extra["id"], "quantity": 2},
+    ]})
+    assert edited_in.status_code == 200, edited_in.text
+    assert {item["product_id"] for item in edited_in.json()["items"]} == {replacement["id"], extra["id"]}
+    assert by_wh(api, original["id"]).get(warehouse["id"], 0) == 5
+    assert by_wh(api, replacement["id"])[warehouse["id"]] == 9
+    assert by_wh(api, extra["id"])[warehouse["id"]] == 9
+    assert api.delete(f"/incoming-stock/{incoming['reference']}").status_code == 204
+    assert by_wh(api, replacement["id"])[warehouse["id"]] == 6
+    assert by_wh(api, extra["id"])[warehouse["id"]] == 7
+
+    outgoing = ok(api.post("/outgoing-stock", json={"branch_id": branch_id, "warehouse_id": warehouse["id"], "product_id": original["id"], "quantity": 2}), 201)
+    outgoing_doc = ok(api.get(f"/outgoing-stock?search={outgoing['reference']}"))[0]
+    edited_out = api.patch(f"/outgoing-stock/{outgoing['reference']}", json={"items": [
+        {"movement_id": outgoing_doc["items"][0]["movement_id"], "product_id": replacement["id"], "quantity": 2},
+        {"product_id": extra["id"], "quantity": 1},
+    ]})
+    assert edited_out.status_code == 200, edited_out.text
+    assert {item["product_id"] for item in edited_out.json()["items"]} == {replacement["id"], extra["id"]}
+    assert by_wh(api, replacement["id"])[warehouse["id"]] == 4
+    assert by_wh(api, extra["id"])[warehouse["id"]] == 6
+    assert api.delete(f"/outgoing-stock/{outgoing['reference']}").status_code == 204
+    assert by_wh(api, replacement["id"])[warehouse["id"]] == 6
+    assert by_wh(api, extra["id"])[warehouse["id"]] == 7
+
+
+def test_outgoing_stock_rejects_overdraw_invalid_location_and_missing_product(api):
+    main, shop = make_warehouses(api)
+    product = make_product(api, "ISSUE-02", 2, main["id"])
+    other_branch = ok(api.post("/company/branches", json={"name": "Issue Other", "code": "ISSUE-OTHER"}), 201)
+    payload = {"branch_id": main["branch_id"], "warehouse_id": main["id"], "product_id": product["id"], "quantity": 1}
+    assert api.post("/outgoing-stock", json={**payload, "quantity": 3}).status_code == 409
+    assert api.post("/outgoing-stock", json={**payload, "quantity": 0.5}).status_code == 422
+    assert api.post("/outgoing-stock", json={**payload, "branch_id": other_branch["id"]}).status_code == 422
+    assert api.post("/outgoing-stock", json={**payload, "product_id": 999999}).status_code == 422
+    assert by_wh(api, product["id"]) == {main["id"]: 2}
+
+
+def test_outgoing_stock_rejects_pending_quality_and_issues_lots_fefo(api):
+    from os import environ
+
+    main, _ = make_warehouses(api)
+    gated = make_product(api, "ISSUE-QC", 0, main["id"], qc_required=True)
+    regular = make_product(api, "ISSUE-LOT", 0, main["id"])
+    main_branch = main["branch_id"]
+    environ["PO_QC_GATE"] = "1"
+    try:
+        pending = ok(api.post("/incoming-stock", json={"branch_id": main_branch, "warehouse_id": main["id"], "product_id": gated["id"], "quantity": 2}), 201)
+    finally:
+        environ.pop("PO_QC_GATE", None)
+    blocked = api.post("/outgoing-stock", json={"branch_id": main_branch, "warehouse_id": main["id"], "product_id": gated["id"], "quantity": 1})
+    assert blocked.status_code == 409 and "فحص جودة" in blocked.text
+    assert by_wh(api, gated["id"]) == {main["id"]: 2}
+
+    first = ok(api.post("/lots", json={"product_id": regular["id"], "warehouse_id": main["id"], "lot_code": "LOT-EXPIRY", "qty": 1, "expiry_date": "2027-01-01"}), 201)
+    second = ok(api.post("/lots", json={"product_id": regular["id"], "warehouse_id": main["id"], "lot_code": "LOT-NO-EXPIRY", "qty": 2}), 201)
+    issued = ok(api.post("/outgoing-stock", json={"branch_id": main_branch, "warehouse_id": main["id"], "product_id": regular["id"], "quantity": 2}), 201)
+    lots = {row["lot_code"]: row for row in api.get("/lots", params={"product_id": regular["id"]}).json()}
+    assert lots[first["lot_code"]]["qty_remaining"] == 0
+    assert lots[second["lot_code"]]["qty_remaining"] == 1
+    assert issued["quantity"] == 2 and by_wh(api, regular["id"]) == {main["id"]: 1}
+
+
+def test_outgoing_stock_preserves_serial_tracking(api):
+    warehouse, _ = make_warehouses(api)
+    product = make_product(api, "ISSUE-SERIAL", 0, warehouse["id"], serial_tracking=True)
+    branch_id = warehouse["branch_id"]
+    added = ok(api.post("/incoming-stock", json={
+        "branch_id": branch_id, "warehouse_id": warehouse["id"], "product_id": product["id"],
+        "quantity": 2, "serials": ["issue-sn-1", "issue-sn-2"],
+    }), 201)
+    payload = {"branch_id": branch_id, "warehouse_id": warehouse["id"], "product_id": product["id"], "quantity": 2}
+    assert api.post("/outgoing-stock", json=payload).status_code == 422
+    assert by_wh(api, product["id"]) == {warehouse["id"]: 2}
+    issued = ok(api.post("/outgoing-stock", json={**payload, "quantity": 1, "serials": ["issue-sn-1"]}), 201)
+    assert issued["quantity"] == 1
+    serials = api.get(f"/products/{product['id']}/serials", params={"warehouse_id": warehouse["id"]}).json()
+    status_by_serial = {row["serial"]: row for row in serials}
+    assert status_by_serial["issue-sn-1"]["status"] == "sold"
+    assert status_by_serial["issue-sn-1"]["sale_ref"] == issued["reference"]
+    assert status_by_serial["issue-sn-2"]["status"] == "in_stock"
+    assert added["reference"] != issued["reference"]
+
+
+def test_staff_can_record_outgoing_stock_only_with_its_permission(api):
+    warehouse, _ = make_warehouses(api)
+    product = make_product(api, "ISSUE-STAFF", 2, warehouse["id"])
+    employee = ok(api.post("/company/employees", json={
+        "username": "issue-clerk",
+        "password": "issue-clerk-password-123",
+        "role": "staff",
+        "branch_ids": [warehouse["branch_id"]],
+        "warehouse_ids": [warehouse["id"]],
+    }), 201)
+    section = give_section(api, employee["id"], ["inventory.product.view"])
+    token = api.post("/auth/login", data={"username": "issue-clerk", "password": "issue-clerk-password-123"}).json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    payload = {"branch_id": warehouse["branch_id"], "warehouse_id": warehouse["id"], "product_id": product["id"], "quantity": 1}
+    assert api.post("/outgoing-stock", json=payload, headers=headers).status_code == 403
+    assert api.get("/outgoing-stock", headers=headers).status_code == 403
+
+    ok(api.put(f"/access-sections/{section['id']}/permissions", json={
+        "permission_codes": ["inventory.product.view", "inventory.product.outgoing_stock"],
+    }))
+    assert api.get(f"/products/{product['id']}/stock", headers=headers).status_code == 200
+    saved = api.post("/outgoing-stock", json=payload, headers=headers)
+    assert saved.status_code == 201, saved.text
+    listed = api.get("/outgoing-stock", headers=headers)
+    assert listed.status_code == 200, listed.text
+    assert listed.json()[0]["reference"] == saved.json()["reference"]
+    assert by_wh(api, product["id"]) == {warehouse["id"]: 1}
+
+
+def test_incoming_stock_rejects_invalid_location_or_quantity(api):
+    main, _ = make_warehouses(api)
+    product = make_product(api, "GIFT-02", 0, main["id"])
+    branches = {branch["id"]: branch for branch in ok(api.get("/company/branches"))}
+    other_branch = ok(api.post("/company/branches", json={"name": "Other branch", "code": "OTHER"}), 201)
+    payload = {"product_id": product["id"], "quantity": 1, "branch_id": branches[main["branch_id"]]["id"], "warehouse_id": main["id"]}
+    assert api.post("/incoming-stock", json={**payload, "quantity": 0.5}).status_code == 422
+    assert api.post("/incoming-stock", json={**payload, "branch_id": other_branch["id"]}).status_code == 422
+    assert api.post("/incoming-stock", json={**payload, "product_id": 999999}).status_code == 422
+    assert by_wh(api, product["id"]) == {}
+
+
+def test_incoming_stock_preserves_quality_and_serial_tracking(api):
+    from os import environ
+
+    warehouse, _ = make_warehouses(api)
+    gated = make_product(api, "GIFT-QC", 0, warehouse["id"], qc_required=True)
+    serial_product = make_product(api, "GIFT-SERIAL", 0, warehouse["id"], serial_tracking=True)
+    branches = {branch["id"]: branch for branch in ok(api.get("/company/branches"))}
+    branch_id = branches[warehouse["branch_id"]]["id"]
+
+    environ["PO_QC_GATE"] = "1"
+    try:
+        pending = ok(api.post("/incoming-stock", json={"branch_id": branch_id, "warehouse_id": warehouse["id"], "product_id": gated["id"], "quantity": 2}), 201)
+    finally:
+        environ.pop("PO_QC_GATE", None)
+    assert pending["qc_pending"] is True
+    lot = api.get("/lots", params={"product_id": gated["id"]}).json()[0]
+    assert lot["reference"] == pending["reference"] and lot["qc_status"] == "pending"
+
+    missing_serials = api.post("/incoming-stock", json={"branch_id": branch_id, "warehouse_id": warehouse["id"], "product_id": serial_product["id"], "quantity": 2})
+    assert missing_serials.status_code == 422
+    added = ok(api.post("/incoming-stock", json={"branch_id": branch_id, "warehouse_id": warehouse["id"], "product_id": serial_product["id"], "quantity": 2, "serials": ["gift-sn-1", "gift-sn-2"]}), 201)
+    assert added["quantity"] == 2
+    serials = api.get(f"/products/{serial_product['id']}/serials", params={"warehouse_id": warehouse["id"]}).json()
+    assert {row["serial"] for row in serials} == {"gift-sn-1", "gift-sn-2"}
+
+
 def test_sales_can_only_take_what_the_warehouse_holds(api):
     w1, w2 = make_warehouses(api)
     p = make_product(api, "A", 10, w1["id"])

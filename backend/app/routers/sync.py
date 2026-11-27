@@ -166,7 +166,7 @@ def bootstrap(
 
 class SyncOrderItem(BaseModel):
     product_id: int
-    quantity: float = Field(gt=0)
+    quantity: float = Field(ge=1)
     unit_price: Optional[float] = Field(default=None, ge=0, description="فارغة = سعر البيع/قائمة العميل")
 
 

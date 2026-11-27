@@ -1,0 +1,3 @@
+app/routers/qc.py:432: error: Incompatible types in assignment (expression has type "Literal['passed', 'rejected']", variable has type "Column[str]")  [assignment]
+app/routers/qc.py:436: error: Argument 1 to "dec" has incompatible type "Column[Decimal]"; expected "int | float | str | Decimal | None"  [arg-type]
+Found 2030 errors in 81 files (checked 94 source files)

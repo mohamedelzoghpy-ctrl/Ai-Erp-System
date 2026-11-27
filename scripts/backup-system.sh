@@ -30,3 +30,8 @@ SIZE=$(du -h "$OUT" | cut -f1)
 echo "✅ نسخة التعافي: $OUT ($SIZE)"
 echo "   المحتوى: الكود + .env + docker-compose + الترحيلات + كل نسخ البيانات"
 echo "   ⚠️  خزّنها خارج الجهاز (iCloud/قرص خارجي) — تحوي أسرار التشغيل"
+
+# الاحتفاظ بآخر 10 نسخ تعافٍ فقط.
+ls -1t backups/system-recovery-*.tar.gz 2>/dev/null | tail -n +11 | while IFS= read -r old; do
+    rm -f "$old"
+done

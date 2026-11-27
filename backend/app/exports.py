@@ -584,7 +584,7 @@ def _tint(color, factor: float):
 
 def build_document_pdf(doc: Dict[str, Any]) -> bytes:
     """فاتورة البيع/المشتريات PDF — الشكل الموحّد المطابق للشاشة.
-    المفاتيح تُجهَّز في `_document` (routers/orders.py) — التفاصيل في `_render_invoice_pdf`."""
+    المفاتيح تُجهَّز في `_document` (routers/orders/documents.py) — التفاصيل في `_render_invoice_pdf`."""
     return _render_invoice_pdf(doc)
 
 

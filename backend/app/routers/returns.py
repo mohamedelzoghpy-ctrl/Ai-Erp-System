@@ -930,8 +930,8 @@ def update_purchase_return(return_id: int, payload: schemas.PurchaseReturnUpdate
 
     for ln in payload.items:
         qty = stock.q3(ln.quantity)
-        if qty <= 0:
-            raise HTTPException(422, "الكمية يجب أن تكون 0.001 على الأقل")
+        if qty < 1:
+            raise HTTPException(422, "الكمية يجب ألا تقل عن 1")
         if ln.return_item_id is not None:
             if ln.return_item_id not in old_items:
                 raise HTTPException(422, f"Return line {ln.return_item_id} does not exist")

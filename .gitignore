@@ -32,3 +32,13 @@ mobile/android/app/build/
 mobile/android/app/debug.keystore
 mobile/android/app/*.keystore
 mobile/keystore.properties
+logs/
+
+frontend/e2e/.auth/
+test-results/
+playwright-report/
+deploy/images/
+
+# coverage artifacts (generated; uploaded to CI/Sonar)
+coverage.xml
+coverage/

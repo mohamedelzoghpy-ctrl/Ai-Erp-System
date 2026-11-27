@@ -22,7 +22,7 @@ from .database import Base, engine, get_db
 from .deps import get_current_user
 from .errorlog import log_error, retention_loop, setup_error_logging, sanitize_body
 from .permissions import permission_gate, seed_all
-from .routers import access, attachments, backups, currencies, price_lists, audit as audit_router, auth, bank_statements, eta as eta_router, cheques, coa, cost_centers, crm, data_io, departments, documents, doctemplates, fixed_assets, fiscal_years, general_ledger, hr, journal_entries, lots, manufacturing, pos, qc, recurring_journals, reports, reports_analytics, reports_fin, returns, reps, shifts, stocktakes, taxes, transfers, budgets, masterdata, notification_channels, notifications, orders, payments, products, tenancy, safes_banks, sync
+from .routers import access, attachments, backups, currencies, price_lists, audit as audit_router, auth, bank_statements, eta as eta_router, cheques, coa, cost_centers, crm, data_io, departments, documents, doctemplates, fixed_assets, fiscal_years, general_ledger, hr, journal_entries, lots, manufacturing, pos, qc, incoming_stock, outgoing_stock, recurring_journals, reports, reports_analytics, reports_fin, returns, reps, shifts, stocktakes, taxes, transfers, budgets, masterdata, notification_channels, notifications, orders, payments, products, tenancy, safes_banks, sync
 from .routers import errorlog as errorlog_router
 
 
@@ -117,6 +117,8 @@ app.include_router(masterdata.warehouses, dependencies=_protected)
 app.include_router(masterdata.suppliers, dependencies=_protected)
 app.include_router(masterdata.customers, dependencies=_protected)
 app.include_router(products.router, dependencies=_protected)
+app.include_router(incoming_stock.router, dependencies=_protected)
+app.include_router(outgoing_stock.router, dependencies=_protected)
 app.include_router(data_io.router, dependencies=_protected)
 app.include_router(orders.purchases, dependencies=_protected)
 app.include_router(orders.sales, dependencies=_protected)

@@ -134,7 +134,7 @@ class BomOut(ORMModel):
 class ProductionOrderCreate(BaseModel):
     product_id: int
     bom_id: Optional[int] = None  # auto-picks the active BOM when omitted
-    qty_planned: float = Field(gt=0)
+    qty_planned: float = Field(ge=1)
     raw_warehouse_id: int
     output_warehouse_id: int
     subcontractor_id: Optional[int] = None  # مورد التصنيع الخارجي (اختياري)
@@ -178,13 +178,13 @@ class ProductionVariancesOut(BaseModel):
 class ProductionMaterialReturnIn(BaseModel):
     """إرجاع مواد جزئي من أمر قيد التنفيذ إلى مخزن الخامات (Dr 1101 / Cr WIP)."""
     component_id: int
-    qty: float = Field(gt=0)
+    qty: float = Field(ge=1)
     reason: Optional[str] = Field(default=None, max_length=200)
 
 
 class ProductionFgReturnIn(BaseModel):
     """مرتجع تامة الصنع: كمية منتجة تعود WIP لإعادة الشغل (Dr WIP / Cr المخزون)."""
-    qty: float = Field(gt=0)
+    qty: float = Field(ge=1)
     reason: Optional[str] = Field(default=None, max_length=200)
     batch_no: Optional[str] = Field(default=None, max_length=60, description="الدفعة المرجع منها — الافتراضي آخر دفعة")
 
@@ -303,7 +303,7 @@ class BatchQcIn(BaseModel):
 
 
 class OperationProgressIn(BaseModel):
-    qty_done: float = Field(gt=0)  # الكمية المكتملة في هذه المرحلة
+    qty_done: float = Field(ge=1)  # الكمية المكتملة في هذه المرحلة
     qty_scrapped: float = Field(default=0, ge=0)
     operator_name: Optional[str] = Field(default=None, max_length=100)
 
@@ -380,11 +380,11 @@ class ManufacturingReportOut(BaseModel):
 
 class ByProductIn(BaseModel):
     product_id: int
-    qty: float = Field(gt=0)
+    qty: float = Field(ge=1)
 
 
 class ProductionProduceIn(BaseModel):
-    qty: float = Field(gt=0)  # كمية الدفعة المنتجة
+    qty: float = Field(ge=1)  # كمية الدفعة المنتجة
     operator_name: Optional[str] = Field(default=None, max_length=100)  # مشغّل الدفعة (شاشة الطابق)
     byproducts: List[ByProductIn] = []  # منتجات ثانوية تُضاف للمخزن وتخفّض WIP بقيمتها
 
@@ -428,7 +428,7 @@ class WorkCenterPerfOut(BaseModel):
 
 
 class ProductionScrapIn(BaseModel):
-    qty: float = Field(gt=0)  # كمية الهالك
+    qty: float = Field(ge=1)  # كمية الهالك
     notes: Optional[str] = Field(default=None, max_length=200)
 
 
@@ -504,7 +504,7 @@ class MrpAggregateRow(BaseModel):
 
 class MrpExecuteItem(BaseModel):
     product_id: int
-    qty: float = Field(gt=0)
+    qty: float = Field(ge=1)
     action: Literal["produce", "buy"]
     supplier_id: Optional[int] = None       # مطلوب للشراء
     purchase_price: Optional[Decimal] = Field(default=None, ge=0)  # اختيارية للشراء — الافتراضي سعر التكلفة
@@ -608,7 +608,7 @@ class LineOeeRow(BaseModel):
 
 class SubcontractLineIn(BaseModel):
     product_id: int
-    qty: float = Field(gt=0)
+    qty: float = Field(ge=1)
 
 
 class SubcontractSendIn(BaseModel):

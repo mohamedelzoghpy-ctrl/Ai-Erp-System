@@ -10,7 +10,7 @@ from .common import ORMModel
 
 class PurchaseItemIn(BaseModel):
     product_id: int
-    quantity: float = Field(gt=0)
+    quantity: float = Field(ge=1)
     unit_cost: Decimal = Field(ge=0)
     uom: Optional[Literal["piece", "pack"]] = "piece"  # pack = quantity × pack_qty للصنف
 
@@ -53,7 +53,7 @@ class PurchaseOrderUpdate(BaseModel):
 
 class PartialReceiveItemIn(BaseModel):
     product_id: int
-    quantity: float = Field(gt=0)
+    quantity: float = Field(ge=1)
 
 
 class PartialReceiveIn(BaseModel):

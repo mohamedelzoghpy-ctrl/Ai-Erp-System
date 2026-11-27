@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from contextvars import ContextVar
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from typing import Dict, Optional, Set
 
 from fastapi import Depends, HTTPException, Request, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -104,6 +106,71 @@ def user_has_permission(perms: Set[str], *needed: str) -> bool:
 current_permissions: ContextVar[Optional[Set[str]]] = ContextVar("current_permissions", default=None)
 
 
+def _is_quantity_field(field: str) -> bool:
+    normalized = field.lower()
+    if normalized in {"counted_qty", "system_qty", "stocktake_quantity", "change", "min_qty"}:
+        return False  # حقول الجرد/التسوية ذات الإشارة قد تقبل أجزاء وحدات حسب طبيعة الصنف
+    return (
+        "quantity" in normalized
+        or "qty" in normalized.split("_")
+        or normalized.startswith("qty_")
+        or normalized in {"reorder_level", "min_level", "max_level"}
+    )
+
+
+def _fractional_quantity(value, field: str) -> bool:
+    if not _is_quantity_field(field) or value is None or isinstance(value, bool):
+        return False
+    try:
+        return Decimal(str(value)) % 1 != 0
+    except (InvalidOperation, ValueError, TypeError):
+        return False
+
+
+def _find_fractional_quantity(data, path: str = "") -> Optional[str]:
+    if isinstance(data, dict):
+        for key, value in data.items():
+            field = str(key)
+            found = _find_fractional_quantity(value, f"{path}.{field}" if path else field)
+            if found:
+                return found
+            if _fractional_quantity(value, field):
+                return f"{path}.{field}" if path else field
+    elif isinstance(data, list):
+        for index, value in enumerate(data):
+            found = _find_fractional_quantity(value, f"{path}[{index}]")
+            if found:
+                return found
+    return None
+
+
+async def _reject_fractional_quantities(request: Request) -> None:
+    """When enabled, reject fractional operational quantities at the API boundary.
+
+    Signed stocktake counts/adjustments and money/price fields are intentionally excluded.
+    """
+    if request.method.upper() in ("GET", "HEAD", "OPTIONS"):
+        return
+    if request.headers.get("content-type", "").lower().startswith("application/json"):
+        try:
+            body = await request.body()
+            payload = __import__("json").loads(body) if body else None
+        except (ValueError, UnicodeDecodeError):
+            payload = None
+        field = _find_fractional_quantity(payload)
+        if field:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                f"الكمية يجب أن تكون عددًا صحيحًا عند تفعيل صلاحية منع الكسور ({field})",
+            )
+    for key, value in request.query_params.multi_items():
+        if _fractional_quantity(value, key):
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                f"الكمية يجب أن تكون عددًا صحيحًا عند تفعيل صلاحية منع الكسور ({key})",
+            )
+
+
 def can(*needed: str) -> bool:
     """فحص صلاحية داخل سياق الطلب الحالي (للأقنعة والمسلسلات)."""
     perms = current_permissions.get()
@@ -116,38 +183,17 @@ def can(*needed: str) -> bool:
 # 4) البوابة المركزية — تُركّب كـ dependency عام على مستوى التطبيق
 # ---------------------------------------------------------------------------
 
-async def permission_gate(
-    request: Request,
-    token: Optional[str] = Depends(oauth2_scheme),
-    db: Session = Depends(get_db),
-) -> None:
-    """يُطبَّق على كل مسار: المصادقة أولاً ثم صلاحية المسار المعلنة.
+def _gate_core(request: Request, method: str, path: str, token: Optional[str], db: Session):
+    """كل أعمال البوابة التي تلمس قاعدة البيانات — تُنفَّذ في threadpool وليس على حلقة الأحداث.
 
-    - المسارات العامة: تمر بلا فحص.
-    - مسارات الذات (me/switch-company): مصادقة فقط.
-    - أي مسار حقيقي آخر بلا قاعدة معلنة → 403 (فشل مغلق — والتغطية مُتحقق منها باختبار CI).
+    إصلاح تجميد 2026-11-27: تشغيل استعلامات المصادقة على حلقة الأحداث كان يجمّد الخدمة كلها
+    عند نفاد الـ pool (الانتظار على اللوب يمنع الـ teardown من إعادة الاتصالات — Deadlock ذاتي).
+    يعيد (user, rule, perms) — والقيمة None للقاعدة تعني مسار ذاتي يمر بمصادقة فقط.
     """
-    path = request.url.path
-    method = request.method.upper()
-
-    # مسارات التوثيق والوثائق التفاعلية ليست API عملاً.
-    if path in ("/docs", "/redoc", "/openapi.json", "/favicon.ico", "/metrics") or path.startswith(("/docs/",)):
-        return
-    if (method, path) in PUBLIC_ENDPOINTS:
-        return
-
-    # وسوم <img> لا ترسل ترويسات — تسمح بـ token في الاستعلام فقط لطلبات GET
-    # لمسارات الصور (ضيق عمداً؛ التوكن في الـ URL قد يظهر في سجلات البروكسي).
-    token = token or (
-        request.query_params.get("token") if method == "GET" and path.endswith("/image") else None
-    )
-
     user = get_current_user(request, token_header=token, db=db)  # يرفع 401/403 ويضبط db.info ويخزن في request.state
 
-    if (method, path) in SELF_ENDPOINTS:
-        return
-    if is_self_route(method, path):
-        return
+    if (method, path) in SELF_ENDPOINTS or is_self_route(method, path):
+        return user, None, None
 
     if not user.is_platform_admin:
         _company_id = db.info.get("company_id")
@@ -181,17 +227,57 @@ async def permission_gate(
             )
 
     perms = effective_permissions(db, user)
+    return user, rule, perms
+
+
+async def permission_gate(
+    request: Request,
+    token: Optional[str] = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
+) -> None:
+    """يُطبَّق على كل مسار: المصادقة أولاً ثم صلاحية المسار المعلنة.
+
+    - المسارات العامة: تمر بلا فحص.
+    - مسارات الذات (me/switch-company): مصادقة فقط.
+    - أي مسار حقيقي آخر بلا قاعدة معلنة → 403 (فشل مغلق — والتغطية مُتحقق منها باختبار CI).
+    """
+    path = request.url.path
+    method = request.method.upper()
+
+    # مسارات التوثيق والوثائق التفاعلية ليست API عملاً.
+    if path in ("/docs", "/redoc", "/openapi.json", "/favicon.ico", "/metrics") or path.startswith(("/docs/",)):
+        return
+    if (method, path) in PUBLIC_ENDPOINTS:
+        return
+
+    # وسوم <img> لا ترسل ترويسات — تسمح بـ token في الاستعلام فقط لطلبات GET
+    # لمسارات الصور (ضيق عمداً؛ التوكن في الـ URL قد يظهر في سجلات البروكسي).
+    token = token or (
+        request.query_params.get("token") if method == "GET" and path.endswith("/image") else None
+    )
+
+    # أعمال DB كاملة داخل threadpool — حلقة الأحداث لا تنتظر الاتصالات أبدًا (إصلاح تجميد 2026-11-27)
+    user, rule, perms = await run_in_threadpool(_gate_core, request, method, path, token, db)
+
+    if rule is None:
+        return  # مسار ذاتي — مصادقة فقط
+
     request.state.permissions = perms
+    # ContextVar يجب أن يُضبط على سياق اللوب (وليس داخل الـ thread) حتى يراه الهاندلر المتزامن
     current_permissions.set(perms)
     if rule.perms_all:
-        if "*" in perms or all(code in perms for code in rule.perms_all):
-            return
-    elif user_has_permission(perms, *rule.perms):
-        return
-    raise HTTPException(
-        status.HTTP_403_FORBIDDEN,
-        "ليس لديك صلاحية للقيام بهذا الإجراء" if perms else "No permission",
-    )
+        allowed = "*" in perms or all(code in perms for code in rule.perms_all)
+    else:
+        allowed = user_has_permission(perms, *rule.perms)
+    if not allowed:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "ليس لديك صلاحية للقيام بهذا الإجراء" if perms else "No permission",
+        )
+    # منع الكسور: صلاحية صريحة فقط — الـ wildcard * لا يفعّلها تلقائيًا (إصلاح 2026-11-27:
+    # كان الأدمن ممنوعًا من الكسور العشرية رغم أنه لم يطلب هذا الوضع، وكان يكسر 6 اختبارات)
+    if "inventory.product.integer_quantity" in perms:
+        await _reject_fractional_quantities(request)
 
 
 def require_permission(*needed: str):

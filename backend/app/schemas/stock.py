@@ -16,6 +16,103 @@ class StockAdjustment(BaseModel):
     warehouse_id: Optional[int] = Field(default=None, description="Defaults to the product's own warehouse.")
 
 
+class IncomingStockCreate(BaseModel):
+    branch_id: int = Field(gt=0)
+    warehouse_id: int = Field(gt=0)
+    product_id: int = Field(gt=0)
+    quantity: Decimal = Field(ge=1, max_digits=12, decimal_places=3)
+    note: Optional[str] = Field(default=None, max_length=200)
+    serials: List[str] = Field(default_factory=list, max_length=500)
+
+
+class OutgoingStockCreate(BaseModel):
+    branch_id: int = Field(gt=0)
+    warehouse_id: int = Field(gt=0)
+    product_id: int = Field(gt=0)
+    quantity: Decimal = Field(ge=1, max_digits=12, decimal_places=3)
+    note: Optional[str] = Field(default=None, max_length=200)
+    serials: List[str] = Field(default_factory=list, max_length=500)
+
+
+class OutgoingStockOut(BaseModel):
+    reference: str
+    branch_id: int
+    branch_name: str
+    warehouse_id: int
+    warehouse_name: str
+    product_id: int
+    product_name: str
+    sku: str
+    quantity: float
+    unit_cost: Optional[Decimal] = None
+    total_cost: Optional[Decimal] = None
+    reason: str
+    created_at: datetime
+
+
+class IncomingStockOut(BaseModel):
+    reference: str
+    branch_id: int
+    branch_name: str
+    warehouse_id: int
+    warehouse_name: str
+    product_id: int
+    product_name: str
+    sku: str
+    quantity: float
+    unit_cost: Optional[Decimal] = None
+    total_cost: Optional[Decimal] = None
+    reason: str
+    created_at: datetime
+    qc_pending: bool = False
+
+
+class StockDocumentLineUpdate(BaseModel):
+    movement_id: Optional[int] = Field(default=None, gt=0)
+    product_id: int = Field(gt=0)
+    quantity: Decimal = Field(ge=1, max_digits=12, decimal_places=3)
+    serials: List[str] = Field(default_factory=list, max_length=500)
+
+
+class StockDocumentLineOut(BaseModel):
+    movement_id: int
+    product_id: int
+    product_name: str
+    sku: str
+    quantity: float
+    warehouse_balance: Optional[float] = None
+    unit_cost: Optional[Decimal] = None
+    total_cost: Optional[Decimal] = None
+    serials: List[str] = Field(default_factory=list)
+
+
+class StockDocumentOut(BaseModel):
+    id: int
+    reference: str
+    branch_id: int
+    branch_name: str
+    warehouse_id: int
+    warehouse_name: str
+    product_id: int
+    product_name: str
+    sku: str
+    quantity: float
+    reason: str
+    created_at: datetime
+    qc_pending: bool = False
+    unit_cost: Optional[Decimal] = None
+    total_cost: Optional[Decimal] = None
+    warehouse_balance: Optional[float] = None
+    items: List[StockDocumentLineOut] = Field(default_factory=list)
+
+
+class StockDocumentUpdate(BaseModel):
+    quantity: Optional[Decimal] = Field(default=None, ge=1, max_digits=12, decimal_places=3)
+    product_id: Optional[int] = Field(default=None, gt=0)
+    items: Optional[List[StockDocumentLineUpdate]] = Field(default=None, min_length=1, max_length=100)
+    note: Optional[str] = Field(default=None, max_length=200)
+
+
 class StockMovementOut(ORMModel):
     id: int
     product_id: int
@@ -98,7 +195,7 @@ class StocktakeOut(BaseModel):
 
 class TransferItemIn(BaseModel):
     product_id: int
-    quantity: float = Field(gt=0)
+    quantity: float = Field(ge=1)
 
 
 class TransferCreate(BaseModel):
@@ -111,7 +208,7 @@ class TransferCreate(BaseModel):
 
 class TransferReceiveItemIn(BaseModel):
     product_id: int
-    quantity: float = Field(gt=0)
+    quantity: float = Field(ge=1)
 
 
 class TransferReceiveIn(BaseModel):

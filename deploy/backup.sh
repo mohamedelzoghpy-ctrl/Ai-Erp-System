@@ -15,7 +15,7 @@
 #   * Optional off-server copy via OFFSERVER_RSYNC (second host).
 #   * No partial or corrupt archives are ever kept as final backups.
 #
-# Env: BACKUP_DIR (default ./backups), KEEP_DAYS (default 14),
+# Env: BACKUP_DIR (default ./backups), KEEP_DAYS (default 14), KEEP_COUNT (default 10),
 #      COMPOSE_FILE (default deploy/docker-compose.prod.yml),
 #      VERIFY (1 = verify after write), DRY_RUN (1 = no write),
 #      OFFSERVER_RSYNC (shell command to run on each archive, e.g.
@@ -26,6 +26,7 @@ cd "$(dirname "$0")/.."
 
 BACKUP_DIR="${BACKUP_DIR:-./backups}"
 KEEP_DAYS="${KEEP_DAYS:-14}"
+KEEP_COUNT="${KEEP_COUNT:-10}"
 COMPOSE_FILE="${COMPOSE_FILE:-deploy/docker-compose.prod.yml}"
 VERIFY="${VERIFY:-0}"
 DRY_RUN="${DRY_RUN:-0}"
@@ -80,12 +81,18 @@ if [[ -n "$OFFSERVER_RSYNC" ]]; then
   fi
 fi
 
-# Retention: delete archives older than KEEP_DAYS (filename pattern only).
+# Retention: keep the newest KEEP_COUNT archives and delete archives older than KEEP_DAYS.
 deleted=0
 while IFS= read -r old; do
   rm -f "$old"
   deleted=$((deleted + 1))
-done < <(find "$BACKUP_DIR" -maxdepth 1 -type f -name 'erp_[0-9_]*.sql.gz' -mtime "+${KEEP_DAYS}" -print -quit 2>/dev/null)
+done < <(
+  {
+    find "$BACKUP_DIR" -maxdepth 1 -type f -name 'erp_[0-9_]*.sql.gz' -mtime "+${KEEP_DAYS}" -print
+    find "$BACKUP_DIR" -maxdepth 1 -type f -name 'erp_[0-9_]*.sql.gz' -printf '%T@ %p\n' |
+      sort -rn | tail -n +$((KEEP_COUNT + 1)) | cut -d' ' -f2-
+  } | sort -u
+)
 
 if [[ "${VERIFY:-0}" -eq 1 ]]; then
   # Post-write verification: gzip integrity + checksum match + a valid dump header.

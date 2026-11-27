@@ -67,6 +67,35 @@ def test_sales_return_update_has_distinct_permission():
     assert "sales.return.create" not in rule.perms
 
 
+def test_sales_catalog_includes_stock_overdraft_prevention_permission():
+    from app.permissions.catalog import catalog_tree
+
+    sales = next(module for module in catalog_tree() if module["module"] == "sales")
+    order = next(resource for resource in sales["resources"] if resource["resource"] == "order")
+    permission = next(p for p in order["permissions"] if p["code"] == "sales.order.require_stock_balance")
+    assert "السحب على المكشوف" in permission["label"]
+    assert "sales.order.require_stock_balance" in ALL_PERMISSIONS
+    min_quantity = next(p for p in order["permissions"] if p["code"] == "sales.order.minimum_quantity")
+    assert "الحد الأدنى للكمية" in min_quantity["label"]
+    assert "sales.order.minimum_quantity" in ALL_PERMISSIONS
+    assert "inventory.product.integer_quantity" in ALL_PERMISSIONS
+    assert "الكسور" in ALL_PERMISSIONS["inventory.product.integer_quantity"]["label"]
+
+
+def test_incoming_stock_route_requires_dedicated_inventory_permission():
+    rule = match_rule("POST", "/incoming-stock")
+    assert rule is not None
+    assert rule.perms == ("inventory.product.incoming_stock",)
+    assert ALL_PERMISSIONS["inventory.product.incoming_stock"]["is_dangerous"] is False
+
+
+def test_outgoing_stock_route_requires_dedicated_inventory_permission():
+    rule = match_rule("POST", "/outgoing-stock")
+    assert rule is not None
+    assert rule.perms == ("inventory.product.outgoing_stock",)
+    assert ALL_PERMISSIONS["inventory.product.outgoing_stock"]["is_dangerous"] is False
+
+
 def test_posting_actions_require_post_permission():
     journal = match_rule("POST", "/journal-entries/42/approve")
     sales = match_rule("POST", "/sales-orders/42/confirm")
@@ -76,6 +105,47 @@ def test_posting_actions_require_post_permission():
     assert sales is not None and sales.perms_all == ("sales.order.confirm", "sales.order.post")
     assert purchase is not None and purchase.perms_all == ("purchasing.order.receive", "purchasing.order.post")
     assert close is not None and close.perms_all == ("manufacturing.order.close", "manufacturing.order.post")
+
+
+def test_operational_quantity_inputs_require_at_least_one():
+    from pydantic import ValidationError
+
+    from app.schemas import IncomingStockCreate, OutgoingStockCreate, PosItem, SalesItemIn, TransferItemIn
+    from app.schemas.returns import ReturnItemIn
+
+    for schema, payload in (
+        (SalesItemIn, {"product_id": 1, "quantity": 0}),
+        (SalesItemIn, {"product_id": 1, "quantity": 0.5}),
+        (PosItem, {"product_id": 1, "quantity": 0}),
+        (ReturnItemIn, {"order_item_id": 1, "quantity": 0.5}),
+        (TransferItemIn, {"product_id": 1, "quantity": 0.5}),
+        (IncomingStockCreate, {"branch_id": 1, "warehouse_id": 1, "product_id": 1, "quantity": 0.5}),
+        (OutgoingStockCreate, {"branch_id": 1, "warehouse_id": 1, "product_id": 1, "quantity": 0.5}),
+    ):
+        with pytest.raises(ValidationError):
+            schema.model_validate(payload)
+
+    assert SalesItemIn(product_id=1, quantity=1).quantity == 1
+    assert SalesItemIn(product_id=1, quantity=1.5).quantity == 1.5
+
+
+def test_integer_quantity_permission_rejects_fractional_api_inputs(client, admin_token):
+    uid = _create_staff(client, admin_token, "integer-qty-staff")
+    branches = client.get("/company/branches", headers=_auth(admin_token)).json()
+    warehouse = client.post("/warehouses", json={"name": "Integer quantity warehouse", "code": "IQW"}, headers=_auth(admin_token)).json()
+    product = client.post("/products", json={"sku": "INTEGER-QTY", "name": "Integer quantity item", "quantity": 5, "warehouse_id": warehouse["id"]}, headers=_auth(admin_token)).json()
+    section = client.post("/access-sections", json={"code": "integer-qty", "name": "صلاحية الكميات"}, headers=_auth(admin_token)).json()
+    assert client.put(f"/access-sections/{section['id']}/permissions", json={
+        "permission_codes": ["inventory.product.incoming_stock", "inventory.product.integer_quantity"],
+    }, headers=_auth(admin_token)).status_code == 200
+    assert client.put(f"/auth/users/{uid}/section", json={"section_id": section["id"]}, headers=_auth(admin_token)).status_code == 200
+    staff_headers = _auth(_staff_token(client, "integer-qty-staff"))
+    payload = {"branch_id": warehouse["branch_id"], "warehouse_id": warehouse["id"], "product_id": product["id"]}
+    assert client.post("/incoming-stock", json={**payload, "quantity": 1.5}, headers=staff_headers).status_code == 422
+    assert client.post("/incoming-stock", json={**payload, "quantity": 1}, headers=staff_headers).status_code == 201
+    # الأسعار ليست كميات، والجرد والتسوية ذوا الإشارة مستثنيان عمدًا.
+    from app.permissions.engine import _find_fractional_quantity
+    assert _find_fractional_quantity({"unit_price": 1.5, "counted_qty": 0.5, "change": -0.5, "reorder_level": 0.5}) == "reorder_level"
 
 
 # ---------- 2) سيناريوهات القسم + الفرد ----------

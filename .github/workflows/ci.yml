@@ -47,6 +47,8 @@ jobs:
         run: python -m pip install -r requirements-dev.txt
       - name: Lint (ruff — real-error gate)
         run: python -m ruff check app alembic
+      - name: "Ratchet — type: ignore لا ينمو (حملة 2026-11-20)"
+        run: python3 scripts/type_ignore_ratchet.py
       - name: Compile backend and migrations
         run: python -m compileall -q app alembic
       - name: Validate PostgreSQL migrations
@@ -64,7 +66,7 @@ jobs:
       - name: Run the FULL test suite (SQLite in-memory) + PostgreSQL purchase reversal
         env:
           ERP_TEST_DATABASE_URL: postgresql+psycopg2://erp:erp_test_password@localhost:5432/erp_test_purchase_receipt
-        run: python -m pytest -q
+        run: python -m pytest -q --cov=app --cov-report=term-missing --cov-report=term --cov-report=xml:coverage.xml --cov-branch
         # تدقيق 2026-11-18: كان CI يشغّل ملف اختبار واحد من 84 — 440 اختبارًا بلا بوابة انحدار.
         # الآن الـ suite كاملًا؛ ملف FOR UPDATE/Decimal يعمل على Postgres عبر ERP_TEST_DATABASE_URL
         # والباقي على SQLite كما في محلي — أي انحدار يوقف الدمج.
@@ -85,5 +87,81 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
       - run: npm run lint
-      - run: npm test -- --run
+      - run: npm run test:coverage -- --run
       - run: npm run build
+
+  mobile-tests:
+    name: Mobile tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - run: npm ci
+      - run: npm test -- --runInBand
+      - run: npm run typecheck
+
+  e2e-tests:
+    name: PostgreSQL Playwright smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: erp
+          POSTGRES_PASSWORD: erp_test_password
+          POSTGRES_DB: erp_db
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U erp -d erp_db"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      POSTGRES_PASSWORD: erp_test_password
+      SECRET_KEY: ci-only-secret-key-at-least-48-random-looking-characters
+      E2E_PASSWORD: ci-e2e-password-123
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Start backend and frontend
+        run: |
+          docker compose up -d --build db backend frontend
+          for i in {1..60}; do
+            if curl -fsS http://127.0.0.1:8080/api/health >/dev/null; then exit 0; fi
+            sleep 2
+          done
+          docker compose logs
+          exit 1
+      - name: Create isolated E2E admin
+        run: |
+          curl -fsS -X POST http://127.0.0.1:8080/api/auth/setup \
+            -H 'Content-Type: application/json' \
+            -d '{"username":"admin","password":"ci-e2e-password-123"}'
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Install Playwright Chromium
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+      - name: Run Playwright smoke tests
+        working-directory: frontend
+        env:
+          E2E_BASE_URL: http://127.0.0.1:8080
+        run: npm run test:e2e

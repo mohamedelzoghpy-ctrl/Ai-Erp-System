@@ -14,7 +14,7 @@ services:
       timeout: 5s
       retries: 10
 
-  # نسخة احتياطية كل ساعة إلى ./backups (المجلد الدائم على المضيف) — تُحفظ أحدث 48 نسخة (يومين بالساعة)
+  # نسخة احتياطية كل ساعتين إلى ./backups (المجلد الدائم على المضيف) — الاحتفاظ بأحدث 10 نسخ تلقائية
   db-backup:
     image: postgres:16-alpine
     restart: unless-stopped
@@ -29,24 +29,31 @@ services:
       - sh
       - -c
       - |
-        echo "[db-backup] hourly pg_dump → /backups (احتفاظ بيوم كامل — الأقدم من 24 ساعة يُحذف)"
-        # كل ساعة: pg_dump → ملف مؤقت → فحص نجاح وحجم → ضغط → احتفاظ زمني بيوم (طلب 2026-11-19)
-        # عند الفشل: إعادة المحاولة بعد دقيقة | الفجوات الطويلة = نوم الجهاز (الحاويات تتوقف معه)
+        echo "[db-backup] pg_dump every 2 hours → /backups (احتفاظ بأحدث 10 نسخ تلقائية)"
+        # نبضة كل 60 ثانية مع عدّاد زمني: عند إغلاق/نوم الجهاز ثم فتحه تكتشف الحلقة
+        # الفجوة فورًا وتأخذ النسخة مباشرة بدل انتظار ما تبقى من الساعة (طلب 2026-11-21)
+        # كل ساعتين: pg_dump → ملف مؤقت → فحص نجاح وحجم → ضغط → تنظيف بعدد النسخ
+        # عند الفشل: إعادة المحاولة بعد 10 دقائق | الفجوات الطويلة = نوم الجهاز (الحاويات تتوقف معه)
+        last_run=0
         while true; do
-          ts=$$(date +%Y%m%d-%H%M%S)
-          tmp="/backups/.tmp-$$ts.sql"
-          out="/backups/auto-erp_db-$$ts.sql.gz"
-          if pg_dump -h db -U erp -d erp_db > "$$tmp" && [ -s "$$tmp" ]; then
-            gzip -c "$$tmp" > "$$out" && rm -f "$$tmp"
-            echo "[$$(date)] backup OK: $$out"
-            # نُبقي التلقائية الأحدث من 24 ساعة (يوم كامل بالساعة) — الأقدم يُحذف بالوقت لا بالعدد
-            find /backups -name "auto-erp_db-*.sql.gz" -mmin +1440 -delete 2>/dev/null
-            sleep 3600
-          else
-            rm -f "$$tmp"
-            echo "[$$(date)] backup FAILED — retry in 60s"
-            sleep 60
+          now=$$(date +%s)
+          if [ $$((now - last_run)) -ge 7200 ]; then
+            ts=$$(date +%Y%m%d-%H%M%S)
+            tmp="/backups/.tmp-$$ts.sql"
+            out="/backups/auto-erp_db-$$ts.sql.gz"
+            if pg_dump -h db -U erp -d erp_db > "$$tmp" && [ -s "$$tmp" ]; then
+              gzip -c "$$tmp" > "$$out" && rm -f "$$tmp"
+              echo "[$$(date)] backup OK: $$out"
+              last_run=$$now
+              # الاحتفاظ بأحدث 10 نسخ تلقائية (SQL وJSON) دون حذف النسخ اليدوية.
+              ls -1t /backups/auto-*.sql.gz /backups/auto-*.json.gz 2>/dev/null | tail -n +11 | xargs -r rm -f
+            else
+              rm -f "$$tmp"
+              echo "[$$(date)] backup FAILED — retry in 10 min"
+              last_run=$$((now - 3000))
+            fi
           fi
+          sleep 60
         done
 
   backend:
@@ -71,8 +78,11 @@ services:
       ETA_ENC_KEY: ${ETA_ENC_KEY:-}
       # النسخ الاحتياطية: داخل الحاوية وعلى القرص المضيف (./backups) — لا تضيع عند إعادة الإنشاء
       BACKUP_DIR: /srv/backups
+      # سجل الأخطاء: ملفات دوارة على المضيف (./logs) — النسخة الكاملة حتى لو تعطلت قاعدة البيانات
+      LOG_DIR: /srv/logs
     volumes:
       - ./backups:/srv/backups
+      - ./logs:/srv/logs
     ports:
       - "127.0.0.1:8000:8000"
 
@@ -84,9 +94,10 @@ services:
     depends_on:
       - backend
     ports:
-      - "8080:80"
+      # nginx الداخلي الآن على 8080 (غير مميز) — المنفذ الخارجي كما هو
+      - "8080:8080"
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/ >/dev/null 2>&1 || exit 1"]
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/ >/dev/null 2>&1 || exit 1"]
       interval: 30s
       timeout: 5s
       retries: 3

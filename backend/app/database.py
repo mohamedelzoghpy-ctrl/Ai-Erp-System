@@ -24,10 +24,15 @@ def _pool_int_setting(name: str, default: int, minimum: int) -> int:
     return value
 
 
-DATABASE_POOL_SIZE = _pool_int_setting("DATABASE_POOL_SIZE", 5, 1)
-DATABASE_MAX_OVERFLOW = _pool_int_setting("DATABASE_MAX_OVERFLOW", 10, 0)
+DATABASE_POOL_SIZE = _pool_int_setting("DATABASE_POOL_SIZE", 10, 1)
+DATABASE_MAX_OVERFLOW = _pool_int_setting("DATABASE_MAX_OVERFLOW", 20, 0)
 DATABASE_POOL_TIMEOUT = _pool_int_setting("DATABASE_POOL_TIMEOUT", 30, 1)
 DATABASE_POOL_RECYCLE = _pool_int_setting("DATABASE_POOL_RECYCLE", 3600, 30)
+
+# صمّام أمان (2026-11-27): أي ترانزاكشن يبقى خاملاً 120 ثانية يُقتل على مستوى قاعدة البيانات —
+# يمنع تسريب الجلسات (انقطاع العميل أثناء الطلب) من استنفاد الـ pool وتجميد الخدمة.
+_PG_SAFETY_OPTIONS = "-c idle_in_transaction_session_timeout=120000"
+_CONNECT_ARGS = {} if DATABASE_URL.startswith("sqlite") else {"options": _PG_SAFETY_OPTIONS}
 
 engine = create_engine(
     DATABASE_URL,
@@ -38,6 +43,7 @@ engine = create_engine(
     pool_timeout=DATABASE_POOL_TIMEOUT,
     pool_size=DATABASE_POOL_SIZE,
     max_overflow=DATABASE_MAX_OVERFLOW,
+    connect_args=_CONNECT_ARGS,
 )
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)

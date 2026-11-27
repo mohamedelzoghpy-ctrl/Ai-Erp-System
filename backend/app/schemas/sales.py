@@ -18,7 +18,7 @@ class ConfirmOptions(BaseModel):
 
 class SalesItemIn(BaseModel):
     product_id: int
-    quantity: float = Field(gt=0)
+    quantity: float = Field(ge=1)
     unit_price: Optional[Decimal] = Field(
         default=None, ge=0, description="Defaults to the product's current sale price."
     )
@@ -83,7 +83,7 @@ class SalesOrderOut(ORMModel):
 
 class PosItem(BaseModel):
     product_id: int
-    quantity: float = Field(gt=0)
+    quantity: float = Field(ge=1)
 
 
 class PosPaymentLeg(BaseModel):

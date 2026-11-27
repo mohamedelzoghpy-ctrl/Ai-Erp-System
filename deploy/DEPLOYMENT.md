@@ -14,7 +14,9 @@ docker compose -f deploy/docker-compose.prod.yml --env-file .env up -d --build
 Open `https://your-domain` and create the first admin account on the setup screen. Migrations run automatically when the backend starts.
 
 ## 3. Database connection budget
-`DATABASE_POOL_SIZE` and `DATABASE_MAX_OVERFLOW` configure SQLAlchemy per backend process. Defaults are 5 and 10. Estimate the maximum application connections as:
+`DATABASE_POOL_SIZE`, `DATABASE_MAX_OVERFLOW`, `DATABASE_POOL_TIMEOUT`, and `DATABASE_POOL_RECYCLE`
+configure SQLAlchemy per backend process. Defaults are 5, 10, 30 seconds, and 3600 seconds.
+Estimate the maximum application connections as:
 
 ```text
 backend replicas × worker processes × (DATABASE_POOL_SIZE + DATABASE_MAX_OVERFLOW)

@@ -23,14 +23,14 @@ class LotIn(BaseModel):
     product_id: int
     warehouse_id: int = Field(description="المخزن إلزامي — الصرف من اللوطات مقيّد بمخزن")
     lot_code: str = Field(min_length=1, max_length=60)
-    qty: float = Field(gt=0)
+    qty: float = Field(ge=1)
     expiry_date: Optional[date] = None
     reference: Optional[str] = Field(default=None, max_length=80)
 
 
 class LotWriteOff(BaseModel):
     """إعدام/هالك من لوط — حركة مخزنية معكوسة موثقة بالسبب."""
-    qty: float = Field(gt=0)
+    qty: float = Field(ge=1)
     reason: str = Field(min_length=1, max_length=200)
 
 

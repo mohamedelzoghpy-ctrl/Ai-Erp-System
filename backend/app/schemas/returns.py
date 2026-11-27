@@ -12,7 +12,7 @@ from .payments import PaymentMethod
 class ReturnItemIn(BaseModel):
     order_item_id: Optional[int] = None
     product_id: Optional[int] = None  # required when the return is not tied to an order line
-    quantity: float = Field(gt=0)
+    quantity: float = Field(ge=1)
     unit_price: Optional[Decimal] = Field(default=None, ge=0, description="Used for order-less returns; defaults to the product's sale/cost price")
 
 
@@ -33,7 +33,7 @@ class PurchaseReturnLineUpdate(BaseModel):
     return_item_id: Optional[int] = None  # absent = add a line; omitted existing lines are removed
     order_item_id: Optional[int] = None  # required for a new line on an original purchase order
     product_id: Optional[int] = None  # required for a new standalone line
-    quantity: float = Field(gt=0)
+    quantity: float = Field(ge=1)
     unit_price: Optional[Decimal] = Field(default=None, ge=0)
 
 
@@ -45,7 +45,7 @@ class PurchaseReturnUpdate(BaseModel):
 
 class SalesReturnLineQty(BaseModel):
     return_item_id: int
-    quantity: float = Field(gt=0)
+    quantity: float = Field(ge=1)
 
 
 class SalesReturnUpdate(BaseModel):

@@ -147,9 +147,10 @@ def _check_login_allowed(key: str) -> None:
         q = _recent_failures(key, now)
         if len(q) >= LOGIN_MAX_FAILURES:
             retry = max(1, int(LOGIN_WINDOW_SECONDS - (now - q[0])))
+            minutes = max(1, (retry + 59) // 60)
             raise HTTPException(
                 status.HTTP_429_TOO_MANY_REQUESTS,
-                "Too many failed login attempts, try again later",
+                f"محاولات دخول خاطئة كثيرة — حاول مجددًا بعد {minutes} دقيقة تقريبًا",
                 headers={"Retry-After": str(retry)},
             )
 

@@ -9,7 +9,11 @@ WORKDIR /srv
 COPY requirements.txt .
 RUN pip install -r requirements.txt
 
-COPY . .
+# نسخ صريحة بدل COPY . . (docker:S6470): الصورة تحتاج app + alembic فقط،
+# وأي ملف جديد حساس لن يتسلل تلقائيًا. tests/scripts تبقى خارج الصورة.
+COPY alembic.ini ./
+COPY alembic ./alembic
+COPY app ./app
 
 # Run as an unprivileged user.
 RUN useradd --create-home --uid 10001 appuser && chown -R appuser /srv

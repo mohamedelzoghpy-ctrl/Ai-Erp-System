@@ -10,7 +10,7 @@ from .common import ORMModel
 
 class LeadQuotationItemIn(BaseModel):
     product_id: int
-    quantity: float = Field(gt=0)
+    quantity: float = Field(ge=1)
     unit_price: Decimal = Field(ge=0)
 
 

@@ -58,7 +58,7 @@ from .common import (
 @production_orders.get("/mrp/suggestions", response_model=schemas.MrpSuggestionOut)
 def mrp_suggestions(
     product_id: int,
-    qty: float = Query(gt=0),
+    qty: float = Query(ge=1),
     warehouse_id: Optional[int] = Query(None, description="قارن الرصيد بمخزن محدد (مخزن صرف الخامات) بدل كل الشركة"),
     db: Session = Depends(get_db),
     _: models.User = Depends(get_current_user),
