@@ -92,6 +92,8 @@ export default function Budgets() {
   const [amount, setAmount] = useState("");
   const [draft, setDraft] = useState<{ account_id: number; account_code: string; account_name: string; month: number; amount: number }[]>([]);
   const [editing, setEditing] = useState(false);
+  const [lineDraft, setLineDraft] = useState<{ budgetId: number; lines: BudgetLine[] } | null>(null);
+  const editingLines = lineDraft?.budgetId === selected ? lineDraft.lines : detail.data?.lines ?? [];
 
   const plAccounts = (accounts.data ?? []).filter((a) => !a.is_group && (a.type === "revenue" || a.type === "expense"));
 
@@ -103,12 +105,13 @@ export default function Budgets() {
 
   const doSaveLines = () => void act.run(async () => {
     if (!selected) return;
-    const d = detail.data;
-    if (!d) return;
+    if (!detail.data) return;
     await api.put(`/budgets/${selected}`, {
-      lines: d.lines.map((l) => ({ account_id: l.account_id, month: l.month, amount: String(l.amount) })),
+      lines: editingLines.map((l) => ({ account_id: l.account_id, month: l.month, amount: String(l.amount) })),
     });
     setEditing(false);
+    setLineDraft(null);
+    detail.reload();
     list.reload();
   });
 
@@ -206,11 +209,11 @@ export default function Budgets() {
                       <tr key={b.id} style={selected === b.id ? { background: "var(--primary-bg, #eef3ff)" } : undefined}>
                         <td><b>{b.year}</b></td>
                         <td>
-                          <button className="linklike" onClick={() => { setSelected(b.id); setEditing(false); }}>{b.name}</button>
+                          <button className="linklike" onClick={() => { setSelected(b.id); setEditing(false); setLineDraft(null); }}>{b.name}</button>
                           <div className="muted" style={{ fontSize: 11 }}>{t("بنود")}: {num(b.lines_count)}</div>
                         </td>
                         <td className="num">{money(b.total_budget)}</td>
-                        <td className="actions"><button className="btn btn-sm btn-danger" disabled={act.busy} onClick={() => doDelete(b.id)}>🗑</button></td>
+                        <td className="actions"><button className="btn-delete" disabled={act.busy} onClick={() => doDelete(b.id)}></button></td>
                       </tr>
                     ))}
                   </tbody>
@@ -252,23 +255,21 @@ export default function Budgets() {
                         <table>
                           <thead><tr><th>{t("الحساب")}</th><th className="num">{t("الشهر")}</th><th className="num">{t("المبلغ")}</th><th></th></tr></thead>
                           <tbody>
-                            {detail.data.lines.map((l, i) => (
+                            {editingLines.map((l, i) => (
                               <tr key={i}>
                                 <td><b dir="ltr">{l.account_code}</b> {l.account_name}</td>
                                 <td className="num">{MONTHS[l.month - 1]}</td>
                                 <td className="num">
                                   <input type="number" min={0} value={l.amount} style={{ width: 110 }}
                                     onChange={(e) => {
-                                      const v = e.target.value;
-                                      detail.data!.lines = detail.data!.lines.map((x, j) => (j === i ? { ...x, amount: Number(v) } : x));
-                                      detail.reload();
+                                      const v = Number(e.target.value);
+                                      setLineDraft({ budgetId: selected!, lines: editingLines.map((x, j) => (j === i ? { ...x, amount: v } : x)) });
                                     }} />
                                 </td>
                                 <td className="actions">
-                                  <button className="btn btn-sm btn-danger" onClick={() => {
-                                    detail.data!.lines = detail.data!.lines.filter((_, j) => j !== i);
-                                    detail.reload();
-                                  }}>🗑</button>
+                                  <button className="btn-delete" onClick={() => {
+                                    setLineDraft({ budgetId: selected!, lines: editingLines.filter((_, j) => j !== i) });
+                                  }}></button>
                                 </td>
                               </tr>
                             ))}
@@ -277,14 +278,18 @@ export default function Budgets() {
                       </div>
                       <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
                         <button className="btn btn-primary" disabled={act.busy} onClick={doSaveLines}>💾 {t("حفظ البنود")}</button>
-                        <button className="btn" onClick={() => { setEditing(false); detail.reload(); }}>{t("إلغاء")}</button>
+                        <button className="btn" onClick={() => { setEditing(false); setLineDraft(null); }}>{t("إلغاء")}</button>
                       </div>
                     </div>
                   )}
                   {report.data && (
                     <>
                       <div style={{ display: "flex", gap: 8, marginBottom: 8 }}>
-                        <button className="btn" onClick={() => setEditing((v) => !v)}>{editing ? t("عرض التقرير") : `✏️ ${t("تعديل البنود")}`}</button>
+                        <button className="btn" onClick={() => {
+                          if (editing) setLineDraft(null);
+                          else if (selected !== null) setLineDraft({ budgetId: selected, lines: detail.data?.lines ?? [] });
+                          setEditing((v) => !v);
+                        }}>{editing ? t("عرض التقرير") : `✏️ ${t("تعديل البنود")}`}</button>
                       </div>
                       {!editing && <ReportView rep={report.data} />}
                     </>

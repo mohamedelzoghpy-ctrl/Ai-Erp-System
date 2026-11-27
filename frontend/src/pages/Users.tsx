@@ -25,6 +25,7 @@ interface UserRow {
   role: string;
   is_active: boolean;
   is_platform_admin: boolean;
+  accounting_read_only: boolean;
   created_at: string;
   branch_ids: number[];
   warehouse_ids: number[];
@@ -76,9 +77,16 @@ const MON_ENTITY: Record<string, string> = {
 
 /** قائمة المستخدمين + إضافة مستخدم جديد (الإضافة من داخل الصفحة، مش من الشريط الجانبي). */
 export default function Users() {
-  const { user } = useAuth();
+  const { user, can, isAdmin, isPlatformAdmin } = useAuth();
+  const canAssignRoles = can("admin.user.role_manage");
+  const canAssignAdmin = isAdmin || isPlatformAdmin;
   const { t, lang } = useI18n();
-  const users = useFetch(() => api.get<UserRow[]>("/auth/users"), "users-list");
+  // فلتر الحالة: النشطون افتراضيًا — الموقوفون (المحذوفون) يظهرون عند اختيارهم صراحة
+  const [statusFilter, setStatusFilter] = useState<"active" | "inactive" | "all">("active");
+  const users = useFetch(
+    () => api.get<UserRow[]>(`/auth/users?status=${statusFilter}`),
+    `users-list-${statusFilter}`,
+  );
   const branches = useFetch(() => api.get<Branch[]>("/company/branches"), "users-branches");
   const warehouses = useFetch(() => api.get<Warehouse[]>("/warehouses?limit=500"), "users-whs");
 
@@ -87,7 +95,7 @@ export default function Users() {
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [search, setSearch] = useState("");
-  const [f, setF] = useState({ username: "", password: "", full_name: "", role: "staff" });
+  const [f, setF] = useState({ username: "", password: "", full_name: "", role: "staff", accounting_read_only: false });
   const [branchIds, setBranchIds] = useState<number[]>([]);
   const [warehouseIds, setWarehouseIds] = useState<number[]>([]);
 
@@ -100,12 +108,19 @@ export default function Users() {
   const toggle = (list: number[], id: number, setList: (v: number[]) => void) =>
     setList(list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
 
-  // وضع تعديل مستخدم: الاسم الكامل + الدور + الحالة + كلمة مرور جديدة (اختياری)
+  // وضع تعديل مستخدم: اسم المستخدم + الاسم الكامل + الدور + الحالة + كلمة مرور جديدة (اختياری)
   const [editing, setEditing] = useState<UserRow | null>(null);
-  const [ef, setEf] = useState({ full_name: "", role: "staff", is_active: true, password: "" });
+  const [ef, setEf] = useState({ username: "", full_name: "", role: "staff", is_active: true, password: "", accounting_read_only: false });
   const openEdit = (u: UserRow) => {
     setEditing(u);
-    setEf({ full_name: u.full_name ?? "", role: u.role, is_active: u.is_active, password: "" });
+    setEf({
+      username: u.username,
+      full_name: u.full_name ?? "",
+      role: u.role,
+      is_active: u.is_active,
+      password: "",
+      accounting_read_only: u.accounting_read_only,
+    });
     setError(null);
   };
   const self = editing && user && editing.id === user.id;
@@ -153,9 +168,20 @@ export default function Users() {
     setError(null);
     setBusy(true);
     const body: Record<string, unknown> = {};
+    if (ef.username.trim().toLowerCase() !== editing.username) {
+      if (ef.username.trim().length < 3) {
+        setError("اسم المستخدم لازم يكون 3 أحرف على الأقل.");
+        setBusy(false);
+        return;
+      }
+      body.username = ef.username.trim().toLowerCase();
+    }
     if (ef.full_name.trim() !== (editing.full_name ?? "")) body.full_name = ef.full_name.trim() || null;
     if (ef.role !== editing.role) body.role = ef.role;
     if (ef.is_active !== editing.is_active) body.is_active = ef.is_active;
+    if (ef.accounting_read_only !== editing.accounting_read_only) {
+      body.accounting_read_only = ef.accounting_read_only;
+    }
     if (ef.password.length > 0) {
       if (ef.password.length < 8) {
         setError("كلمة المرور الجديدة لازم تكون 8 أحرف على الأقل.");
@@ -186,11 +212,12 @@ export default function Users() {
         password: f.password,
         full_name: f.full_name.trim() || null,
         role: f.role,
+        accounting_read_only: f.accounting_read_only,
         branch_ids: branchIds,
         warehouse_ids: warehouseIds,
       });
       setOpenAdd(false);
-      setF({ username: "", password: "", full_name: "", role: "staff" });
+      setF({ username: "", password: "", full_name: "", role: "staff", accounting_read_only: false });
       setBranchIds([]);
       setWarehouseIds([]);
       setNote(`تم إنشاء المستخدم «${f.username.trim()}».`);
@@ -212,6 +239,11 @@ export default function Users() {
 
       <div className="toolbar page-actions" style={{ marginBottom: 14 }}>
         <input placeholder="ابحث بالاسم أو اسم المستخدم…" value={search} onChange={(e) => setSearch(e.target.value)} style={{ minWidth: 320 }} />
+        <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)} aria-label={t("الحالة")}>
+          <option value="active">{t("النشطون فقط")}</option>
+          <option value="inactive">{t("الموقوفون فقط")}</option>
+          <option value="all">{t("الكل")}</option>
+        </select>
       </div>
 
       <Alert>{users.error}</Alert>
@@ -231,6 +263,7 @@ export default function Users() {
                 <th>كود المستخدم</th>
                 <th>اسم المستخدم</th>
                 <th>الدور</th>
+                <th>المحاسبة والتدقيق</th>
                 <th>الحالة</th>
                 <th>الفرع</th>
                 <th>أُنشئ في</th>
@@ -253,6 +286,20 @@ export default function Users() {
                       </span>
                     )}
                   </td>
+                  <td>
+                    <span
+                      className="badge"
+                      style={{
+                        background: u.accounting_read_only ? "#fff4d6" : "#e6f6ee",
+                        color: u.accounting_read_only ? "#9a6700" : "#1a7f4b",
+                        borderRadius: 999,
+                        padding: "2px 10px",
+                        fontSize: 12,
+                      }}
+                    >
+                      {u.accounting_read_only ? "قراءة فقط" : "قراءة وكتابة"}
+                    </span>
+                  </td>
                   <td><ActiveBadge active={u.is_active} /></td>
                   <td>
                     {u.branch_ids && u.branch_ids.length > 0 ? (
@@ -273,16 +320,11 @@ export default function Users() {
                   <td>{new Date(u.created_at).toLocaleDateString("ar-EG")}</td>
                   <td className="actions">
                     <button className="btn-edit" onClick={() => openEdit(u)}>تعديل</button>{" "}
-                    <button
-                      className="btn btn-sm"
-                      style={{ color: "#6b21a8", borderColor: "#6b21a8" }}
-                      onClick={() => openMonitor(u)}
-                    >
-                      👁️ مراقبة
+                    <button className="btn-view" onClick={() => openMonitor(u)}>
+                      مراقبة
                     </button>{" "}
                     <button
-                      className="btn btn-sm"
-                      style={{ color: "var(--danger)", borderColor: "var(--danger)" }}
+                      className="btn-delete"
                       disabled={deleting === u.id}
                       onClick={() => setConfirmDel(u)}
                     >
@@ -314,12 +356,20 @@ export default function Users() {
             <input dir="ltr" type="password" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} required minLength={8} maxLength={128} />
           </Field>
           <Field label="الدور">
-            <select value={f.role} onChange={(e) => setF({ ...f, role: e.target.value })}>
+            <select value={f.role} onChange={(e) => setF({ ...f, role: e.target.value })} disabled={!canAssignRoles}>
               <option value="staff">موظف — صلاحيات محدودة حسب الفرع/المخزن</option>
               <option value="manager">مدير — صلاحيات كاملة داخل الشركة</option>
-              <option value="admin">مدير عام — كل الصلاحيات + إدارة المستخدمين</option>
+              {canAssignAdmin && <option value="admin">مدير عام — كل الصلاحيات + إدارة المستخدمين</option>}
             </select>
           </Field>
+          <label className="check" style={{ marginTop: 10 }}>
+            <input
+              type="checkbox"
+              checked={f.accounting_read_only}
+              onChange={(e) => setF({ ...f, accounting_read_only: e.target.checked })}
+            />
+            وضع قراءة فقط في المحاسبة والتدقيق
+          </label>
 
           {(branches.data ?? []).length > 0 && (
             <>
@@ -354,7 +404,7 @@ export default function Users() {
           )}
 
           <div className="form-actions" style={{ marginTop: 14 }}>
-            <button className="btn btn-primary" disabled={busy || !f.username.trim() || f.password.length < 8}>
+            <button type="submit" className="btn btn-primary" disabled={busy || !f.username.trim() || f.password.length < 8}>
               {busy ? "جارٍ الحفظ…" : "إنشاء المستخدم"}
             </button>
             <button type="button" className="btn" onClick={() => setOpenAdd(false)}>
@@ -370,14 +420,17 @@ export default function Users() {
           <form onSubmit={saveEdit}>
             <Alert>{error}</Alert>
             <div className="form-grid">
+              <Field label="اسم المستخدم (اسم الدخول)">
+                <input dir="ltr" value={ef.username} onChange={(e) => setEf({ ...ef, username: e.target.value })} minLength={3} maxLength={60} required />
+              </Field>
               <Field label="الاسم الكامل">
                 <input value={ef.full_name} onChange={(e) => setEf({ ...ef, full_name: e.target.value })} />
               </Field>
               <Field label="الدور">
-                <select value={ef.role} onChange={(e) => setEf({ ...ef, role: e.target.value })} disabled={!!self}>
+                <select value={ef.role} onChange={(e) => setEf({ ...ef, role: e.target.value })} disabled={!!self || !canAssignRoles}>
                   <option value="staff">موظف — صلاحيات محدودة حسب الفرع/المخزن</option>
                   <option value="manager">مدير — صلاحيات كاملة داخل الشركة</option>
-                  <option value="admin">مدير عام — كل الصلاحيات + إدارة المستخدمين</option>
+                  {canAssignAdmin && <option value="admin">مدير عام — كل الصلاحيات + إدارة المستخدمين</option>}
                 </select>
               </Field>
             </div>
@@ -392,13 +445,22 @@ export default function Users() {
                 <input dir="ltr" type="password" value={ef.password} onChange={(e) => setEf({ ...ef, password: e.target.value })} minLength={8} maxLength={128} placeholder="اتركه فارغاً لعدم التغيير" />
               </Field>
             </div>
+            <label className="check" style={{ marginTop: 10 }}>
+              <input
+                type="checkbox"
+                checked={ef.accounting_read_only}
+                disabled={!!self}
+                onChange={(e) => setEf({ ...ef, accounting_read_only: e.target.checked })}
+              />
+              وضع قراءة فقط في المحاسبة والتدقيق لهذه الشركة
+            </label>
             {self && (
               <p className="muted" style={{ fontSize: 13 }}>
                 لا يمكن تغيير دورك أو إيقاف حسابك بنفسك.
               </p>
             )}
             <div className="form-actions" style={{ marginTop: 14 }}>
-              <button className="btn btn-primary" disabled={busy}>
+              <button type="submit" className="btn btn-primary" disabled={busy}>
                 {busy ? "جارٍ الحفظ…" : "حفظ التعديلات"}
               </button>
               <button type="button" className="btn" onClick={() => setEditing(null)}>

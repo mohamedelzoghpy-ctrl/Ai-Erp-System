@@ -80,7 +80,7 @@ export default function Notifications() {
   };
   const openNotif = (n: NotifItem) => {
     markRead(n);
-    if (n.link) navigate(n.link);
+    if (n.link) void navigate(n.link);
   };
   const markAll = () => void api.post("/notifications/read-all").then(() => box.reload());
   const clearRead = () => void api.post("/notifications/delete-read").then(() => box.reload());
@@ -380,7 +380,7 @@ export default function Notifications() {
               </label>
             </div>
             <div className="form-actions">
-              <button className="btn btn-primary" disabled={chBusy}>{chBusy ? "..." : t("حفظ")}</button>
+              <button type="submit" className="btn btn-primary" disabled={chBusy}>{chBusy ? "..." : t("حفظ")}</button>
               <button type="button" className="btn" onClick={() => setChOpen(false)}>{t("إلغاء")}</button>
             </div>
           </form>

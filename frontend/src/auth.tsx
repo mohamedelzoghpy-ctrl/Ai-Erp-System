@@ -2,6 +2,17 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import { api, getToken, setToken, setUnauthorizedHandler , setLicenseExpiredHandler } from "./api";
 import type { Role, User } from "./types";
 
+const ACCOUNTING_READ_ONLY_ACTIONS = new Set([
+  "account",
+  "cost_center",
+  "export",
+  "pdf",
+  "reconcile",
+  "report",
+  "statement",
+  "view",
+]);
+
 interface AuthState {
   user: User | null;
   loading: boolean;
@@ -91,8 +102,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const value = useMemo<AuthState>(() => {
     const role: Role | undefined = user?.role;
     const can = (...codes: string[]) => {
-      if (permissions.includes("*")) return true;
-      return codes.some((c) => permissions.includes(c));
+      return codes.some((code) => {
+        if (user?.accounting_read_only && (code.startsWith("accounting.") || code.startsWith("admin.audit."))) {
+          const action = code.split(".").at(-1);
+          if (!action || !ACCOUNTING_READ_ONLY_ACTIONS.has(action)) return false;
+        }
+        return permissions.includes("*") || permissions.includes(code);
+      });
     };
     return {
       user,
@@ -109,7 +125,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       licenseExpired,
       clearLicenseExpired: () => setLicenseExpired(false),
     };
-  }, [user, loading, login, setupAdmin, logout, permissions, refreshPermissions]);
+  }, [user, loading, login, setupAdmin, logout, permissions, refreshPermissions, licenseExpired]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

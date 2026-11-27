@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { api, qs } from "../api";
 import { useI18n } from "../i18n";
 import { ImportProgress, useImportProgress } from "../importProgress";
@@ -350,6 +350,7 @@ function WarehouseIOCard() {
   const list = useFetch<Warehouse[]>(() => api.get<Warehouse[]>("/warehouses?limit=500"), "dataio-wh");
   const products = useFetch<Product[]>(() => api.get<Product[]>("/products?limit=1000"), "dataio-wh-products");
   const [whId, setWhId] = useState("");
+  const [warehouseOverride, setWarehouseOverride] = useState(false);
   const [exportBusy, setExportBusy] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const [undoBusy, setUndoBusy] = useState(false);
@@ -358,21 +359,17 @@ function WarehouseIOCard() {
 
   const totalQty = (products.data ?? []).reduce((s, p) => s + (p.quantity || 0), 0);
   const stockValue = (products.data ?? []).reduce((s, p) => s + (p.quantity || 0) * Number(p.cost_price), 0);
-  const selected = (list.data ?? []).find((w) => String(w.id) === whId) ?? null;
   const warehouses = list.data ?? [];
-
-  // A single visible warehouse is always the intended target — skip the extra step.
-  useEffect(() => {
-    if (!whId && warehouses.length === 1) setWhId(String(warehouses[0].id));
-  }, [whId, warehouses]);
+  const effectiveWhId = whId || (!warehouseOverride && warehouses.length === 1 ? String(warehouses[0].id) : "");
+  const selected = warehouses.find((w) => String(w.id) === effectiveWhId) ?? null;
 
   const exportStock = async () => {
-    if (!whId) return;
+    if (!effectiveWhId) return;
     setExportBusy(true);
     setExportError(null);
     try {
       const warehouse = selected;
-      await api.download(`/data-io/warehouses/stock/xlsx?warehouse_id=${whId}`, `stock-${warehouse?.code || whId}.xlsx`);
+      await api.download(`/data-io/warehouses/stock/xlsx?warehouse_id=${effectiveWhId}`, `stock-${warehouse?.code || effectiveWhId}.xlsx`);
     } catch (e) {
       setExportError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -393,13 +390,13 @@ function WarehouseIOCard() {
   };
 
   const undo = async () => {
-    if (!whId) return;
+    if (!effectiveWhId) return;
     if (!confirm(`${t("تراجع عن آخر رفع رصيد على «")}${selected?.name}${t("»؟ ستُعكس كل التغييرات التي أدخلها الرفع الأخير.")}`)) return;
     setUndoBusy(true);
     setUndoError(null);
     setUndoResult(null);
     try {
-      const res = await api.post<{ products: number; changed_qty: number }>(`/data-io/warehouses/stock/undo?warehouse_id=${whId}`);
+      const res = await api.post<{ products: number; changed_qty: number }>(`/data-io/warehouses/stock/undo?warehouse_id=${effectiveWhId}`);
       setUndoResult(`${t("تم التراجع: عكس رصيد ")}${num(res.products)}${t(" صنف (صافي ")}${res.changed_qty > 0 ? "+" : ""}${num(res.changed_qty)}${t(")")}`);
       products.reload();
     } catch (e) {
@@ -432,13 +429,13 @@ function WarehouseIOCard() {
         </div>
       )}
 
-      {(list.data ?? []).length === 0 && !list.loading && !whId && (
+      {(list.data ?? []).length === 0 && !list.loading && !effectiveWhId && (
         <p style={{ background: "var(--warn-bg, #fff8f1)", border: "1px solid var(--warn-border, #f0c19b)", color: "var(--warn-fg, #7a4b00)", padding: "8px 12px", borderRadius: 8, fontSize: 13 }}>
           <b>{t("dataio.noWarehouses")}</b> — {t("dataio.noWarehousesHint")}
         </p>
       )}
-      <select value={whId} aria-label={t("المخزن المستهدف")} style={{ marginBottom: 10, width: "100%" }}
-        onChange={(e) => { setWhId(e.target.value); setUndoResult(null); setUndoError(null); }}>
+      <select value={effectiveWhId} aria-label={t("المخزن المستهدف")} style={{ marginBottom: 10, width: "100%" }}
+        onChange={(e) => { setWhId(e.target.value); setWarehouseOverride(true); setUndoResult(null); setUndoError(null); }}>
         <option value="">{t("dataio.pickWarehouse")}</option>
         {(list.data ?? []).map((w) => (<option key={w.id} value={w.id}>{w.name} ({w.code})</option>))}
       </select>
@@ -447,23 +444,23 @@ function WarehouseIOCard() {
         <p style={{ background: "var(--ok-bg, #e8f5e9)", color: "var(--ok-fg, #1b5e20)", padding: "8px 10px", borderRadius: 8, fontSize: 13 }}>{undoResult}</p>
       )}
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 14 }}>
-        <button type="button" className="btn" disabled={!whId || exportBusy} title={!whId ? t("dataio.pickFirst") : undefined} onClick={() => void exportStock()} style={{ opacity: !whId ? 0.55 : 1 }}>
+        <button type="button" className="btn" disabled={!effectiveWhId || exportBusy} title={!effectiveWhId ? t("dataio.pickFirst") : undefined} onClick={() => void exportStock()} style={{ opacity: !effectiveWhId ? 0.55 : 1 }}>
           {exportBusy ? t("جارٍ التصدير…") : t("dataio.stockExport")}
         </button>
-        <button type="button" className="btn" disabled={!whId || undoBusy} title={!whId ? t("dataio.pickFirst") : t("dataio.undoTitle")} onClick={() => void undo()} style={{ opacity: !whId ? 0.55 : 1 }}>
+        <button type="button" className="btn" disabled={!effectiveWhId || undoBusy} title={!effectiveWhId ? t("dataio.pickFirst") : t("dataio.undoTitle")} onClick={() => void undo()} style={{ opacity: !effectiveWhId ? 0.55 : 1 }}>
           {undoBusy ? t("جارٍ التراجع…") : t("dataio.undo")}
         </button>
       </div>
-      {!whId && (list.data ?? []).length > 0 && (
+      {!effectiveWhId && (list.data ?? []).length > 0 && (
         <p className="muted" style={{ margin: "-8px 0 14px", fontSize: 12.5 }}>💡 {t("dataio.pickFirstHint")}</p>
       )}
 
       <h3 style={{ fontSize: 14 }}>{t("استيراد رصيد مخزن")}</h3>
       <p className="muted" style={{ fontSize: 12.5, margin: "0 0 8px" }}>{t("راجع الكميات والتكرارات قبل تأكيد استيراد الرصيد.")}</p>
       <ImportBlock
-        jobFields={{ kind: "warehouse_stock", warehouse_id: whId ? Number(whId) : undefined }}
+        jobFields={{ kind: "warehouse_stock", warehouse_id: effectiveWhId ? Number(effectiveWhId) : undefined }}
         label={t("استيراد رصيد المخزن المحدد")}
-        disabled={!whId}
+        disabled={!effectiveWhId}
         disabledTitle={t("dataio.pickFirst")}
         onDone={() => products.reload()}
       />

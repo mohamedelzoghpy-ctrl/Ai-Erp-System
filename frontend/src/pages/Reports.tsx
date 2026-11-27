@@ -488,6 +488,26 @@ function RankTable({ title, headers, rows }: { title: string; headers: string[];
   );
 }
 
+function ReportFilter({ icon, label, allLabel, value, onChange, options }: {
+  icon: string;
+  label: string;
+  allLabel: string;
+  value: string;
+  onChange: (value: string) => void;
+  options: { id: number; label: string }[];
+}) {
+  return (
+    <span className={`rf-pill${value ? " active" : ""}`}>
+      <span className="rf-icon">{icon}</span>
+      <span className="rf-label">{label}</span>
+      <select value={value} onChange={(e) => onChange(e.target.value)}>
+        <option value="">{allLabel}</option>
+        {options.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
+      </select>
+    </span>
+  );
+}
+
 function SalesTab({ from, to, kind, customerId, supplierId, productId, filtersLabel, onExport, busy }: Omit<TabProps, "range"> & { kind: "sales" | "sales_returns"; customerId?: number; supplierId?: number; productId?: number; filtersLabel?: string }) {
   const { t } = useI18n();
   const isRet = kind === "sales_returns";
@@ -562,27 +582,14 @@ function SalesTab({ from, to, kind, customerId, supplierId, productId, filtersLa
     }
   };
 
-  const Filter = ({ icon, label, value, onChange, options }: { icon: string; label: string; value: string; onChange: (v: string) => void; options: { id: number; label: string }[] }) => (
-    <span className={`rf-pill${value ? " active" : ""}`}>
-      <span className="rf-icon">{icon}</span>
-      <span className="rf-label">{label}</span>
-      <select value={value} onChange={(e) => onChange(e.target.value)}>
-        <option value="">{t("الكل")}</option>
-        {options.map((o) => (
-          <option key={o.id} value={o.id}>
-            {o.label}
-          </option>
-        ))}
-      </select>
-    </span>
-  );
+
 
   return (
     <>
       <div className="report-filters">
         <span className="rf-title">{t("🏷️ تصنيف التقرير")}</span>
-        <Filter icon="🧾" label={t("البائع / المستخدم")} value={userId} onChange={setUserId} options={(users.data ?? []).map((u) => ({ id: u.id, label: u.full_name || u.username }))} />
-        <Filter icon="🧑‍💼" label={t("المندوب")} value={repId} onChange={setRepId} options={(reps.data ?? []).map((r) => ({ id: r.id, label: r.name }))} />
+        <ReportFilter icon="🧾" label={t("البائع / المستخدم")} allLabel={t("الكل")} value={userId} onChange={setUserId} options={(users.data ?? []).map((u) => ({ id: u.id, label: u.full_name || u.username }))} />
+        <ReportFilter icon="🧑‍💼" label={t("المندوب")} allLabel={t("الكل")} value={repId} onChange={setRepId} options={(reps.data ?? []).map((r) => ({ id: r.id, label: r.name }))} />
         <button type="button" className="rf-clear" onClick={() => { setUserId(""); setRepId(""); }} disabled={!userId && !repId}>
           {t("✕ مسح التصنيف")}
         </button>
@@ -591,8 +598,8 @@ function SalesTab({ from, to, kind, customerId, supplierId, productId, filtersLa
         <ExportButton busy={busy} onClick={() => onExport(`/reports/sales-summary/xlsx${fq}`, `${isRet ? "report-sales-returns" : "report-sales"}-${from}_${to}.xlsx`)}>
           {t("تصدير Excel")}
         </ExportButton>
-        <button className="btn" disabled={printing || !s} onClick={printReport}>
-          {printing ? t("… جارٍ التجهيز") : t("🖨 طباعة")}
+        <button className="btn-print pill-lg" disabled={printing || !s} onClick={printReport}>
+          {printing ? t("… جارٍ التجهيز") : t("طباعة")}
         </button>
       </div>
       <Alert>{data.error}</Alert>
@@ -735,8 +742,8 @@ function PurchasesTab({ from, to, kind, supplierId, productId, filtersLabel, onE
         <ExportButton busy={busy} onClick={() => onExport(`/reports/purchases-summary/xlsx${xlsxQ}`, `${isRet ? "report-purchase-returns" : "report-purchases"}-${from}_${to}.xlsx`)}>
           {t("تصدير Excel")}
         </ExportButton>
-        <button className="btn" disabled={printing || !s} onClick={printReport}>
-          {printing ? t("… جارٍ التجهيز") : t("🖨 طباعة")}
+        <button className="btn-print pill-lg" disabled={printing || !s} onClick={printReport}>
+          {printing ? t("… جارٍ التجهيز") : t("طباعة")}
         </button>
       </div>
       <Alert>{data.error}</Alert>
@@ -848,8 +855,8 @@ function InventoryTab({ warehouseId, supplierId, productId, filtersLabel, onExpo
           <ExportButton busy={busy} onClick={() => onExport("/reports/low-stock/xlsx", "report-low-stock.xlsx")}>
             {t("تصدير النقص Excel")}
           </ExportButton>
-          <button className="btn" disabled={printing} onClick={printReport}>
-            {printing ? t("… جارٍ التجهيز") : t("🖨 طباعة")}
+          <button className="btn-print pill-lg" disabled={printing} onClick={printReport}>
+            {printing ? t("… جارٍ التجهيز") : t("طباعة")}
           </button>
         </div>
         <Alert>{detail.error}</Alert>
@@ -882,8 +889,8 @@ function InventoryTab({ warehouseId, supplierId, productId, filtersLabel, onExpo
         <ExportButton busy={busy} onClick={() => onExport("/reports/low-stock/xlsx", "report-low-stock.xlsx")}>
           {t("تصدير النقص Excel")}
         </ExportButton>
-        <button className="btn" disabled={printing} onClick={printReport}>
-          {printing ? t("… جارٍ التجهيز") : t("🖨 طباعة")}
+        <button className="btn-print pill-lg" disabled={printing} onClick={printReport}>
+          {printing ? t("… جارٍ التجهيز") : t("طباعة")}
         </button>
       </div>
       <Alert>{valuation.error || low.error}</Alert>

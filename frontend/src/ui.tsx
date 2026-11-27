@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, getToken } from "./api";
 import { statusLabel } from "./format";
 import { useI18n } from "./i18n";
@@ -145,19 +145,30 @@ export function nameOf<T extends { id: number; name: string }>(list: T[] | null 
 }
 
 /** Previous/next controls under a paginated table; hidden when everything fits on one page. */
-export function Pager({ list, style }: { list: { page: number; pages: number; total: number; setPage: (p: number) => void }; style?: React.CSSProperties }) {
+export function Pager({ list, style }: { list: { page: number; pages: number; total: number; pageSize?: number; setPage: (p: number) => void }; style?: React.CSSProperties }) {
   const { lang } = useI18n();
   if (list.pages <= 1) return null;
+  const pageSize = list.pageSize ?? 50;
+  const first = list.total ? (list.page - 1) * pageSize + 1 : 0;
+  const last = Math.min(list.page * pageSize, list.total);
   return (
-    <div className="pager" style={{ display: "flex", gap: 10, alignItems: "center", justifyContent: "center", padding: 12, ...style }}>
+    <div className="pager ls-pager" style={{ display: "flex", gap: 10, alignItems: "center", justifyContent: "center", padding: 12, ...style }}>
+      <button className="btn btn-sm" disabled={list.page <= 1} onClick={() => list.setPage(1)}>
+        {lang === "ar" ? "الأولى" : "First"}
+      </button>
       <button className="btn btn-sm" disabled={list.page <= 1} onClick={() => list.setPage(list.page - 1)}>
         {lang === "ar" ? "السابق" : "Previous"}
       </button>
-      <span className="muted">
-        {lang === "ar" ? `صفحة ${list.page} من ${list.pages} · ${list.total} سجل` : `Page ${list.page} of ${list.pages} · ${list.total} records`}
+      <span className="muted ls-pager-status">
+        {lang === "ar"
+          ? `صفحة ${list.page} من ${list.pages} · ${first}-${last} من ${list.total} منتج`
+          : `Page ${list.page} of ${list.pages} · ${first}-${last} of ${list.total} products`}
       </span>
       <button className="btn btn-sm" disabled={list.page >= list.pages} onClick={() => list.setPage(list.page + 1)}>
         {lang === "ar" ? "التالي" : "Next"}
+      </button>
+      <button className="btn btn-sm" disabled={list.page >= list.pages} onClick={() => list.setPage(list.pages)}>
+        {lang === "ar" ? "الأخيرة" : "Last"}
       </button>
     </div>
   );
@@ -176,6 +187,11 @@ export function Lookup<T extends { id: number }>({
   text,
   placeholder,
   autoFocus,
+  onPicked,
+  limit = 15,
+  minSearchLength = 0,
+  disabled = false,
+  allResults = false,
 }: {
   path: string;
   params?: Record<string, string | number | boolean>;
@@ -185,6 +201,15 @@ export function Lookup<T extends { id: number }>({
   text?: (item: T) => string;
   placeholder?: string;
   autoFocus?: boolean;
+  /** يُستدعى بعد اختيار عنصر من القائمة (فأرة أو Enter) — لنقل التركيز للحقل التالي */
+  onPicked?: () => void;
+  /** أقصى عدد نتائج (حد endpoint الحالي 1000). */
+  limit?: number;
+  /** لا يبدأ البحث حتى يبلغ النص هذا الطول. */
+  minSearchLength?: number;
+  disabled?: boolean;
+  /** تحميل جميع الصفحات المطابقة بدل الاقتصار على صفحة النتائج الأولى. */
+  allResults?: boolean;
 }) {
   const { t } = useI18n();
   const ph = placeholder ?? t("common.typeToSearch");
@@ -192,19 +217,41 @@ export function Lookup<T extends { id: number }>({
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<T[]>([]);
   const [busy, setBusy] = useState(false);
+  // التنقل بالأسهم داخل القائمة: الخيار المُشار إليه يُظلَّل أزرق (مثل باقي صناديق البحث)
+  const [activeIdx, setActiveIdx] = useState(-1);
+  const listRef = useRef<HTMLUListElement | null>(null);
   const paramsKey = JSON.stringify(params ?? {});
 
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
     const t = setTimeout(() => {
+      if (q.trim().length < minSearchLength) {
+        setItems([]);
+        setBusy(false);
+        return;
+      }
       setBusy(true);
-      const sp = new URLSearchParams({ limit: "15" });
+      const sp = new URLSearchParams({ limit: String(limit) });
       for (const [k, v] of Object.entries(params ?? {})) sp.set(k, String(v));
       if (q.trim()) sp.set("search", q.trim());
-      api
-        .get<T[]>(`${path}?${sp.toString()}`)
-        .then((r) => !cancelled && setItems(r))
+      const load = async () => {
+        if (!allResults) return api.get<T[]>(`${path}?${sp.toString()}`);
+        sp.set("skip", "0");
+        const first = await api.getPage<T>(`${path}?${sp.toString()}`);
+        const pageCount = Math.ceil(first.total / limit);
+        const rest = await Promise.all(Array.from({ length: Math.max(0, pageCount - 1) }, (_, page) => {
+          const pageParams = new URLSearchParams(sp);
+          pageParams.set("skip", String((page + 1) * limit));
+          return api.getPage<T>(`${path}?${pageParams.toString()}`).then((result) => result.items);
+        }));
+        return [
+          ...first.items,
+          ...rest.flat(),
+        ];
+      };
+      load()
+        .then((r) => !cancelled && setItems(Array.isArray(r) ? r : []))
         .catch(() => !cancelled && setItems([]))
         .finally(() => !cancelled && setBusy(false));
     }, 200);
@@ -213,45 +260,76 @@ export function Lookup<T extends { id: number }>({
       clearTimeout(t);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, open, path, paramsKey]);
+  }, [q, open, path, paramsKey, limit, minSearchLength, allResults]);
 
   const shown = value ? (text ?? label)(value) : q;
+  // تمرير القائمة للخيار المُشار إليه عند التنقل بالأسهم
+  useEffect(() => {
+    if (!open || activeIdx < 0 || !listRef.current) return;
+    const el = listRef.current.children[activeIdx] as HTMLElement | undefined;
+    el?.scrollIntoView({ block: "nearest" });
+  }, [activeIdx, open]);
+  const pick = (it: T) => {
+    onChange(it);
+    setQ("");
+    setActiveIdx(-1);
+    setOpen(false);
+    onPicked?.();
+  };
   return (
     <div className="lookup" style={{ position: "relative" }}>
       <input
         value={shown}
         placeholder={ph}
+        disabled={disabled}
         autoFocus={autoFocus}
         aria-label={ph}
         role="combobox"
         aria-expanded={open}
-        onFocus={() => setOpen(true)}
-        onBlur={() => setTimeout(() => setOpen(false), 150)}
+        aria-activedescendant={open && activeIdx >= 0 ? `lookup-opt-${activeIdx}` : undefined}
+        onFocus={() => { if (!disabled) setOpen(true); }}
+        onBlur={() => setTimeout(() => { setOpen(false); setActiveIdx(-1); }, 150)}
         onChange={(e) => {
           if (value) onChange(null);
           setQ(e.target.value);
+          setActiveIdx(-1);
           setOpen(true);
+        }}
+        onKeyDown={(e) => {
+          if (!open || items.length === 0) {
+            if (e.key === "ArrowDown" && items.length) { e.preventDefault(); setOpen(true); }
+            return;
+          }
+          if (e.key === "ArrowDown") { e.preventDefault(); setActiveIdx((i) => Math.min(items.length - 1, i + 1)); }
+          else if (e.key === "ArrowUp") { e.preventDefault(); setActiveIdx((i) => Math.max(0, i - 1)); }
+          else if (e.key === "Enter") {
+            e.preventDefault();
+            const it = items[activeIdx] ?? (activeIdx < 0 ? items[0] : undefined);
+            if (it) pick(it);
+          }
+          else if (e.key === "Escape") { setOpen(false); setActiveIdx(-1); }
         }}
       />
       {open && !value && (
         <ul
+          ref={listRef}
           role="listbox"
           style={{ position: "absolute", insetInline: 0, top: "100%", zIndex: 20, margin: 0, padding: 4, listStyle: "none", background: "var(--surface, #fff)", border: "1px solid var(--border, #d8dde6)", borderRadius: 8, maxHeight: 240, overflow: "auto", boxShadow: "0 8px 24px rgba(0,0,0,.15)" }}
         >
           {busy && items.length === 0 && <li className="muted" style={{ padding: 8 }}>{t("common.searching")}</li>}
-          {!busy && items.length === 0 && <li className="muted" style={{ padding: 8 }}>{t("common.noResults")}</li>}
-          {items.map((it) => (
+          {!busy && items.length === 0 && <li className="muted" style={{ padding: 8 }}>{q.trim().length < minSearchLength ? t("اكتب حرفًا واحدًا على الأقل لبدء البحث.") : t("common.noResults")}</li>}
+          {items.map((it, i) => (
             <li
               key={it.id}
+              id={`lookup-opt-${i}`}
               role="option"
-              aria-selected={false}
-              style={{ padding: "7px 10px", cursor: "pointer", borderRadius: 6 }}
-              onMouseDown={(e) => {
-                e.preventDefault();
-                onChange(it);
-                setQ("");
-                setOpen(false);
+              aria-selected={i === activeIdx}
+              style={{
+                padding: "7px 10px", cursor: "pointer", borderRadius: 6,
+                ...(i === activeIdx ? { background: "#eff6ff", color: "#1d4ed8", fontWeight: 600 } : {}),
               }}
+              onMouseDown={(e) => { e.preventDefault(); pick(it); }}
+              onMouseEnter={() => setActiveIdx(i)}
             >
               {label(it)}
             </li>

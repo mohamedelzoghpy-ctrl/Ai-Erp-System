@@ -37,6 +37,10 @@ function PayslipLinesModal({ slip, onClose }: { slip: HrPayslip; onClose: () => 
   return (
     <Modal title={`${t("قسيمة")} — ${slip.employee_name ?? ""} (${slip.employee_code ?? ""})`} onClose={onClose} wide>
       <table style={{ width: "100%", marginBottom: 14 }}>
+        {/* S5256: رأس صريح للجدول (عمودا البند والقيمة) */}
+        <thead>
+          <tr><th>{t("البند")}</th><th className="num">{t("القيمة")}</th></tr>
+        </thead>
         <tbody>
           <tr><td>{t("الأساسي")}</td><td className="num">{money(slip.base_salary)}</td></tr>
           <tr><td>{t("غياب")}</td><td className="num">{slip.absent_days} — {t("أيام إجازة غير مدفوعة")}: {slip.unpaid_leave_days}</td></tr>
@@ -196,7 +200,7 @@ function SalaryComponentsCard({ setError }: { setError: (e: string | null) => vo
                 <Field label={f.mode === "fixed" ? t("المبلغ*") : t("النسبة (0-100)*")}>
                   <input dir="ltr" inputMode="decimal" value={f.value} onChange={(e) => setF({ ...f, value: e.target.value.replace(/[^0-9.]/g, "") })} required />
                 </Field>
-                <button className="btn btn-primary" disabled={busy}>{t("+ إضافة")}</button>
+                <button type="submit" className="btn btn-primary" disabled={busy}>{t("+ إضافة")}</button>
               </div>
             </form>
             <div className="table-wrap">
@@ -251,7 +255,10 @@ function AdvancesCard({ setError }: { setError: (e: string | null) => void }) {
       setLimitUsers(page.users);
     } catch { /* عرض اللوطات اختياري */ }
   };
-  useState(() => { void reloadLimits(); });
+  useEffect(() => {
+    const schedule = window.setTimeout(() => { void reloadLimits(); }, 0);
+    return () => window.clearTimeout(schedule);
+  }, []);
   const list = useFetch(
     () => (emp ? api.get<HrAdvance[]>(`/hr/advances?employee_id=${emp.id}`) : api.get<HrAdvance[]>("/hr/advances")),
     `hr-adv-${emp?.id ?? "all"}`,
@@ -366,7 +373,7 @@ function AdvancesCard({ setError }: { setError: (e: string | null) => void }) {
                   <input dir="ltr" type="number" min={2000} max={2999} value={f.y} onChange={(e) => setF({ ...f, y: Number(e.target.value) })} style={{ width: 76 }} />
                 </div>
               </Field>
-              <button className="btn btn-primary" disabled={busy}>{t("+ تسجيل سلفة")}</button>
+              <button type="submit" className="btn btn-primary" disabled={busy}>{t("+ تسجيل سلفة")}</button>
             </div>
           </form>
         )}
@@ -628,7 +635,7 @@ export function HrPayrollPage() {
                   <td>{slipBadge(r.status, t)}</td>
                   <td>{r.posted_at ? dateTime(r.posted_at) : "—"}</td>
                   <td className="actions">
-                    <button className="btn btn-sm" onClick={() => loadSlips(r)}>{t("تفاصيل")}</button>{" "}
+                    <button className="btn-view" onClick={() => loadSlips(r)}>{t("تفاصيل")}</button>{" "}
                     {r.status === "draft" && (
                       <>
                         <button className="btn btn-sm" disabled={busy} onClick={() => void recalc(r)}>{t("إعادة حساب")}</button>{" "}
@@ -743,7 +750,7 @@ export function HrPayrollPage() {
             </div>
             <p className="muted" style={{ fontSize: 13 }}>{t("سيُولَّد تلقائياً: الأساسي + المكونات − خصم الغياب والإجازات غير المدفوعة — لكل موظف نشط براتب معروف.")}</p>
             <div className="form-actions" style={{ marginTop: 14 }}>
-              <button className="btn btn-primary" disabled={busy}>{busy ? t("جارٍ التوليد…") : t("توليد المسير")}</button>
+              <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? t("جارٍ التوليد…") : t("توليد المسير")}</button>
               <button type="button" className="btn" onClick={() => setOpenNew(false)}>{t("إلغاء")}</button>
             </div>
           </form>
@@ -778,7 +785,7 @@ export function HrPayrollPage() {
               {t(`سند دفع بقيمة ${money(payFor.total_net)} يُقفل «رواتب مستحقة (2140)» مقابل الخزينة/البنك — ويظهر في شاشة الدفعات، وإلغاؤه يعيد المسير قابلًا للصرف.`)}
             </p>
             <div className="form-actions" style={{ marginTop: 14 }}>
-              <button className="btn btn-primary" disabled={busy || (payF.safe_id === null && payF.bank_id === null)}>
+              <button type="submit" className="btn btn-primary" disabled={busy || (payF.safe_id === null && payF.bank_id === null)}>
                 {busy ? t("جارٍ الصرف…") : t("صرف الآن")}
               </button>
               <button type="button" className="btn" onClick={() => setPayFor(null)}>{t("إلغاء")}</button>

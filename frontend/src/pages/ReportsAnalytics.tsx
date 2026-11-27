@@ -188,9 +188,11 @@ export function ComparisonCard() {
 const SOURCES: { value: string; label: string; groups: { value: string; label: string }[] }[] = [
   { value: "sales", label: "المبيعات", groups: [
     { value: "day", label: "باليوم" }, { value: "month", label: "بالشهر" },
-    { value: "customer", label: "بالعميل" }, { value: "product", label: "بالصنف" }, { value: "rep", label: "بالمندوب" }] },
+    { value: "customer", label: "بالعميل" }, { value: "product", label: "بالصنف" },
+    { value: "rep", label: "بالمندوب" }, { value: "invoice", label: "صافي قيمة الفاتورة" }] },
   { value: "purchases", label: "المشتريات", groups: [
-    { value: "day", label: "باليوم" }, { value: "month", label: "بالشهر" }, { value: "supplier", label: "بالمورد" }] },
+    { value: "day", label: "باليوم" }, { value: "month", label: "بالشهر" },
+    { value: "supplier", label: "بالمورد" }, { value: "invoice", label: "صافي قيمة الفاتورة" }] },
   { value: "stock", label: "المخزون", groups: [
     { value: "product", label: "بالصنف" }, { value: "warehouse", label: "بالمستودع" }] },
   { value: "journal", label: "الدفتر اليومي", groups: [
@@ -262,7 +264,7 @@ function BuilderTab() {
           <span className="field-label">{t("إلى تاريخ")}</span>
           <input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
         </label>
-        <button className="btn btn-primary" onClick={doPreview}>▶ {t("معاينة")}</button>
+        <button className="btn-view pill-lg" onClick={doPreview}>{t("معاينة")}</button>
       </div>
 
       {preview && canManage && (
@@ -307,8 +309,8 @@ function BuilderTab() {
                       <button className="btn btn-sm" disabled={act.busy} onClick={() => void act.run(() => api.download(`/reports/saved/${rep.id}/run/xlsx`, `custom-${rep.id}.xlsx`))}>⬇ Excel</button>{" "}
                       {canManage && (
                         <>
-                          <button className="btn btn-sm" onClick={() => { const n = prompt(t("الاسم الجديد"), rep.name); if (n !== null) doRename(rep, n); }}>✏️</button>{" "}
-                          <button className="btn btn-sm btn-danger" disabled={act.busy} onClick={() => doDelete(rep.id)}>🗑</button>
+                          <button className="btn-edit" onClick={() => { const n = prompt(t("الاسم الجديد"), rep.name); if (n !== null) doRename(rep, n); }}></button>{" "}
+                          <button className="btn-delete" disabled={act.busy} onClick={() => doDelete(rep.id)}></button>
                         </>
                       )}
                     </td>
@@ -428,7 +430,7 @@ function AlertsTab() {
                     </td>
                     <td className="num" style={{ whiteSpace: "nowrap" }}>
                       <button className="btn btn-sm" onClick={() => doToggle(r)}>{r.active ? "⏸" : "▶"}</button>{" "}
-                      <button className="btn btn-sm btn-danger" disabled={act.busy} onClick={() => doDelete(r.id)}>🗑</button>
+                      <button className="btn-delete" disabled={act.busy} onClick={() => doDelete(r.id)}></button>
                     </td>
                   </tr>
                 ))}

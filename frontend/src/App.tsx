@@ -1,49 +1,71 @@
 import { Navigate, Route, Routes } from "react-router-dom";
+import { lazy, Suspense, useEffect, type ReactNode } from "react";
 import { ToastHost } from "./toast";
 import { useAuth } from "./auth";
 import { useI18n } from "./i18n";
 import Layout from "./Layout";
-import Login from "./pages/Login";
-import Dashboard from "./pages/Dashboard";
-import Products from "./pages/Products";
-import WarehouseBalances from "./pages/WarehouseBalances";
-import Eta from "./pages/Eta";
-import PriceLists from "./pages/PriceLists";
-import LowStock from "./pages/LowStock";
-import { ReportsInventory, ReportsPayables, ReportsProfit, ReportsPurchases, ReportsReceivables, ReportsSales, ReportsStockAnalytics } from "./pages/Reports";
-import { ReportsAnalytics } from "./pages/ReportsAnalytics";
-import PendingActions from "./pages/PendingActions";
-import Notifications from "./pages/Notifications";
-import { Taxes } from "./pages/Taxes";
-import Budgets from "./pages/Budgets";
-import Lots from "./pages/Lots";
-import Quality from "./pages/Quality";
-import { DataIOCustomers, DataIOSuppliers, DataIOWarehouses } from "./pages/DataIO";
-import Boms from "./pages/Boms";
-import Mrp from "./pages/Mrp";
-import ProductionOrders from "./pages/ProductionOrders";
-import ProductionReports from "./pages/ProductionReports";
-import ProductionFloor from "./pages/ProductionFloor";
-import WorkCenters from "./pages/WorkCenters";
-import { Customers, Suppliers, Warehouses } from "./pages/MasterData";
-import { HrAttendancePage, HrEmployees, HrEmployeeProfile, HrLeaves, HrPayrollPage, HrSelfService, HrSettings, HrTalentPage } from "./pages/HR";
-import { PurchaseOrders, SalesOrders } from "./pages/Orders";
-import Payments from "./pages/Accounts";
-import Accounting from "./pages/Accounting";
-import AuditLog from "./pages/AuditLog";
-import Shifts from "./pages/Shifts";
-import SalesReps from "./pages/SalesReps";
-import Crm from "./pages/Crm";
-import Stocktakes from "./pages/Stocktakes";
-import Transfers from "./pages/Transfers";
-import Pos from "./pages/Pos";
-import Returns from "./pages/Returns";
-import Users from "./pages/Users";
-import CompanyAdmin from "./pages/CompanyAdmin";
-import SwitchCompany from "./pages/SwitchCompany";
-import Permissions from "./pages/Permissions";
+const Login = lazy(() => import("./pages/Login"));
+const Dashboard = lazy(() => import("./pages/Dashboard"));
+const Products = lazy(() => import("./pages/Products"));
+const WarehouseBalances = lazy(() => import("./pages/WarehouseBalances"));
+const IncomingStock = lazy(() => import("./pages/IncomingStock"));
+const OutgoingStock = lazy(() => import("./pages/OutgoingStock"));
+const Eta = lazy(() => import("./pages/Eta"));
+const PriceLists = lazy(() => import("./pages/PriceLists"));
+const LowStock = lazy(() => import("./pages/LowStock"));
+const ReportsInventory = lazy(() => import("./pages/Reports").then((m) => ({ default: m.ReportsInventory })));
+const ReportsPayables = lazy(() => import("./pages/Reports").then((m) => ({ default: m.ReportsPayables })));
+const ReportsProfit = lazy(() => import("./pages/Reports").then((m) => ({ default: m.ReportsProfit })));
+const ReportsPurchases = lazy(() => import("./pages/Reports").then((m) => ({ default: m.ReportsPurchases })));
+const ReportsReceivables = lazy(() => import("./pages/Reports").then((m) => ({ default: m.ReportsReceivables })));
+const ReportsSales = lazy(() => import("./pages/Reports").then((m) => ({ default: m.ReportsSales })));
+const ReportsStockAnalytics = lazy(() => import("./pages/Reports").then((m) => ({ default: m.ReportsStockAnalytics })));
+const ReportsAnalytics = lazy(() => import("./pages/ReportsAnalytics").then((m) => ({ default: m.ReportsAnalytics })));
+const PendingActions = lazy(() => import("./pages/PendingActions"));
+const Notifications = lazy(() => import("./pages/Notifications"));
+const Taxes = lazy(() => import("./pages/Taxes").then((m) => ({ default: m.Taxes })));
+const Budgets = lazy(() => import("./pages/Budgets"));
+const Lots = lazy(() => import("./pages/Lots"));
+const Quality = lazy(() => import("./pages/Quality"));
+const DataIOCustomers = lazy(() => import("./pages/DataIO").then((m) => ({ default: m.DataIOCustomers })));
+const DataIOSuppliers = lazy(() => import("./pages/DataIO").then((m) => ({ default: m.DataIOSuppliers })));
+const DataIOWarehouses = lazy(() => import("./pages/DataIO").then((m) => ({ default: m.DataIOWarehouses })));
+const Boms = lazy(() => import("./pages/Boms"));
+const Mrp = lazy(() => import("./pages/Mrp"));
+const ProductionOrders = lazy(() => import("./pages/ProductionOrders"));
+const ProductionReports = lazy(() => import("./pages/ProductionReports"));
+const ProductionFloor = lazy(() => import("./pages/ProductionFloor"));
+const WorkCenters = lazy(() => import("./pages/WorkCenters"));
+const Customers = lazy(() => import("./pages/MasterData").then((m) => ({ default: m.Customers })));
+const Suppliers = lazy(() => import("./pages/MasterData").then((m) => ({ default: m.Suppliers })));
+const Warehouses = lazy(() => import("./pages/MasterData").then((m) => ({ default: m.Warehouses })));
+const HrAttendancePage = lazy(() => import("./pages/HR").then((m) => ({ default: m.HrAttendancePage })));
+const HrEmployees = lazy(() => import("./pages/HR").then((m) => ({ default: m.HrEmployees })));
+const HrEmployeeProfile = lazy(() => import("./pages/HR").then((m) => ({ default: m.HrEmployeeProfile })));
+const HrLeaves = lazy(() => import("./pages/HR").then((m) => ({ default: m.HrLeaves })));
+const HrPayrollPage = lazy(() => import("./pages/HR").then((m) => ({ default: m.HrPayrollPage })));
+const HrSelfService = lazy(() => import("./pages/HR").then((m) => ({ default: m.HrSelfService })));
+const HrSettings = lazy(() => import("./pages/HR").then((m) => ({ default: m.HrSettings })));
+const HrTalentPage = lazy(() => import("./pages/HR").then((m) => ({ default: m.HrTalentPage })));
+const PurchaseOrders = lazy(() => import("./pages/Orders").then((m) => ({ default: m.PurchaseOrders })));
+const SalesOrders = lazy(() => import("./pages/Orders").then((m) => ({ default: m.SalesOrders })));
+const Payments = lazy(() => import("./pages/Accounts"));
+const Accounting = lazy(() => import("./pages/Accounting"));
+const AuditLog = lazy(() => import("./pages/AuditLog"));
+const Shifts = lazy(() => import("./pages/Shifts"));
+const SalesReps = lazy(() => import("./pages/SalesReps"));
+const Crm = lazy(() => import("./pages/Crm"));
+const Stocktakes = lazy(() => import("./pages/Stocktakes"));
+const Transfers = lazy(() => import("./pages/Transfers"));
+const Pos = lazy(() => import("./pages/Pos"));
+const Returns = lazy(() => import("./pages/Returns"));
+const Users = lazy(() => import("./pages/Users"));
+const CompanyAdmin = lazy(() => import("./pages/CompanyAdmin"));
+const DocTemplatesPage = lazy(() => import("./pages/DocTemplatesPage"));
+const ErrorLogPage = lazy(() => import("./pages/ErrorLogPage"));
+const SwitchCompany = lazy(() => import("./pages/SwitchCompany"));
+const Permissions = lazy(() => import("./pages/Permissions"));
 import { Loading } from "./ui";
-import { useEffect, type ReactNode } from "react";
 
 /** حارس مسار: يعرض رسالة بدل الصفحة إن غابت الصلاحية (الخادم يحمي الحقيقة دائماً). */
 function Guard({ perm, children }: { perm: string; children: ReactNode }) {
@@ -120,9 +142,54 @@ function LicenseBlockedScreen() {
   );
 }
 
+function useIntegerQuantityInputs() {
+  const { can } = useAuth();
+  useEffect(() => {
+    if (!can("inventory.product.integer_quantity")) return;
+    const isQuantityField = (el: EventTarget | null): el is HTMLInputElement => {
+      if (!(el instanceof HTMLInputElement) || (el.type !== "number" && el.type !== "text")) return false;
+      const semantic = [el.getAttribute("aria-label"), el.name, el.id, el.placeholder]
+        .filter(Boolean).join(" ").toLowerCase();
+      const scope = el.closest(".field, label, [role='group']");
+      const cell = el.closest("td");
+      const row = cell?.parentElement;
+      const table = cell?.closest("table");
+      const columnIndex = cell && row ? [...row.children].indexOf(cell) : -1;
+      const columnHeader = table && columnIndex >= 0
+        ? table.querySelectorAll("thead th, tr th")[columnIndex]?.textContent ?? ""
+        : "";
+      const context = `${semantic} ${scope?.textContent ?? ""} ${columnHeader}`.toLowerCase();
+      return /(كمية|الكمي|كميه|\bqty\b|quantity)/i.test(context);
+    };
+    const stripFraction = (el: HTMLInputElement) => {
+      if (!isQuantityField(el) || !/[.,٫]\d/.test(el.value)) return;
+      const clean = el.value.replace(/([.,٫])\d.*$/, "");
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(el, clean);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (isQuantityField(event.target) && [".", ",", "٫"].includes(event.key)) event.preventDefault();
+    };
+    const onInput = (event: Event) => { if (event.target instanceof HTMLInputElement) stripFraction(event.target); };
+    const onPaste = (event: ClipboardEvent) => {
+      if (isQuantityField(event.target) && /\d[.,٫]\d/.test(event.clipboardData?.getData("text") ?? "")) event.preventDefault();
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("input", onInput, true);
+    document.addEventListener("paste", onPaste, true);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("input", onInput, true);
+      document.removeEventListener("paste", onPaste, true);
+    };
+  }, [can]);
+}
+
 export default function App() {
   const { user, loading, licenseExpired } = useAuth();
   useNoNegativeInputs();
+  useIntegerQuantityInputs();
 
   if (loading) return <Loading />;
   if (user && licenseExpired) return <LicenseBlockedScreen />;
@@ -131,11 +198,14 @@ export default function App() {
   return (
     <>
       <ToastHost />
+      <Suspense fallback={<Loading />}>
       <Routes>
       <Route element={<Layout />}>
         <Route index element={<Dashboard />} />
         <Route path="products" element={<Guard perm="inventory.product.view"><Products /></Guard>} />
         <Route path="warehouse-balances" element={<Guard perm="inventory.product.stock"><WarehouseBalances /></Guard>} />
+        <Route path="incoming-stock" element={<Guard perm="inventory.product.incoming_stock"><IncomingStock /></Guard>} />
+        <Route path="outgoing-stock" element={<Guard perm="inventory.product.outgoing_stock"><OutgoingStock /></Guard>} />
         <Route path="low-stock" element={<Guard perm="reports.inventory.low_stock"><LowStock /></Guard>} />
         <Route path="eta" element={<Guard perm="eta.config.view"><Eta /></Guard>} />
         <Route path="price-lists" element={<Guard perm="sales.price_list.view"><PriceLists /></Guard>} />
@@ -191,14 +261,17 @@ export default function App() {
         <Route path="taxes" element={<Guard perm="taxes.vat.view"><Taxes /></Guard>} />
         <Route path="budgets" element={<Guard perm="accounting.budget.view"><Budgets /></Guard>} />
         <Route path="audit" element={<Guard perm="admin.audit.view"><AuditLog /></Guard>} />
+        <Route path="error-logs" element={<Guard perm="admin.errors.view"><ErrorLogPage /></Guard>} />
         <Route path="users" element={<Guard perm="admin.user.view"><Users /></Guard>} />
         <Route path="permissions" element={<Guard perm="admin.user.permissions_manage"><Permissions /></Guard>} />
         <Route path="company" element={<Guard perm="admin.company.view"><CompanyAdmin /></Guard>} />
+        <Route path="doc-templates" element={<Guard perm="admin.doctemplates.view"><DocTemplatesPage /></Guard>} />
         <Route path="platform/companies" element={<Navigate to="/" replace />} />
         <Route path="switch-company" element={<SwitchCompany />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>
+      </Suspense>
     </>
   );
 }

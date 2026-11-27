@@ -580,7 +580,7 @@ function EtaSettings({ cfg, busy, run, saved, setSaved, csr, setCsr }: {
             </Field>
           </div>
           <div className="form-actions" style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <button className="btn btn-primary" disabled={busy}>{busy ? "..." : "حفظ"}</button>
+            <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? "..." : "حفظ"}</button>
             <button type="button" className="btn" onClick={() => {
               if (!confirm("توليد زوج مفاتيح + CSR للرقم الضريبي الحالي؟ (يستبدل أي مفتاح سابق)")) return;
               void run(async () => {
@@ -667,7 +667,7 @@ function EtaDevices({ busy, run }: { busy: boolean; run: (fn: () => Promise<void
                   <td>{d.name}</td>
                   <td dir="ltr">{d.serial}</td>
                   <td><StatusBadge status={d.status === "active" ? "valid" : d.status === "pending" ? "submitted" : "invalid"} /> <span style={{ fontSize: 12 }}>{statusLabel(d.status)}</span></td>
-                  <td>{d.csr ? <button className="btn btn-sm" onClick={() => { setCsr(d.csr); }}>👁 CSR</button> : "—"}</td>
+                  <td>{d.csr ? <button className="btn-view" onClick={() => { setCsr(d.csr); }}>CSR</button> : "—"}</td>
                   <td>
                     {d.status === "pending" && <button className="btn btn-sm btn-primary" disabled={busy} onClick={() => act(d.id, "activate")}>تفعيل</button>}
                     {d.status === "active" && <button className="btn btn-sm" disabled={busy} onClick={() => act(d.id, "revoke")}>إلغاء</button>}

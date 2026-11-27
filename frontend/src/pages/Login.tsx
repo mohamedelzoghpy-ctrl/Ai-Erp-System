@@ -55,7 +55,7 @@ export default function Login() {
             minLength={setupMode ? 8 : undefined}
           />
         </Field>
-        <button className="btn btn-primary" style={{ width: "100%" }} disabled={busy}>
+        <button type="submit" className="btn btn-primary" style={{ width: "100%" }} disabled={busy}>
           {busy ? "…" : setupMode ? t("auth.setup") : t("auth.login")}
         </button>
         <div className="login-links">

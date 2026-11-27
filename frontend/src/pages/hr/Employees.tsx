@@ -1,6 +1,6 @@
 /** HR — الموظفون وملف الموظف: القائمة + العقود + المستندات + السجل الوظيفي
  *  (مقسّم من HR.tsx الأحادي — تدقيق 2026-11-18). */
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { api } from "../../api";
 import { dateTime, money } from "../../format";
@@ -19,6 +19,7 @@ import type {
 } from "../../types";
 import { Alert, Empty, Field, Loading, Modal, PageHeader } from "../../ui";
 import { CONTRACT_KIND, DOC_TYPE, MOVE_TYPE, STATUS, StatusBadgeHr } from "./shared";
+import { useAuth } from "../../auth";
 
 /** نموذج موحد لبيانات الموظف (إضافة/تعديل). */
 function useEmployeeForm(
@@ -50,9 +51,14 @@ function useEmployeeForm(
     address: employee?.address ?? "",
     notes: employee?.notes ?? "",
   };
-  const [f, setF] = useState(base);
-  // إعادة تعبئة النموذج عند فتح تعديل موظف آخر
-  useEffect(() => { setF(base); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [employee?.id]);
+  const [formState, setFormState] = useState<{ employeeId: number | null; value: typeof base }>({ employeeId: employee?.id ?? null, value: base });
+  const f = formState.employeeId === (employee?.id ?? null) ? formState.value : base;
+  const setF = (value: typeof base | ((current: typeof base) => typeof base)) =>
+    setFormState((current) => {
+      const employeeId = employee?.id ?? null;
+      const currentValue = current.employeeId === employeeId ? current.value : base;
+      return { employeeId, value: typeof value === "function" ? value(currentValue) : value };
+    });
   const reset = () => setF(base);
   const body = () => {
     const num = (v: string): number | null => (v === "" ? null : Number(v));
@@ -164,6 +170,8 @@ function useEmployeeForm(
 /** قائمة الموظفين: بحث وتصفية وترقيم، مع إضافة/تعديل/حذف والانتقال لملف الموظف. */
 export function HrEmployees() {
   const { t } = useI18n();
+  const { can } = useAuth();
+  const canViewSalary = can("hr.employee.salary_view");
   const navigate = useNavigate();
   const summary = useFetch(() => api.get<HrSummary>("/hr/summary"), "hr-summary");
   const departments = useFetch(() => api.get<Department[]>("/company/departments"), "hr-departments");
@@ -304,7 +312,7 @@ export function HrEmployees() {
                 <th>{t("الإدارة / المسمى")}</th>
                 <th>{t("الفرع")}</th>
                 <th>{t("المباشرة")}</th>
-                <th className="num">{t("الراتب الأساسي")}</th>
+                {canViewSalary && <th className="num">{t("الراتب الأساسي")}</th>}
                 <th>{t("الحالة")}</th>
                 <th />
               </tr>
@@ -317,7 +325,7 @@ export function HrEmployees() {
                   <td>{e.department_name ?? "—"}{e.job_title_name ? <span className="muted"> · {e.job_title_name}</span> : null}</td>
                   <td>{e.branch_name ?? "—"}</td>
                   <td>{e.hire_date}</td>
-                  <td className="num">{e.basic_salary ? money(e.basic_salary) : "—"}</td>
+                  {canViewSalary && <td className="num">{e.basic_salary ? money(e.basic_salary) : "—"}</td>}
                   <td><StatusBadgeHr status={e.status} /></td>
                   <td className="actions">
                     <button className="btn btn-sm" style={{ color: "#0d47a1", borderColor: "#0d47a1" }} onClick={() => navigate(`/hr/employees/${e.id}`)}>
@@ -354,7 +362,7 @@ export function HrEmployees() {
             <Alert>{error}</Alert>
             {addForm.form}
             <div className="form-actions" style={{ marginTop: 14 }}>
-              <button className="btn btn-primary" disabled={busy || !addForm.f.full_name.trim()}>
+              <button type="submit" className="btn btn-primary" disabled={busy || !addForm.f.full_name.trim()}>
                 {busy ? t("جارٍ الحفظ…") : t("إنشاء ملف الموظف")}
               </button>
               <button type="button" className="btn" onClick={() => setOpenAdd(false)}>{t("إلغاء")}</button>
@@ -372,7 +380,7 @@ export function HrEmployees() {
               {t("الكود: ")}{editing.code}{t(" — لا يتغير بعد الإنشاء. تغيير الحالة إلى «منتهي الخدمة» يسجّل تاريخ الإنهاء تلقائيًا.")}
             </p>
             <div className="form-actions" style={{ marginTop: 14 }}>
-              <button className="btn btn-primary" disabled={busy}>
+              <button type="submit" className="btn btn-primary" disabled={busy}>
                 {busy ? t("جارٍ الحفظ…") : t("حفظ التعديلات")}
               </button>
               <button type="button" className="btn" onClick={() => setEditing(null)}>{t("إلغاء")}</button>
@@ -406,6 +414,9 @@ export function HrEmployees() {
 export function HrEmployeeProfile() {
   const { id } = useParams();
   const { t } = useI18n();
+  const { can } = useAuth();
+  const canViewSalary = can("hr.employee.salary_view");
+  const canViewBank = can("hr.employee.bank_view");
   const detail = useFetch(() => api.get<HrEmployeeDetail>(`/hr/employees/${id}`), `hr-emp-${id}`);
   const departments = useFetch(() => api.get<Department[]>("/company/departments"), "hr-departments");
   const titles = useFetch(() => api.get<HrJobTitle[]>("/hr/job-titles"), "hr-titles");
@@ -442,7 +453,8 @@ export function HrEmployeeProfile() {
           <Field label={t("الفرع")}><input disabled value={emp.branch_name ?? "—"} /></Field>
           <Field label={t("المدير المباشر")}><input disabled value={emp.manager_name ?? "—"} /></Field>
           <Field label={t("تاريخ المباشرة")}><input disabled value={emp.hire_date} /></Field>
-          <Field label={t("الراتب الأساسي")}><input disabled value={emp.basic_salary ? money(emp.basic_salary) : "—"} /></Field>
+          {canViewSalary && <Field label={t("الراتب الأساسي")}><input disabled value={emp.basic_salary ? money(emp.basic_salary) : "—"} /></Field>}
+          {canViewBank && emp.bank_account && <Field label={t("حساب البنك")}><input dir="ltr" disabled value={emp.bank_account} /></Field>}
           <Field label={t("الهاتف")}><input disabled value={emp.phone ?? "—"} /></Field>
           <Field label={t("البريد الإلكتروني")}><input disabled value={emp.email ?? "—"} /></Field>
           <Field label={t("الرقم القومي / الهوية")}><input disabled value={emp.national_id ?? "—"} /></Field>
@@ -460,6 +472,8 @@ export function HrEmployeeProfile() {
 }
 
 function ContractsCard({ emp, onDone, setError }: { emp: HrEmployeeDetail; onDone: (message: string) => void; setError: (e: string | null) => void }) {
+  const { can } = useAuth();
+  const canViewSalary = can("hr.employee.salary_view");
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<HrContract | null>(null);
@@ -514,7 +528,7 @@ function ContractsCard({ emp, onDone, setError }: { emp: HrEmployeeDetail; onDon
                   <th>{t("النوع")}</th>
                   <th>{t("من")}</th>
                   <th>{t("إلى")}</th>
-                  <th className="num">{t("الراتب")}</th>
+                  {canViewSalary && <th className="num">{t("الراتب")}</th>}
                   <th>{t("الحالة")}</th>
                   <th />
                 </tr>
@@ -526,7 +540,7 @@ function ContractsCard({ emp, onDone, setError }: { emp: HrEmployeeDetail; onDon
                     <td>{CONTRACT_KIND[c.kind]}</td>
                     <td>{c.start_date}</td>
                     <td>{c.end_date ?? "—"}</td>
-                    <td className="num">{c.basic_salary ? money(c.basic_salary) : "—"}</td>
+                    {canViewSalary && <td className="num">{c.basic_salary ? money(c.basic_salary) : "—"}</td>}
                     <td><span className={`badge ${c.status === "active" ? "badge-confirmed" : c.status === "expired" ? "badge-draft" : "badge-off"}`}>{c.status === "active" ? t("ساري") : c.status === "expired" ? t("منتهي بالمدة") : t("مُنهي")}</span></td>
                     <td className="actions">
                       <button className="btn-edit" onClick={() => { setF({ kind: c.kind, start_date: c.start_date, end_date: c.end_date ?? "", basic_salary: c.basic_salary ?? "", notes: c.notes ?? "" }); setEditing(c); setOpen(true); }}>{t("تعديل")}</button>{" "}
@@ -572,7 +586,7 @@ function ContractsCard({ emp, onDone, setError }: { emp: HrEmployeeDetail; onDon
               </Field>
             </div>
             <div className="form-actions" style={{ marginTop: 14 }}>
-              <button className="btn btn-primary" disabled={busy}>{busy ? t("جارٍ الحفظ…") : t("حفظ")}</button>
+              <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? t("جارٍ الحفظ…") : t("حفظ")}</button>
               <button type="button" className="btn" onClick={() => setOpen(false)}>{t("إلغاء")}</button>
             </div>
           </form>
@@ -688,7 +702,7 @@ function DocumentsCard({ emp, onDone, setError }: { emp: HrEmployeeDetail; onDon
             </Field>
           </div>
           <div className="form-actions" style={{ marginTop: 10 }}>
-            <button className="btn btn-primary" disabled={busy || !f.title.trim()}>{busy ? t("جارٍ الإضافة…") : t("إضافة مستند")}</button>
+            <button type="submit" className="btn btn-primary" disabled={busy || !f.title.trim()}>{busy ? t("جارٍ الإضافة…") : t("إضافة مستند")}</button>
           </div>
         </form>
       </div>
@@ -814,7 +828,7 @@ function MovesCard({
             </Field>
           </div>
           <div className="form-actions" style={{ marginTop: 10 }}>
-            <button className="btn btn-primary" disabled={busy}>{busy ? t("جارٍ التسجيل…") : t("تسجيل التحرك")}</button>
+            <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? t("جارٍ التسجيل…") : t("تسجيل التحرك")}</button>
           </div>
         </form>
       </div>

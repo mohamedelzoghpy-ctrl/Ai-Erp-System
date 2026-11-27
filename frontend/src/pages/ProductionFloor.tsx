@@ -2,12 +2,14 @@ import { useEffect, useState } from "react";
 import { api } from "../api";
 import { num } from "../format";
 import { useAction, useFetch } from "../hooks";
+import { useI18n } from "../i18n";
 import type { ProductionOrder } from "../types";
-import { Alert, Empty, Field, Loading, Modal } from "../ui";
+import { Alert, Empty, Field, Loading, Modal, PageHeader } from "../ui";
 import type { FormEvent } from "react";
 
 /** نقطة التشغيل: للعاملين — أوامر قيد التنفيذ فقط، بدون أي أرقام مالية. */
 export default function ProductionFloor() {
+  const { t } = useI18n();
   const orders = useFetch(() => api.get<ProductionOrder[]>("/production-orders?status=in_progress&limit=1000"), "floor-orders");
   const [produceFor, setProduceFor] = useState<ProductionOrder | null>(null);
   const [produceQty, setProduceQty] = useState("");
@@ -28,7 +30,7 @@ export default function ProductionFloor() {
         setProduceFor(order);
         setScanCode("");
       } else {
-        setScanMsg(`الدفعة ${code} لأمر ${tr.order_code} — غير قيد التنفيذ الآن`);
+        setScanMsg(`${t("الدفعة")} ${code} ${t("لأمر")} ${tr.order_code} — ${t("غير قيد التنفيذ الآن")}`);
       }
     } catch (err) {
       setScanMsg((err as Error).message);
@@ -56,38 +58,46 @@ export default function ProductionFloor() {
 
   return (
     <>
+      <PageHeader title={t("نقطة التشغيل")} />
       <Alert>{orders.error || act.error}</Alert>
-      <div className="card card-pad" style={{ marginBottom: 14 }}>
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-          <span style={{ fontWeight: 800 }}>📷 {scanMsg ? "" : "امسح باركود الدفعة:"}</span>
+      <div className="floor-scan-card">
+        <div className="floor-scan-head">
+          <span className="floor-scan-icon" aria-hidden="true">📷</span>
+          <div>
+            <b>{t("مسح باركود الدفعة")}</b>
+            <small>{t("امسح أو اكتب رقم الدفعة ثم اضغط Enter")}</small>
+          </div>
+        </div>
+        <div className="floor-scan-controls">
           <input
             dir="ltr"
             value={scanCode}
             onChange={(e) => setScanCode(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void doScan(); } }}
-            placeholder="امسح أو اكتب رقم الدفعة ثم Enter"
-            style={{ flex: 1, minWidth: 240, fontSize: 16, padding: "10px 12px" }}
+            placeholder={t("امسح أو اكتب رقم الدفعة ثم Enter")}
           />
-          <button className="btn btn-primary" onClick={() => void doScan()} disabled={!scanCode.trim()} style={{ padding: "10px 18px", fontSize: 15 }}>
-            بحث
-          </button>
+          <button className="floor-search-btn" onClick={() => void doScan()} disabled={!scanCode.trim()}>{t("بحث")}</button>
         </div>
         {scanMsg && <Alert>{scanMsg}</Alert>}
       </div>
-      <div className="card table-wrap">
+      <div className="floor-order-summary">
+        <span>{t("الأوامر قيد التنفيذ")}</span>
+        <b>{orders.data?.length ?? 0}</b>
+      </div>
+      <div className="card table-wrap production-floor-table-card">
         {orders.loading && !orders.data ? (
           <Loading />
         ) : orders.data && orders.data.length > 0 ? (
-          <table>
+          <table className="production-floor-table">
             <thead>
               <tr>
-                <th>الرقم</th>
-                <th>المنتج</th>
-                <th>المخطط</th>
-                <th>المنتج حتى الآن</th>
-                <th>الهالك</th>
-                <th>المتبقي</th>
-                <th>إجراءات</th>
+                <th>{t("الرقم")}</th>
+                <th>{t("المنتج")}</th>
+                <th>{t("المخطط")}</th>
+                <th>{t("المنتج حتى الآن")}</th>
+                <th>{t("الهالك")}</th>
+                <th>{t("المتبقي")}</th>
+                <th>{t("إجراءات")}</th>
               </tr>
             </thead>
             <tbody>
@@ -101,9 +111,9 @@ export default function ProductionFloor() {
                     <td className="num">{num(o.qty_produced)}</td>
                     <td className="num">{o.qty_scrapped ? num(o.qty_scrapped) : "—"}</td>
                     <td className="num">{num(remaining)}</td>
-                    <td className="actions">
-                      <button className="btn btn-sm btn-primary" disabled={remaining <= 0} onClick={() => { setProduceFor(o); setProduceQty(String(remaining)); }}>
-                        + تسجيل إنتاج
+                    <td className="actions production-floor-action">
+                      <button className="floor-record-produce" disabled={remaining <= 0} onClick={() => { setProduceFor(o); setProduceQty(String(remaining)); }}>
+                        + {t("تسجيل إنتاج")}
                       </button>
                     </td>
                   </tr>
@@ -112,29 +122,29 @@ export default function ProductionFloor() {
             </tbody>
           </table>
         ) : (
-          <Empty>لا توجد أوامر قيد التنفيذ حاليًا.</Empty>
+          <Empty>{t("لا توجد أوامر قيد التنفيذ حاليًا.")}</Empty>
         )}
       </div>
 
       {produceFor && (
-        <Modal title={`تسجيل إنتاج — ${produceFor.code}`} onClose={() => { setProduceFor(null); setProduceQty(""); }}>
+        <Modal title={`${t("تسجيل إنتاج")} — ${produceFor.code}`} onClose={() => { setProduceFor(null); setProduceQty(""); }}>
           <form onSubmit={doProduce}>
             <Alert>{act.error}</Alert>
             <p className="muted" style={{ marginTop: 0, fontSize: 13 }}>
-              المنتج: <b>{produceFor.product_name}</b> · المخطط: <b>{num(produceFor.qty_planned)}</b> · المنتج حتى الآن: <b>{num(produceFor.qty_produced)}</b> · المتبقي: <b>{num(produceFor.qty_planned - produceFor.qty_produced - produceFor.qty_scrapped)}</b>
+              {t("المنتج")}: <b>{produceFor.product_name}</b> · {t("المخطط")}: <b>{num(produceFor.qty_planned)}</b> · {t("المنتج حتى الآن")}: <b>{num(produceFor.qty_produced)}</b> · {t("المتبقي")}: <b>{num(produceFor.qty_planned - produceFor.qty_produced - produceFor.qty_scrapped)}</b>
             </p>
-            <Field label="اسم المشغّل" hint="يُحفظ على الجهاز للدفعات القادمة">
-              <input value={operatorName} onChange={(e) => setOperatorName(e.target.value)} placeholder="اسم العامل على الخط" />
+            <Field label={t("اسم المشغّل")} hint={t("يُحفظ على الجهاز للدفعات القادمة")}>
+              <input value={operatorName} onChange={(e) => setOperatorName(e.target.value)} placeholder={t("اسم العامل على الخط")} />
             </Field>
-            <Field label="كمية الدفعة المنتجة">
+            <Field label={t("كمية الدفعة المنتجة")}>
               <input type="number" min="1" max={produceFor.qty_planned - produceFor.qty_produced - produceFor.qty_scrapped} step="1" value={produceQty} onChange={(e) => setProduceQty(e.target.value)} required autoFocus />
             </Field>
             <div className="form-actions">
-              <button className="btn btn-primary" disabled={act.busy}>
-                {act.busy ? "جارٍ التسجيل…" : "تسجيل الإنتاج"}
+              <button type="submit" className="btn btn-primary" disabled={act.busy}>
+                {act.busy ? t("جارٍ التسجيل…") : t("تسجيل الإنتاج")}
               </button>
               <button type="button" className="btn" onClick={() => { setProduceFor(null); setProduceQty(""); }}>
-                إلغاء
+                {t("إلغاء")}
               </button>
             </div>
           </form>

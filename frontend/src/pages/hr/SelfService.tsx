@@ -98,7 +98,7 @@ function SelfServiceRequestsCard({
           <Field label={t("السبب")}>
             <input value={f.reason} onChange={(e) => setF({ ...f, reason: e.target.value })} />
           </Field>
-          <button className="btn btn-primary" disabled={busy || !f.type_id || !f.from || !f.to}>{t("+ طلب إجازة")}</button>
+          <button type="submit" className="btn btn-primary" disabled={busy || !f.type_id || !f.from || !f.to}>{t("+ طلب إجازة")}</button>
         </div>
       </form>
       <form onSubmit={submitCorrection} style={{ marginBottom: 14 }}>
@@ -115,7 +115,7 @@ function SelfServiceRequestsCard({
           <Field label={t("السبب (5+ حرف)*")}>
             <input value={corr.reason} onChange={(e) => setCorr({ ...corr, reason: e.target.value })} required minLength={5} />
           </Field>
-          <button className="btn" disabled={busy || !corr.date || (!corr.in && !corr.out)}>🔧 {t("طلب تصحيح")}</button>
+          <button type="submit" className="btn" disabled={busy || !corr.date || (!corr.in && !corr.out)}>🔧 {t("طلب تصحيح")}</button>
         </div>
       </form>
 

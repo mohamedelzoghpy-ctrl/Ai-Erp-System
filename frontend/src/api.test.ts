@@ -47,6 +47,28 @@ describe("api.get", () => {
     await expect(api.get("/x")).rejects.toMatchObject({ status: 0, message: "تعذّر الاتصال بالخادم، تحقق من الشبكة" });
   });
 
+  it("الإصلاح الذاتي: فشل شبكة عابر على GET يُعاد مرة واحدة وينجح", async () => {
+    // محاولة أولى تفشل بشبكة، ثانية تنجح — GET فقط
+    fetchMock.mockRejectedValueOnce(new Error("transient"));
+    fetchMock.mockResolvedValueOnce(mockRes(200, { healed: true }));
+    const data = await api.get<{ healed: boolean }>("/x");
+    expect(data).toEqual({ healed: true });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("POST لا يُعاد عند فشل الشبكة — خطر الازدواج ممنوع", async () => {
+    fetchMock.mockRejectedValue(new Error("offline"));
+    await expect(api.post("/payments", { amount: 1 })).rejects.toMatchObject({ status: 0 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("POST يقبل ترويسات اختيارية", async () => {
+    fetchMock.mockResolvedValue(mockRes(201, { id: 1 }));
+    await api.post("/sales-returns", { notes: "x" }, { headers: { "Idempotency-Key": "request-1" } });
+    const [, init] = fetchMock.mock.calls[0];
+    expect((init.headers as Record<string, string>)["Idempotency-Key"]).toBe("request-1");
+  });
+
   it("detail نصي → رسالة الخادم كما هي", async () => {
     fetchMock.mockResolvedValue(mockRes(400, { detail: "الكمية غير كافية" }));
     const err = (await api.get("/x").catch((e) => e)) as ApiError;

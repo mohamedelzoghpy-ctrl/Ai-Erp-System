@@ -44,7 +44,9 @@ export const ROLE_LABEL: Record<Role, Bi> = {
   staff: { ar: "موظف", en: "Staff" },
 };
 
-export function roleLabel(role: Role, lang: Lang = fmtLang): string {
+export function roleLabel(role: Role, lang: Lang = fmtLang, isPlatformAdmin = false): string {
+  // مدير النظام أعلى من مدير الشركة: علم is_platform_admin يتقدم على دور الشركة في العرض
+  if (isPlatformAdmin) return lang === "ar" ? "مدير النظام" : "System administrator";
   return ROLE_LABEL[role][lang];
 }
 

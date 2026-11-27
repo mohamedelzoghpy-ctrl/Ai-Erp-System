@@ -136,7 +136,8 @@ export default function Lots() {
                     <td>{l.expiry_date ?? "—"}</td>
                     <td>
                       <button className="btn-edit" onClick={() => receiveMore(l)}>{t("استلام إضافي")}</button>{" "}
-                      {Number(l.qty_remaining) > 0 && l.warehouse_id && (
+                      {/* S6439: تحويل الشرط لقيمة منطقية حتى لا يتسرب رقم/نص للعرض */}
+                      {Number(l.qty_remaining) > 0 && !!l.warehouse_id && (
                         <button className="btn-delete" onClick={() => { setWritingOff(l); setWoQty(""); setWoReason(""); }}>{t("إعدام")}</button>
                       )}
                     </td>
@@ -171,7 +172,7 @@ export default function Lots() {
               <input dir="ltr" value={lotCode} onChange={(e) => setLotCode(e.target.value)} maxLength={60} required />
             </Field>
             <Field label={t("الكمية المستلمة")}>
-              <input type="number" min="0" step="0.001" value={qty} onChange={(e) => setQty(e.target.value)} required autoFocus />
+              <input type="number" min="1" step="0.001" value={qty} onChange={(e) => setQty(e.target.value)} required autoFocus />
             </Field>
             <Field label={t("تاريخ انتهاء الصلاحية (اختياري)")}>
               <input type="date" dir="ltr" value={expiry} onChange={(e) => setExpiry(e.target.value)} />
@@ -195,7 +196,7 @@ export default function Lots() {
               {t("الرصيد المتاح")}: <b>{num(writingOff.qty_remaining)}</b> — {t("الإعدام حركة مخزنية سالبة موثقة بالسبب، تخصم اللوط والمخزون معاً")}
             </p>
             <Field label={t("الكمية المعدومة")}>
-              <input type="number" min="0.001" step="0.001" max={Number(writingOff.qty_remaining)} value={woQty} onChange={(e) => setWoQty(e.target.value)} required autoFocus />
+              <input type="number" min="1" step="0.001" max={Number(writingOff.qty_remaining)} value={woQty} onChange={(e) => setWoQty(e.target.value)} required autoFocus />
             </Field>
             <Field label={t("السبب")} hint={t("هالك / انتهاء صلاحية / تلف بالتخزين…")}>
               <input value={woReason} onChange={(e) => setWoReason(e.target.value)} required maxLength={200} />

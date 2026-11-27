@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, useEffect, useMemo, useRef, useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useAuth } from "./auth";
 import { useI18n } from "./i18n";
 import { dateTime, roleLabel } from "./format";
-import CompanyAdmin from "./pages/CompanyAdmin";
+const CompanyAdmin = lazy(() => import("./pages/CompanyAdmin"));
 import { Empty, Modal } from "./ui";import { api } from "./api";
-import { useFetch } from "./hooks";
+import { useFetch, useNow } from "./hooks";
 import type { Company } from "./types";
 
 export default function Layout() {
@@ -16,10 +16,11 @@ export default function Layout() {
   const pending = useFetch(() => (can("inventory.transfer.view") ? api.get<{ count: number }>("/stock-transfers/pending-count") : Promise.resolve({ count: 0 })), "pending-transfers");
   const link = ({ isActive }: { isActive: boolean }) => (isActive ? "active" : undefined);
   const activeCompany = companies.data?.find((c) => c.id === user?.active_company_id);
+  const now = useNow();
   // رخصة الاستخدام: تنبيه مرئي بالأيام المتبقية — الإدارة من شاشة إدارة الشركات (مدير المنصة).
   const licenseInfo = (() => {
     if (!activeCompany?.license_until) return null;
-    const days = Math.ceil((new Date(activeCompany.license_until).getTime() - Date.now()) / 86400000);
+    const days = Math.ceil((new Date(activeCompany.license_until).getTime() - now) / 86400000);
     return { days, expired: days < 0, until: activeCompany.license_until };
   })();
   const showCompanySwitch = isPlatformAdmin || (companies.data?.length ?? 0) > 1;
@@ -50,23 +51,29 @@ export default function Layout() {
   // رسالة ترحيب للموظف بعد تسجيل الدخول — تظهر مرة واحدة لكل جلسة دخول ثم تختفي.
   const [welcome, setWelcome] = useState(false);
   useEffect(() => {
-    if (!user) return;
-    if (sessionStorage.getItem("erp_welcome") === "1") {
+    if (!user || sessionStorage.getItem("erp_welcome") !== "1") return;
+    const start = window.setTimeout(() => {
       sessionStorage.removeItem("erp_welcome");
       setWelcome(true);
-      const timer = window.setTimeout(() => setWelcome(false), 6000);
-      return () => window.clearTimeout(timer);
-    }
-  }, [user?.id]);
-  const welcomeGreeting = new Date().getHours() < 12 ? t("welcome.morning") : t("welcome.evening");
+    }, 0);
+    const stop = window.setTimeout(() => setWelcome(false), 6000);
+    return () => { window.clearTimeout(start); window.clearTimeout(stop); };
+  }, [user]);
+  const welcomeGreeting = new Date(now).getHours() < 12 ? t("welcome.morning") : t("welcome.evening");
   // كل الأقسام مطوية افتراضياً — عند تسجيل الدخول وإعادة التحميل.
   const [open, setOpen] = useState<Record<string, boolean>>({});
-  const toggle = (k: string) => setOpen((s) => ({ ...s, [k]: !s[k] }));
+  const toggle = (k: string) => {
+    if (openForUser !== user?.id) {
+      setOpenForUser(user?.id);
+      setOpen({ [k]: true });
+    } else {
+      setOpen((s) => ({ ...s, [k]: !s[k] }));
+    }
+  };
 
-  // عند تسجيل دخول مستخدم (أو تغيير الحساب) تُطوى كل الأقسام من جديد.
-  useEffect(() => {
-    setOpen({});
-  }, [user?.id]);
+  // أقسام القائمة مطوية تلقائيًا عند تبديل المستخدم، دون مزامنة حالة إضافية بعد العرض.
+  const [openForUser, setOpenForUser] = useState(user?.id);
+  const visibleOpen = openForUser === user?.id ? open : {};
 
   // القوائم تتولد من الصلاحيات — أي رابط بلا صلاحية لا يظهر إطلاقاً.
   const navSections: { key: string; title: string; items: { to: string; label: string; perm: string }[] }[] = [
@@ -78,6 +85,8 @@ export default function Layout() {
         { to: "/warehouses", label: t("nav.warehouses"), perm: "inventory.warehouse.view" },
         { to: "/lots", label: t("nav.lots"), perm: "inventory.lot.view" },
         { to: "/warehouse-balances", label: t("nav.warehouseBalances"), perm: "inventory.product.stock" },
+        { to: "/incoming-stock", label: t("inventory.incomingStock"), perm: "inventory.product.incoming_stock" },
+        { to: "/outgoing-stock", label: t("inventory.outgoingStock"), perm: "inventory.product.outgoing_stock" },
         { to: "/low-stock", label: t("dashboard.lowStockAlerts"), perm: "reports.inventory.low_stock" },
         { to: "/transfers", label: t("nav.transfers"), perm: "inventory.transfer.view" },
         { to: "/stocktakes", label: t("nav.stocktakes"), perm: "inventory.stocktake.view" },
@@ -147,6 +156,8 @@ export default function Layout() {
         { to: "/notifications", label: t("صندوق الإشعارات"), perm: "hr.me.use" },
         { to: "/users", label: t("nav.userList"), perm: "admin.user.view" },
         { to: "/permissions", label: t("nav.permissions"), perm: "admin.user.permissions_manage" },
+        { to: "/doc-templates", label: t("نماذج المستندات"), perm: "admin.doctemplates.view" },
+        { to: "/error-logs", label: t("سجل الأخطاء"), perm: "admin.errors.view" },
       ],
     },
     {
@@ -218,11 +229,11 @@ export default function Layout() {
 
   const section = (key: string, title: string, children: React.ReactNode) => (
     <>
-      <button type="button" className="section section-toggle" onClick={() => toggle(key)} aria-expanded={open[key]}>
+      <button type="button" className="section section-toggle" onClick={() => toggle(key)} aria-expanded={visibleOpen[key]}>
         <span>{title}</span>
-        <span className="section-chevron">{open[key] ? "▾" : "▸"}</span>
+        <span className="section-chevron">{visibleOpen[key] ? "▾" : "▸"}</span>
       </button>
-      {open[key] && children}
+      {visibleOpen[key] && children}
     </>
   );
 
@@ -253,9 +264,12 @@ export default function Layout() {
         <nav className="nav">
           <NavLink to="/" end className={link}>{t("nav.dashboard")}</NavLink>
           {navSections.map((sec) => {
-            const visible = sec.items.filter((it) => can(it.perm));
+            // إعدادات الشركة تُخفى عن مدير المنصة (يديرها من "إدارة الشركات") —
+            // والاستثناء على مستوى العنصر لا المجموعة كي تظهر بقية عناصر المجموعة (نماذج المستندات)
+            const visible = sec.items.filter(
+              (it) => can(it.perm) && !(sec.key === "comp" && it.to === "/company" && isPlatformAdmin),
+            );
             if (!visible.length) return null;
-            if (sec.key === "comp" && isPlatformAdmin) return null;
             return section(sec.key, sec.title, (
               <>
                 {visible.map((it) => (
@@ -294,7 +308,7 @@ export default function Layout() {
             </span>
           )}
           <span className="who">
-            {user?.full_name || user?.username} · {user ? roleLabel(user.role, lang) : ""}
+            {user?.full_name || user?.username} · {user ? roleLabel(user.role, lang, isPlatformAdmin) : ""}
           </span>
 
           {can("inventory.transfer.view") && (
@@ -380,7 +394,7 @@ export default function Layout() {
             platform
             onSaved={() => {
               setCompanyAdminOpen(false);
-              navigate("/");
+              void navigate("/");
             }}
           />
         </Modal>
@@ -399,7 +413,7 @@ export default function Layout() {
                 e.preventDefault();
                 setPaletteIndex((i) => Math.max(i - 1, 0));
               } else if (e.key === "Enter" && paletteResults[paletteIndex]) {
-                navigate(paletteResults[paletteIndex].to);
+                void navigate(paletteResults[paletteIndex].to);
                 closePalette();
               }
             }}
@@ -415,7 +429,7 @@ export default function Layout() {
                 <button
                   key={it.to}
                   type="button"
-                  onClick={() => { navigate(it.to); closePalette(); }}
+                  onClick={() => { void navigate(it.to); closePalette(); }}
                   onMouseEnter={() => setPaletteIndex(i)}
                   style={{
                     display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10,
@@ -501,7 +515,7 @@ function NotifBell() {
     markRead(n);
     if (n.link) {
       setOpen(false);
-      navigate(n.link);
+      void navigate(n.link);
     }
   };
   const markAll = () => void api.post("/notifications/read-all").then(() => notifs.reload());
@@ -638,7 +652,7 @@ function NotifBell() {
             <button
               className="linklike"
               style={{ fontSize: 12 }}
-              onClick={() => { setOpen(false); navigate("/notifications"); }}
+              onClick={() => { setOpen(false); void navigate("/notifications"); }}
             >
               {t("عرض كل الإشعارات")} ←
             </button>

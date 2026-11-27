@@ -54,9 +54,10 @@ function messageFromDetail(status: number, detail: unknown): string {
   return `حدث خطأ غير متوقع (${status})`;
 }
 
-async function request<T>(method: string, path: string, body?: unknown, form?: URLSearchParams, onHeaders?: (h: Headers) => void): Promise<T> {
+async function request<T>(method: string, path: string, body?: unknown, form?: URLSearchParams, onHeaders?: (h: Headers) => void, extraHeaders?: Record<string, string>): Promise<T> {
   const headers: Record<string, string> = {};
   if (token) headers.Authorization = `Bearer ${token}`;
+  if (extraHeaders) Object.assign(headers, extraHeaders);
   let payload: BodyInit | undefined;
   if (form) {
     headers["Content-Type"] = "application/x-www-form-urlencoded";
@@ -70,7 +71,18 @@ async function request<T>(method: string, path: string, body?: unknown, form?: U
   try {
     res = await fetch(API_URL(path), { method, headers, body: payload });
   } catch {
-    throw new ApiError(0, "تعذّر الاتصال بالخادم، تحقق من الشبكة");
+    // الإصلاح الذاتي — الطبقة 1: فشل الشبكة العابر على GET يُعاد مرة واحدة تلقائيًا
+    // (مثال: الخادم يستيقظ من نوم الجهاز). عمليات الكتابة لا تُعاد — خطر الازدواج.
+    if (method === "GET") {
+      await new Promise((r) => setTimeout(r, 400));
+      try {
+        res = await fetch(API_URL(path), { method, headers, body: payload });
+      } catch {
+        throw new ApiError(0, "تعذّر الاتصال بالخادم، تحقق من الشبكة");
+      }
+    } else {
+      throw new ApiError(0, "تعذّر الاتصال بالخادم، تحقق من الشبكة");
+    }
   }
 
   onHeaders?.(res.headers);
@@ -227,12 +239,18 @@ export const api = {
   printPdf,
   get: <T>(path: string) => request<T>("GET", path),
   /** One page of a list endpoint plus the total number of matches (X-Total-Count). */
-  getPage: async <T>(path: string): Promise<{ items: T[]; total: number }> => {
+  getPage: async <T>(path: string): Promise<{ items: T[]; total: number; stockTotals?: { qty: number; cost: number; sale: number } }> => {
     let total = 0;
-    const items = await request<T[]>("GET", path, undefined, undefined, (h) => (total = Number(h.get("X-Total-Count") ?? 0)));
-    return { items, total: total || items.length };
+    let stockTotals: { qty: number; cost: number; sale: number } | undefined;
+    const items = await request<T[]>("GET", path, undefined, undefined, (h) => {
+      total = Number(h.get("X-Total-Count") ?? 0);
+      if (h.get("X-Stock-Qty") !== null) {
+        stockTotals = { qty: Number(h.get("X-Stock-Qty")), cost: Number(h.get("X-Stock-Cost-Value")), sale: Number(h.get("X-Stock-Sale-Value")) };
+      }
+    });
+    return { items, total: total || items.length, stockTotals };
   },
-  post: <T>(path: string, body?: unknown) => request<T>("POST", path, body),
+  post: <T>(path: string, body?: unknown, opts?: { headers?: Record<string, string> }) => request<T>("POST", path, body, undefined, undefined, opts?.headers),
   patch: <T>(path: string, body: unknown) => request<T>("PATCH", path, body),
   put: <T>(path: string, body: unknown) => request<T>("PUT", path, body),
   del: (path: string) => request<void>("DELETE", path),

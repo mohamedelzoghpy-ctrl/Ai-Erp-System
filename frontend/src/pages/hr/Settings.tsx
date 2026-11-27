@@ -70,7 +70,7 @@ function TitlesCard({ list, setError }: { list: CardList; setError: (e: string |
           <Field label={t("وصف")}>
             <input value={f.desc} onChange={(e) => setF({ ...f, desc: e.target.value })} />
           </Field>
-          <button className="btn btn-primary" disabled={busy || !f.name.trim()}>{"+ "}{t("إضافة")}</button>
+          <button type="submit" className="btn btn-primary" disabled={busy || !f.name.trim()}>{"+ "}{t("إضافة")}</button>
         </div>
       </form>
       <div className="table-wrap">
@@ -146,7 +146,7 @@ function GradesCard({ list, setError }: { list: CardList; setError: (e: string |
           <Field label={t("حد أقصى للراتب")}>
             <input dir="ltr" inputMode="decimal" value={f.max} onChange={(e) => setF({ ...f, max: e.target.value.replace(/[^0-9.]/g, "") })} />
           </Field>
-          <button className="btn btn-primary" disabled={busy || !f.name.trim()}>{"+ "}{t("إضافة")}</button>
+          <button type="submit" className="btn btn-primary" disabled={busy || !f.name.trim()}>{"+ "}{t("إضافة")}</button>
         </div>
       </form>
       <div className="table-wrap">
@@ -220,7 +220,7 @@ function LeaveTypesCard({ setError }: { setError: (e: string | null) => void }) 
           <Field label={t("أيام ترحيل")}>
             <input dir="ltr" inputMode="decimal" value={f.carry} onChange={(e) => setF({ ...f, carry: e.target.value.replace(/[^0-9.]/g, "") })} />
           </Field>
-          <button className="btn btn-primary" disabled={busy || !f.name.trim()}>{t("+ إضافة")}</button>
+          <button type="submit" className="btn btn-primary" disabled={busy || !f.name.trim()}>{t("+ إضافة")}</button>
         </div>
       </form>
       <div className="table-wrap">
@@ -298,7 +298,7 @@ function ShiftsCard({ setError }: { setError: (e: string | null) => void }) {
             <input dir="ltr" inputMode="numeric" value={f.grace} onChange={(e) => setF({ ...f, grace: e.target.value.replace(/[^0-9]/g, "") })} />
           </Field>
           <label className="check"><input type="checkbox" checked={f.cross} onChange={(e) => setF({ ...f, cross: e.target.checked })} /> {t("عبور منتصف الليل")}</label>
-          <button className="btn btn-primary" disabled={busy || !f.name.trim()}>{t("+ إضافة")}</button>
+          <button type="submit" className="btn btn-primary" disabled={busy || !f.name.trim()}>{t("+ إضافة")}</button>
         </div>
       </form>
       <div className="table-wrap">
@@ -425,7 +425,7 @@ function HolidaysCard({ setError }: { setError: (e: string | null) => void }) {
           <Field label={t("التاريخ*")}>
             <input type="date" value={f.date} onChange={(e) => setF({ ...f, date: e.target.value })} required />
           </Field>
-          <button className="btn btn-primary" disabled={busy || !f.name.trim() || !f.date}>{t("+ إضافة")}</button>
+          <button type="submit" className="btn btn-primary" disabled={busy || !f.name.trim() || !f.date}>{t("+ إضافة")}</button>
         </div>
       </form>
       <div className="table-wrap">

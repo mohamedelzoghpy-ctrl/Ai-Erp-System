@@ -48,7 +48,7 @@ export default function PriceLists() {
   const addItem = () => {
     const pid = Number(addPid);
     const price = Number(addPrice);
-    if (!pid || !addPrice || isNaN(price) || price < 0) return;
+    if (!pid || !addPrice || Number.isNaN(price) || price < 0) return;
     setItems((m) => ({ ...m, [pid]: String(price) }));
     setAddPid("");
     setAddPrice("");
@@ -111,8 +111,8 @@ export default function PriceLists() {
                   <td className="num">{pl.customers_count}</td>
                   <td>{pl.is_active ? "نشطة" : "متوقفة"}</td>
                   <td>
-                    <button className="btn-edit" onClick={() => openEdit(pl)}>تعديل ✏️</button>{" "}
-                    <button className="btn-delete" onClick={() => remove(pl)}>حذف 🗑️</button>
+                    <button className="btn-edit" onClick={() => openEdit(pl)}>تعديل</button>{" "}
+                    <button className="btn-delete" onClick={() => remove(pl)}>حذف</button>
                   </td>
                 </tr>
               ))}
@@ -167,7 +167,7 @@ export default function PriceLists() {
               </div>
             ) : <Empty>لا أسعار في القائمة بعد</Empty>}
             <div className="form-actions">
-              <button className="btn btn-primary" disabled={busy}>{busy ? "..." : "حفظ"}</button>
+              <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? "..." : "حفظ"}</button>
               <button type="button" className="btn" onClick={() => { setEditing(null); setCreating(false); }}>إلغاء</button>
             </div>
           </form>

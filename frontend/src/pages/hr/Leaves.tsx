@@ -240,7 +240,7 @@ export function HrLeaves() {
               </Field>
             </div>
             <div className="form-actions" style={{ marginTop: 14 }}>
-              <button className="btn btn-primary" disabled={busy || !f.employee || !f.type_id}>{busy ? t("جارٍ الحفظ…") : t("إنشاء الطلب")}</button>
+              <button type="submit" className="btn btn-primary" disabled={busy || !f.employee || !f.type_id}>{busy ? t("جارٍ الحفظ…") : t("إنشاء الطلب")}</button>
               <button type="button" className="btn" onClick={() => setOpenAdd(false)}>{t("إلغاء")}</button>
             </div>
           </form>

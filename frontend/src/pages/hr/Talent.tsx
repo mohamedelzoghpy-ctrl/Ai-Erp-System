@@ -234,7 +234,7 @@ function RecruitingCard({ setError }: { setError: (e: string | null) => void }) 
               <Field label={t("الوصف")}><input value={pf.desc} onChange={(e) => setPf({ ...pf, desc: e.target.value })} /></Field>
             </div>
             <div className="actions" style={{ marginTop: 12 }}>
-              <button className="btn btn-primary" disabled={busy || !pf.title.trim()}>{t("إنشاء")}</button>
+              <button type="submit" className="btn btn-primary" disabled={busy || !pf.title.trim()}>{t("إنشاء")}</button>
               <button type="button" className="btn" onClick={() => setOpenPosting(false)}>{t("إلغاء")}</button>
             </div>
           </form>
@@ -260,7 +260,7 @@ function RecruitingCard({ setError }: { setError: (e: string | null) => void }) 
               <Field label={t("المصدر")}><input value={af.source} onChange={(e) => setAf({ ...af, source: e.target.value })} placeholder="لينكدإن / ترشيح" /></Field>
             </div>
             <div className="actions" style={{ marginTop: 12 }}>
-              <button className="btn btn-primary" disabled={busy}>{t("تسجيل")}</button>
+              <button type="submit" className="btn btn-primary" disabled={busy}>{t("تسجيل")}</button>
               <button type="button" className="btn" onClick={() => setOpenApplicant(false)}>{t("إلغاء")}</button>
             </div>
           </form>
@@ -363,7 +363,7 @@ function PerformanceCard({ setError }: { setError: (e: string | null) => void })
               <Field label={t("ملاحظة")}><input value={rf.comment} onChange={(e) => setRf({ ...rf, comment: e.target.value })} /></Field>
             </div>
             <div className="actions" style={{ marginTop: 12 }}>
-              <button className="btn btn-primary" disabled={busy || !rf.cycle || !rf.employee}>{t("حفظ")}</button>
+              <button type="submit" className="btn btn-primary" disabled={busy || !rf.cycle || !rf.employee}>{t("حفظ")}</button>
               <button type="button" className="btn" onClick={() => setOpen(false)}>{t("إلغاء")}</button>
             </div>
           </form>
@@ -488,7 +488,7 @@ function TrainingCard({ setError }: { setError: (e: string | null) => void }) {
               <Field label={t("التكلفة")}><input dir="ltr" inputMode="decimal" value={tf.cost} onChange={(e) => setTf({ ...tf, cost: e.target.value.replace(/[^0-9.]/g, "") })} /></Field>
             </div>
             <div className="actions" style={{ marginTop: 12 }}>
-              <button className="btn btn-primary" disabled={busy || !tf.title.trim() || !tf.from || !tf.to}>{t("إنشاء")}</button>
+              <button type="submit" className="btn btn-primary" disabled={busy || !tf.title.trim() || !tf.from || !tf.to}>{t("إنشاء")}</button>
               <button type="button" className="btn" onClick={() => setOpen(false)}>{t("إلغاء")}</button>
             </div>
           </form>
@@ -511,7 +511,7 @@ function TrainingCard({ setError }: { setError: (e: string | null) => void }) {
               </Field>
             </div>
             <div className="actions" style={{ marginTop: 12 }}>
-              <button className="btn btn-primary" disabled={busy}>{t("تسجيل")}</button>
+              <button type="submit" className="btn btn-primary" disabled={busy}>{t("تسجيل")}</button>
               <button type="button" className="btn" onClick={() => setOpenEnroll(false)}>{t("إلغاء")}</button>
             </div>
           </form>

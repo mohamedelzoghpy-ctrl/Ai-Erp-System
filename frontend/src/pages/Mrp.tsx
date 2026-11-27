@@ -85,31 +85,51 @@ export default function Mrp() {
   return (
     <>
       <PageHeader title={t("تخطيط احتياجات المواد (MRP)")}>
-        <label className="check" style={{ marginInlineEnd: 8 }}>
-          <input type="checkbox" checked={includeSafety} onChange={(e) => setIncludeSafety(e.target.checked)} /> {t("احتساب حد إعادة الطلب كأمان إضافي")}
-        </label>
-        <button className="btn btn-primary" disabled={loading} onClick={() => void load()}>
-          {loading ? t("… جارٍ الحساب") : t("احسب الاحتياجات")}
-        </button>
-        <button className="btn" disabled={printing || !report} onClick={printReport}>
-          {printing ? t("… جارٍ التجهيز") : t("🖨 طباعة")}
+        <button className="btn-print pill-lg" disabled={printing || !report} onClick={printReport}>
+          {printing ? t("… جارٍ التجهيز") : t("طباعة")}
         </button>
       </PageHeader>
-      <div className="toolbar page-actions" style={{ marginBottom: 10 }}>
-        <span style={{ fontSize: 13, fontWeight: 700 }}>{t("أساس الطلب")}:</span>
-        {([
-          ["confirmed", t("مؤكدة غير مسلّمة (الافتراضي)")],
-          ["draft", t("أوامر بيع مسودات")],
-          ["all", t("كل الطلب المفتوح")],
-        ] as const).map(([key, label]) => (
-          <button key={key} className={`btn btn-sm ${demandBasis === key ? "btn-primary" : ""}`} onClick={() => setDemandBasis(key)}>
-            {label}
+      <div className="mrp-toolbar">
+        <div className="mrp-demand-head">
+          <div>
+            <span className="mrp-section-label">{t("أساس الطلب")}</span>
+            <p>{t("الطلب حسب الأساس المختار − المتاح، مع تفجير قوائم المواد متعدد المستويات.")}</p>
+          </div>
+          <label className="check mrp-safety">
+            <input type="checkbox" checked={includeSafety} onChange={(e) => setIncludeSafety(e.target.checked)} />
+            <span>{t("احتساب حد إعادة الطلب كأمان إضافي")}</span>
+          </label>
+        </div>
+        <div className="mrp-demand-options" role="radiogroup" aria-label={t("أساس الطلب")}>
+          {([
+            ["confirmed", t("مؤكدة غير مسلّمة"), t("الافتراضي")],
+            ["draft", t("أوامر بيع مسودات"), ""],
+            ["all", t("كل الطلب المفتوح"), ""],
+          ] as const).map(([key, label, suffix]) => (
+            <button
+              key={key}
+              type="button"
+              role="radio"
+              aria-checked={demandBasis === key}
+              className={demandBasis === key ? "active" : ""}
+              onClick={() => setDemandBasis(key)}
+            >
+              <span>{label}</span>
+              {suffix && <small>{suffix}</small>}
+            </button>
+          ))}
+        </div>
+        <div className="mrp-toolbar-actions">
+          <button className="btn btn-primary" disabled={loading} onClick={() => void load()}>
+            {loading ? t("… جارٍ الحساب") : t("احسب الاحتياجات")}
           </button>
-        ))}
+          {report && (
+            <span className="mrp-generated">
+              {t("آخر حساب")}: {new Date(report.generated_at).toLocaleString("ar-EG")}
+            </span>
+          )}
+        </div>
       </div>
-      <p className="muted" style={{ marginTop: -6, marginBottom: 12 }}>
-        {t("الطلب حسب الأساس المختار − المتاح، مع تفجير قوائم المواد متعدد المستويات إلى مقترحات إنتاج وشراء. الأساس يعود معلنًا في demand_basis.")}
-      </p>
       <Alert>{error}</Alert>
       {loading && !report ? (
         <Loading />
@@ -121,8 +141,8 @@ export default function Mrp() {
             <MrpKpi label={t("أوامر إنتاج مقترحة")} value={num(report.summary.produce_count)} />
             <MrpKpi label={t("أوامر شراء مقترحة")} value={num(report.summary.purchase_count)} />
           </div>
-          <div className="card table-wrap">
-            <table>
+          <div className="card table-wrap mrp-table-card">
+            <table className="mrp-table">
               <thead>
                 <tr>
                   <th>{t("الصنف")}</th>
@@ -136,7 +156,7 @@ export default function Mrp() {
               </thead>
               <tbody>
                 {report.rows.map((r) => (
-                  <tr key={`${r.product_id}-${r.level}`}>
+                  <tr key={`${r.product_id}-${r.level}`} className={r.net > 0 ? "mrp-row-shortage" : undefined}>
                     <td>
                       {r.name} <span className="muted" dir="ltr">({r.sku})</span>
                     </td>

@@ -3,18 +3,24 @@ import { toast } from "../toast";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import { money, num } from "../format";
-import { useFetch } from "../hooks";
+import { useFetch, usePagedList } from "../hooks";
 import type { Product, Warehouse } from "../types";
-import { Alert, Empty, Field, Loading, PageHeader } from "../ui";
+import { Alert, Empty, Field, Loading, PageHeader, Pager } from "../ui";
+import { useAuth } from "../auth";
 
 export default function WarehouseBalances() {
+  const { can } = useAuth();
+  const canViewCost = can("inventory.product.cost_view");
   const { t } = useI18n();
   const warehouses = useFetch(() => api.get<Warehouse[]>("/warehouses?is_active=true&limit=500"), "wb-wh");
   const [warehouseId, setWarehouseId] = useState("");
+  const [stockedOnly, setStockedOnly] = useState(true);
 
-  const products = useFetch(
-    () => (warehouseId ? api.get<Product[]>(`/products?stock_warehouse_id=${warehouseId}&limit=1000&is_active=true`) : Promise.resolve([])),
-    `wb-prod-${warehouseId}`,
+  // ترقيم صفحات كامل مثل صفحة المنتجات — بلا حد 1000 صف، ولا جلب قبل اختيار المخزن
+  const products = usePagedList<Product>(
+    "/products",
+    { stock_warehouse_id: warehouseId || undefined, is_active: true, min_qty: stockedOnly ? 1 : undefined },
+    warehouseId !== "",
   );
 
   const rows = products.data ?? [];
@@ -44,9 +50,11 @@ export default function WarehouseBalances() {
       products.reload();
     } catch (e) { toast((e as Error).message, "error"); }
   };
-  const totalQty = rows.reduce((s, p) => s + (p.warehouse_quantity ?? 0), 0);
-  const totalCost = rows.reduce((s, p) => s + (p.warehouse_quantity ?? 0) * Number(p.cost_price), 0);
-  const totalSale = rows.reduce((s, p) => s + (p.warehouse_quantity ?? 0) * Number(p.sale_price), 0);
+  // الإجماليات من الخادم (المجموعة المصفّاة كاملة عبر رؤوس X-Stock-*) لا الصفحة الحالية
+  const stockTotals = products.stockTotals;
+  const totalQty = stockTotals ? stockTotals.qty : rows.reduce((s, p) => s + (p.warehouse_quantity ?? 0), 0);
+  const totalCost = stockTotals ? stockTotals.cost : rows.reduce((s, p) => s + (p.warehouse_quantity ?? 0) * Number(p.cost_price), 0);
+  const totalSale = stockTotals ? stockTotals.sale : rows.reduce((s, p) => s + (p.warehouse_quantity ?? 0) * Number(p.sale_price), 0);
 
   const selWarehouse = warehouses.data?.find((w) => String(w.id) === warehouseId);
 
@@ -54,18 +62,26 @@ export default function WarehouseBalances() {
     <>
       <PageHeader title={t("warehouseBalances.title")}>
         {warehouseId && rows.length > 0 && (
-          <button className="btn" onClick={() => {
-            const f = document.createElement("iframe"); f.style.cssText = "position:fixed;right:0;bottom:0;border:0;width:0;height:0;"; document.body.appendChild(f); const w = f.contentWindow;
-            if (!w) return;
-            const rowsHtml = rows.map((p) => {
+          <button className="btn-print pill-lg" onClick={() => {
+            void (async () => {
+              // الطباعة تعرض كل الصفوف المصفّاة لا الصفحة الحالية فقط
+              const all: Product[] = [];
+              try {
+                for (let skip = 0; skip < products.total; skip += 1000) {
+                  const pg = await api.getPage<Product>(`/products?stock_warehouse_id=${warehouseId}&limit=1000&is_active=true${stockedOnly ? "&min_qty=1" : ""}&skip=${skip}`);
+                  all.push(...pg.items);
+                }
+              } catch (e) { toast((e as Error).message, "error"); return; }
+              const f = document.createElement("iframe"); f.style.cssText = "position:fixed;right:0;bottom:0;border:0;width:0;height:0;"; document.body.appendChild(f); const w = f.contentWindow;
+              if (!w) return;
+              const rowsHtml = all.map((p) => {
               const q = p.warehouse_quantity ?? 0;
               return `<tr>
                 <td>${p.sku}</td>
                 <td>${p.name}</td>
                 <td>${num(q)}</td>
-                <td>${money(p.cost_price)}</td>
+                ${canViewCost ? `<td>${money(p.cost_price)}</td><td>${money(q * Number(p.cost_price))}</td>` : ""}
                 <td>${money(p.sale_price)}</td>
-                <td>${money(q * Number(p.cost_price))}</td>
                 <td>${money(q * Number(p.sale_price))}</td>
               </tr>`;
             }).join("");
@@ -95,8 +111,9 @@ export default function WarehouseBalances() {
               </table>
               </body></html>`);
             w.document.close(); w.focus(); setTimeout(() => { try { w.print(); } catch { /* ignore */ } }, 400); w.addEventListener("afterprint", () => setTimeout(() => f.remove(), 500)); setTimeout(() => f.remove(), 120000);
+            })();
           }}>
-            🖨 طباعة
+            طباعة
           </button>
         )}
       </PageHeader>
@@ -111,6 +128,12 @@ export default function WarehouseBalances() {
                 <option key={w.id} value={w.id}>{w.name} ({w.code})</option>
               ))}
             </select>
+          </Field>
+          <Field label={t("الأصناف المتوفر منها فقط")}>
+            <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+              <input type="checkbox" checked={stockedOnly} onChange={(e) => setStockedOnly(e.target.checked)} />
+              <span>{t("كمية ١ أو أكثر")}</span>
+            </label>
           </Field>
         </div>
         {selWarehouse && (
@@ -165,9 +188,9 @@ export default function WarehouseBalances() {
                           onBlur={() => saveMax(p.id)}
                         />
                       </td>
-                      <td className="num">{money(p.cost_price)}</td>
+                      {canViewCost && <td className="num">{money(p.cost_price)}</td>}
                       <td className="num">{money(p.sale_price)}</td>
-                      <td className="num">{money(q * Number(p.cost_price))}</td>
+                      {canViewCost && <td className="num">{money(q * Number(p.cost_price))}</td>}
                       <td className="num">{money(q * Number(p.sale_price))}</td>
                     </tr>
                   );
@@ -186,6 +209,7 @@ export default function WarehouseBalances() {
           ) : (
             <Empty>{t("warehouseBalances.noProducts")}</Empty>
           )}
+          {rows.length > 0 && <Pager list={products} />}
         </div>
       )}
     </>

@@ -98,7 +98,7 @@ export function ShiftBar({ onChange }: { onChange?: (open: boolean) => void }) {
               </Field>
             )}
             <div className="actions">
-              <button className="btn btn-primary" disabled={act.busy}>{dialog === "open" ? t("shifts.open") : t("shifts.closeShift")}</button>
+              <button type="submit" className="btn btn-primary" disabled={act.busy}>{dialog === "open" ? t("shifts.open") : t("shifts.closeShift")}</button>
               <button type="button" className="btn" onClick={() => setDialog(null)}>{t("common.cancel")}</button>
             </div>
           </form>
@@ -132,7 +132,7 @@ function AdminCloseDialog({ shift, onClose, onDone }: { shift: Shift; onClose: (
           <input value={notes} onChange={(e) => setNotes(e.target.value)} />
         </Field>
         <div className="actions">
-          <button className="btn btn-primary" disabled={act.busy}>{t("shifts.closeShift")}</button>
+          <button type="submit" className="btn btn-primary" disabled={act.busy}>{t("shifts.closeShift")}</button>
           <button type="button" className="btn" onClick={onClose}>{t("common.cancel")}</button>
         </div>
       </form>

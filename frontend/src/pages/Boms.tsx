@@ -121,7 +121,7 @@ function BomForm({ initial, products, onClose, onSaved }: {
 
         <p style={{ margin: "8px 0 6px", fontWeight: 700, fontSize: 13 }}>مكونات القائمة:</p>
         <div className="table-wrap" style={{ marginBottom: 8 }}>
-          <table>
+          <table className="boms-table">
             <thead>
               <tr>
                 <th>المكوّن (خامة)</th>
@@ -213,7 +213,8 @@ function BomForm({ initial, products, onClose, onSaved }: {
             </table>
           </div>
         )}
-        <button type="button" className="btn btn-sm" onClick={addOperation} disabled={workCenterList.length === 0 && operations.length === 0 ? undefined : undefined}>
+        {/* S3923: الشرط كان يُرجع undefined في الفرعين — سلوك الزر دائمًا مفعّل، فأُبقي عليه بلا ternary ميت */}
+        <button type="button" className="btn btn-sm" onClick={addOperation}>
           + إضافة مرحلة تشغيل
         </button>
         {workCenters.loading && <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>جارٍ تحميل مراكز التشغيل…</div>}
@@ -227,7 +228,7 @@ function BomForm({ initial, products, onClose, onSaved }: {
           <textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
         </Field>
         <div className="form-actions">
-          <button className="btn btn-primary" disabled={busy}>
+          <button type="submit" className="btn btn-primary" disabled={busy}>
             {busy ? "جارٍ الحفظ…" : "حفظ"}
           </button>
           <button type="button" className="btn" onClick={onClose}>
@@ -335,20 +336,30 @@ export default function Boms() {
   return (
     <>
       <PageHeader title="قوائم المواد (BOM)">
-        <input
-          style={{ width: 220 }}
-          placeholder="بحث بالمنتج أو الإصدار…"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
         <button className="btn btn-primary" onClick={() => { setEditing(null); setShowForm(true); }}>
           + قائمة مواد جديدة
         </button>
       </PageHeader>
 
+      <div className="orders-toolbar transaction-search-toolbar">
+        <label className="orders-search transaction-search">
+          <span aria-hidden="true">⌕</span>
+          <input
+            type="search"
+            placeholder="ابحث بالمنتج أو الإصدار…"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </label>
+        <span className="orders-toolbar-count">
+          الإجمالي
+          <b>{filtered.length}</b>
+        </span>
+      </div>
+
       <Alert>{boms.error || error}</Alert>
 
-      <div className="card table-wrap">
+      <div className="card table-wrap boms-table-card">
         {boms.loading && !boms.data ? (
           <Loading />
         ) : filtered.length > 0 ? (
@@ -574,7 +585,7 @@ export default function Boms() {
                 التكلفة المجمّعة = مجموع تكلفة المكونات (شاملة الهالك) ÷ كمية الناتج — وللمكوّن الذي له قائمة مواد سارية تُستخدم تكلفته المجمّعة تلقائيًا عبر كل المستويات.
               </p>
               <div className="actions">
-                <button className="btn" onClick={() => {
+                <button className="btn-print pill-lg" onClick={() => {
                   const f = document.createElement("iframe"); f.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;"; document.body.appendChild(f); const w = f.contentWindow;
                   if (!w) return;
                   const rows = rollup.lines.map((l: any) => `<tr>
@@ -605,7 +616,7 @@ export default function Boms() {
                     </body></html>`);
                   w.document.close(); w.focus(); setTimeout(() => { try { w.print(); } catch { /* ignore */ } }, 400); w.addEventListener("afterprint", () => setTimeout(() => f.remove(), 500)); setTimeout(() => f.remove(), 120000);
                 }}>
-                  🖨 طباعة
+                  طباعة
                 </button>
               </div>
             </>

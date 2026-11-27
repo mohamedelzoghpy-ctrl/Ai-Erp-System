@@ -82,7 +82,8 @@ export default function SalesReps() {
     setError(null);
   };
 
-  const sameBranches = (a: number[], b: number[]) => a.length === b.length && [...a].sort().every((x, i) => x === [...b].sort()[i]);
+  // S2871: مقارنة رقمية صريحة — الـ sort الافتراضي يقارن نصيًا (11 قبل 2) ويكفي للتساوي لكنه فخّ للقراءة
+  const sameBranches = (a: number[], b: number[]) => a.length === b.length && [...a].sort((x, y) => x - y).every((x, i) => x === [...b].sort((x, y) => x - y)[i]);
 
   const submitEdit = async (e: FormEvent) => {
     e.preventDefault();
@@ -133,8 +134,16 @@ export default function SalesReps() {
         </button>
       </PageHeader>
 
-      <div className="toolbar page-actions" style={{ marginBottom: 14 }}>
-        <input placeholder={t("ابحث بالاسم أو الكود أو التليفون…")} value={search} onChange={(e) => setSearch(e.target.value)} />
+      <div className="toolbar page-actions sales-reps-toolbar" style={{ marginBottom: 14 }}>
+        <input
+          className="sales-reps-search"
+          type="search"
+          aria-label={t("ابحث بالاسم أو الكود أو التليفون")}
+          placeholder={t("ابحث بالاسم أو الكود أو التليفون…")}
+          value={search}
+          style={{ width: "33.333%", maxWidth: "33.333%", minWidth: 0, display: "block" }}
+          onChange={(e) => setSearch(e.target.value)}
+        />
       </div>
 
       <Alert>{reps.error}</Alert>
@@ -197,12 +206,8 @@ export default function SalesReps() {
                     >
                       {deleting === r.id ? t("…") : t("حذف")}
                     </button>{" "}
-                    <button
-                      className="btn btn-sm"
-                      style={{ color: "#6b21a8", borderColor: "#6b21a8" }}
-                      onClick={() => setFollowing(r)}
-                    >
-                      👁️ {t("مراقبة")}
+                    <button className="btn-view" onClick={() => setFollowing(r)}>
+                      {t("مراقبة")}
                     </button>
                   </td>
                 </tr>
@@ -240,7 +245,7 @@ export default function SalesReps() {
               <span className="field-hint">{t("من 0 إلى 100 فقط")}</span>
             </Field>
             <div className="form-actions" style={{ marginTop: 14 }}>
-              <button className="btn btn-primary" disabled={busy || !f.name.trim()}>
+              <button type="submit" className="btn btn-primary" disabled={busy || !f.name.trim()}>
                 {busy ? t("جارٍ الحفظ…") : t("إنشاء المندوب")}
               </button>
               <button type="button" className="btn" onClick={() => setOpenAdd(false)}>
@@ -286,7 +291,7 @@ export default function SalesReps() {
               {t("الكود: ")}{editing.code}{t(" — لا يمكن تغييره بعد الإنشاء.")}
             </p>
             <div className="form-actions" style={{ marginTop: 14 }}>
-              <button className="btn btn-primary" disabled={busy}>
+              <button type="submit" className="btn btn-primary" disabled={busy}>
                 {busy ? t("جارٍ الحفظ…") : t("حفظ التعديلات")}
               </button>
               <button type="button" className="btn" onClick={() => setEditing(null)}>

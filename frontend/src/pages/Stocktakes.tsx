@@ -49,7 +49,7 @@ function NewDialog({ onClose, onDone }: { onClose: () => void; onDone: (id: numb
           <input value={notes} onChange={(e) => setNotes(e.target.value)} />
         </Field>
         <div className="actions">
-          <button className="btn btn-primary" disabled={act.busy || !wh}>إنشاء ورقة الجرد</button>
+          <button type="submit" className="btn btn-primary" disabled={act.busy || !wh}>إنشاء ورقة الجرد</button>
           <button type="button" className="btn" onClick={onClose}>إلغاء</button>
         </div>
       </form>
@@ -243,7 +243,7 @@ function DetailDialog({ id, onClose, onChanged }: { id: number; onClose: () => v
               <button className="btn" disabled={dl.busy} onClick={() => void dl.run(() => api.download(`/stocktakes/${id}/xlsx`, `stocktake-${id}.xlsx`))}>
                 ⬇ ورقة Excel
               </button>
-              <button className="btn" onClick={() => {
+              <button className="btn-print pill-lg" onClick={() => {
                 if (!s) return;
                 const f = document.createElement("iframe"); f.style.cssText = "position:fixed;right:0;bottom:0;border:0;width:0;height:0;"; document.body.appendChild(f); const w = f.contentWindow;
                 if (!w) return;
@@ -274,7 +274,7 @@ function DetailDialog({ id, onClose, onChanged }: { id: number; onClose: () => v
                   </body></html>`);
                 w.document.close(); w.focus(); setTimeout(() => { try { w.print(); } catch { /* ignore */ } }, 400); w.addEventListener("afterprint", () => setTimeout(() => f.remove(), 500)); setTimeout(() => f.remove(), 120000);
               }}>
-                🖨 طباعة
+                طباعة
               </button>
             </div>
           </>

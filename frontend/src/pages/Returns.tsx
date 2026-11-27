@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { toast } from "../toast";
 import { api } from "../api";
 import { useAuth } from "../auth";
@@ -22,9 +22,19 @@ interface DialogCfg {
   priceField: "unit_cost" | "unit_price";
 }
 
+type ReturnKeyRef = { current: { fingerprint: string; key: string } | null };
+function getReturnRequestKey(ref: ReturnKeyRef, payload: unknown): string {
+  const fingerprint = JSON.stringify(payload);
+  if (ref.current?.fingerprint === fingerprint) return ref.current.key;
+  const key = crypto.randomUUID();
+  ref.current = { fingerprint, key };
+  return key;
+}
+
 /** Records a return against a confirmed sale / received purchase order. */
 export function ReturnDialog({ cfg, order, onClose, onDone }: { cfg: DialogCfg; order: Order; onClose: () => void; onDone: () => void }) {
   const { t, lang } = useI18n();
+  const idempotencyKey = useRef<{ fingerprint: string; key: string } | null>(null);
   const lines = order.items.map((i) => ({ item: i, left: i.quantity - (i.returned_quantity ?? 0), price: Number(i[cfg.priceField] ?? 0) }));
   const [qty, setQty] = useState<Record<number, string>>({});
   const [refund, setRefund] = useState("");
@@ -35,19 +45,21 @@ export function ReturnDialog({ cfg, order, onClose, onDone }: { cfg: DialogCfg; 
   const chosen = lines.filter((l) => Number(qty[l.item.id]) > 0);
   const total = chosen.reduce((s, l) => s + Number(qty[l.item.id]) * l.price, 0);
   const refundNum = refund === "" ? 0 : Number(refund);
-  const valid = chosen.length > 0 && chosen.every((l) => Number.isInteger(Number(qty[l.item.id])) && Number(qty[l.item.id]) <= l.left) && refundNum >= 0 && refundNum <= total + 1e-9;
+  const valid = chosen.length > 0 && chosen.every((l) => Number.isInteger(Number(qty[l.item.id])) && Number(qty[l.item.id]) >= 1 && Number(qty[l.item.id]) <= l.left) && refundNum >= 0 && refundNum <= total + 1e-9;
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (!valid) return;
+    const body = {
+      order_id: order.id,
+      items: chosen.map((l) => ({ order_item_id: l.item.id, quantity: Number(qty[l.item.id]) })),
+      refund_amount: String(refundNum),
+      method,
+      notes: notes.trim() || null,
+    };
+    const requestKey = getReturnRequestKey(idempotencyKey, body);
     void run(async () => {
-      await api.post(cfg.returnPath, {
-        order_id: order.id,
-        items: chosen.map((l) => ({ order_item_id: l.item.id, quantity: Number(qty[l.item.id]) })),
-        refund_amount: String(refundNum),
-        method,
-        notes: notes.trim() || null,
-      });
+      await api.post(cfg.returnPath, body, { headers: { "Idempotency-Key": requestKey } });
       onDone();
     });
   };
@@ -84,7 +96,7 @@ export function ReturnDialog({ cfg, order, onClose, onDone }: { cfg: DialogCfg; 
                   <td>{l.item.product_name ?? `#${l.item.product_id}`}</td>
                   <td className="num">{num(l.item.quantity)}</td>
                   <td className="num">{num(l.item.returned_quantity ?? 0)}</td>
-                  <td><input type="number" min="0" max={l.left} step="1" disabled={l.left === 0} aria-label={`${t("كمية مرتجع ")}${l.item.product_name ?? l.item.product_id}`} value={qty[l.item.id] ?? ""} onChange={(e) => setQty((q) => ({ ...q, [l.item.id]: e.target.value }))} /></td>
+                  <td><input type="number" min="1" max={l.left} step="1" disabled={l.left < 1} aria-label={`${t("كمية مرتجع ")}${l.item.product_name ?? l.item.product_id}`} value={qty[l.item.id] ?? ""} onChange={(e) => setQty((q) => ({ ...q, [l.item.id]: e.target.value }))} /></td>
                   <td className="num">{money((Number(qty[l.item.id]) || 0) * l.price)}</td>
                 </tr>
               ))}</tbody>
@@ -98,7 +110,7 @@ export function ReturnDialog({ cfg, order, onClose, onDone }: { cfg: DialogCfg; 
                 <td>{l.item.product_name ?? `#${l.item.product_id}`}</td>
                 <td className="num">{num(l.item.quantity)}</td>
                 <td className="num">{num(l.item.returned_quantity ?? 0)}</td>
-                <td><input type="number" min="0" max={l.left} step="1" disabled={l.left === 0} aria-label={`${t("كمية مرتجع ")}${l.item.product_name ?? l.item.product_id}`} value={qty[l.item.id] ?? ""} onChange={(e) => setQty((q) => ({ ...q, [l.item.id]: e.target.value }))} /></td>
+                <td><input type="number" min="1" max={l.left} step="1" disabled={l.left < 1} aria-label={`${t("كمية مرتجع ")}${l.item.product_name ?? l.item.product_id}`} value={qty[l.item.id] ?? ""} onChange={(e) => setQty((q) => ({ ...q, [l.item.id]: e.target.value }))} /></td>
                 <td className="num">{money((Number(qty[l.item.id]) || 0) * l.price)}</td>
               </tr>
             ))}</tbody>
@@ -121,7 +133,7 @@ export function ReturnDialog({ cfg, order, onClose, onDone }: { cfg: DialogCfg; 
             </div>
             <Field label={t("ملاحظات / سبب الإرجاع")}><textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} /></Field>
             <div className="pos-summary-actions">
-              <button className="btn btn-primary pos-summary-primary" disabled={busy || !valid}>{busy ? t("جارٍ الحفظ…") : t("حفظ مرتجع المشتريات")}</button>
+              <button type="submit" className="btn btn-primary pos-summary-primary" disabled={busy || !valid}>{busy ? t("جارٍ الحفظ…") : t("حفظ مرتجع المشتريات")}</button>
               <button type="button" className="btn" onClick={onClose}>{t("إلغاء")}</button>
             </div>
           </section>
@@ -141,7 +153,7 @@ export function ReturnDialog({ cfg, order, onClose, onDone }: { cfg: DialogCfg; 
             <Field label={t("ملاحظات / سبب الإرجاع")}><textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} /></Field>
             <p className="muted" style={{ fontSize: 13, marginTop: 0 }}>{t("المرتجع نهائي ولا يمكن تعديله أو إلغاؤه بعد الحفظ؛ يتم تحديث المخزون والرصيد فوراً.")}</p>
             <div className="form-actions">
-              <button className="btn btn-primary" disabled={busy || !valid}>{busy ? t("جارٍ الحفظ…") : t("تسجيل المرتجع")}</button>
+              <button type="submit" className="btn btn-primary" disabled={busy || !valid}>{busy ? t("جارٍ الحفظ…") : t("تسجيل المرتجع")}</button>
               <button type="button" className="btn" onClick={onClose}>{t("إلغاء")}</button>
             </div>
           </>
@@ -154,6 +166,7 @@ export function ReturnDialog({ cfg, order, onClose, onDone }: { cfg: DialogCfg; 
 /** List of returns. With `lockKind` the page is dedicated to one direction (no tabs). */
 export default function Returns({ defaultKind = "sales", lockKind }: { defaultKind?: "sales" | "purchase"; lockKind?: "sales" | "purchase" }) {
   const { t, lang } = useI18n();
+  const { can } = useAuth();
   const [kindState, setKindState] = useState<"sales" | "purchase">(lockKind ?? defaultKind);
   const kind = lockKind ?? kindState;
   const setKind = setKindState;
@@ -167,9 +180,8 @@ export default function Returns({ defaultKind = "sales", lockKind }: { defaultKi
   return (
     <>
       <PageHeader title={lockKind ? (lockKind === "sales" ? t("returns.sales") : t("returns.purchases")) : t("returns.title")}>
-        <input placeholder={t("بحث…")} value={search} onChange={(e) => setSearch(e.target.value)} style={{ width: 200 }} />
         {list.data && list.data.length > 0 && (
-          <button className="btn btn-primary" onClick={() => {
+          <button className="btn-print pill-lg" onClick={() => {
             const f = document.createElement("iframe"); f.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;"; document.body.appendChild(f); const w = f.contentWindow;
             if (!w) return;
             const printRows = list.data ?? [];
@@ -206,11 +218,26 @@ export default function Returns({ defaultKind = "sales", lockKind }: { defaultKi
               </body></html>`);
             w.document.close(); w.focus(); setTimeout(() => { try { w.print(); } catch { /* ignore */ } }, 400); w.addEventListener("afterprint", () => setTimeout(() => f.remove(), 500)); setTimeout(() => f.remove(), 120000);
           }}>
-            🖨 {t("طباعة")}
+            {t("طباعة")}
           </button>
         )}
         <button className="btn btn-primary btn-page-primary" onClick={() => setCreating(true)}>{t("+ تسجيل مرتجع جديد")}</button>
       </PageHeader>
+      <div className="orders-toolbar transaction-search-toolbar">
+        <label className="orders-search transaction-search">
+          <span aria-hidden="true">⌕</span>
+          <input
+            type="search"
+            placeholder={kind === "sales" ? t("ابحث في مرتجعات المبيعات والعميل…") : t("ابحث في مرتجعات المشتريات والمورد…")}
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </label>
+        <span className="orders-toolbar-count">
+          {t("الإجمالي")}
+          <b>{list.total}</b>
+        </span>
+      </div>
       {!lockKind && (
         <div className="tabs" role="tablist">
           {(["sales", "purchase"] as const).map((k) => (
@@ -259,13 +286,34 @@ export default function Returns({ defaultKind = "sales", lockKind }: { defaultKi
                     <button className="btn-view" onClick={() => setOpen(r)}>
                       {t("عرض")}
                     </button>
-                    {kind === "purchase" && (
+                    {kind === "sales" && (
                       <>
-                        <button className="btn-edit" disabled={Number(r.refund_amount) > 0}
-                          title={Number(r.refund_amount) > 0 ? t("للمرجع مردود نقدي مُسجَّل — لا يمكن تعديله") : t("تعديل كميات المرتجع")}
+                        {can("sales.return.update") && <button className="btn-edit" disabled={Number(r.refund_amount) > 0}
+                          title={Number(r.refund_amount) > 0 ? t("مرتجع له مردود نقدي لا يمكن تعديله") : t("تعديل كميات المرتجع")}
                           onClick={() => setEditing(r)}>
                           {t("تعديل")}
-                        </button>
+                        </button>}
+                        {can("sales.return.delete") && <button className="btn-delete" disabled={Number(r.refund_amount) > 0}
+                          title={Number(r.refund_amount) > 0 ? t("للمرجع مردود نقدي مُسجَّل — لا يمكن حذفه") : t("حذف مع عكس المخزون والقيود")}
+                          onClick={async () => {
+                            if (!confirm(`${t("حذف المرتجع")} SR-${r.id}؟ ${t("سيُخصم المخزون ويُرحَّل قيد عكسي — ")}${t("لا يمكن التراجع.")}`)) return;
+                            try {
+                              await api.del(`/sales-returns/${r.id}`);
+                              list.reload();
+                              if (open?.id === r.id) setOpen(null);
+                            } catch (e) { toast((e as Error).message, "error"); }
+                          }}>
+                          {t("حذف")}
+                        </button>}
+                      </>
+                    )}
+                    {kind === "purchase" && (
+                      <>
+                        {can("purchasing.return.update") && <button className="btn-edit" disabled={Number(r.refund_amount) > 0}
+                          title={Number(r.refund_amount) > 0 ? t("مرتجع له مردود نقدي لا يمكن تعديله") : t("تعديل بنود المرتجع وكمياته وتكلفته")}
+                          onClick={() => setEditing(r)}>
+                          {t("تعديل")}
+                        </button>}
                         <button className="btn-delete" disabled={Number(r.refund_amount) > 0}
                           title={Number(r.refund_amount) > 0 ? t("للمرجع مردود نقدي مُسجَّل — لا يمكن حذفه") : t("حذف مع إرجاع المخزون وقيد عكسي")}
                           onClick={async () => {
@@ -363,10 +411,10 @@ export default function Returns({ defaultKind = "sales", lockKind }: { defaultKi
                   </Field>
                 )}
                 <div className="form-actions" style={{ marginBottom: 0 }}>
-                  <button className="btn" onClick={async () => {
+                  <button className="btn-print pill-lg" onClick={async () => {
                     try { await api.printPdf(`/purchase-returns/${open.id}/pdf`); } catch (e) { toast((e as Error).message, "error"); }
                   }}>
-                    🖨 {t("طباعة")}
+                    {t("طباعة")}
                   </button>
                   <button className="btn" onClick={async () => {
                     try { await api.download(`/purchase-returns/${open.id}/pdf`, `purchase-return-PR-${open.id}.pdf`); } catch (e) { toast((e as Error).message, "error"); }
@@ -455,10 +503,10 @@ export default function Returns({ defaultKind = "sales", lockKind }: { defaultKi
                   </Field>
                 )}
                 <div className="form-actions" style={{ marginBottom: 0 }}>
-                  <button className="btn" onClick={async () => {
+                  <button className="btn-print pill-lg" onClick={async () => {
                     try { await api.printPdf(`/sales-returns/${open.id}/pdf`); } catch (e) { toast((e as Error).message, "error"); }
                   }}>
-                    🖨 {t("طباعة")}
+                    {t("طباعة")}
                   </button>
                   <button className="btn" onClick={async () => {
                     try { await api.download(`/sales-returns/${open.id}/pdf`, `sales-return-SR-${open.id}.pdf`); } catch (e) { toast((e as Error).message, "error"); }
@@ -478,15 +526,103 @@ export default function Returns({ defaultKind = "sales", lockKind }: { defaultKi
           : <FreeReturnDialog onClose={() => setCreating(false)} onDone={() => { setCreating(false); list.reload(); }} />
       )}
       {editing && (
-        <PurchaseReturnEditDialog ret={editing} onClose={() => setEditing(null)} onDone={() => { setEditing(null); list.reload(); }} />
+        kind === "purchase"
+          ? <PurchaseReturnEditDialog ret={editing} onClose={() => setEditing(null)} onDone={() => { setEditing(null); list.reload(); }} />
+          : <SalesReturnEditDialog ret={editing} onClose={() => setEditing(null)} onDone={(updated) => { setEditing(null); list.reload(); setOpen(updated); }} />
       )}
     </>
   );
 }
 
-/** تعديل مرتجع شراء: الكميات والملاحظات فقط — الأسعار من بنود الأمر الأصلي لا تُمس.
- *  الحفظ يطبّق فرق المخزون فورًا (النقص يُرجع للرف والزيادة تُخصم) ويُعكس القيد ويُعاد ترحيله. */
+/** تعديل مرتجع شراء: إدارة البنود والكميات والتكلفة مع بقاء رقم المستند ثابتًا. */
 function PurchaseReturnEditDialog({ ret, onClose, onDone }: { ret: ReturnDoc; onClose: () => void; onDone: () => void }) {
+  const { t } = useI18n();
+  const { busy, error, run } = useAction();
+  type EditLine = { key: number; return_item_id?: number; order_item_id?: number; product_id?: number; product_name: string; quantity: string; unit_price: string };
+  const order = useFetch(() => ret.order_id ? api.get<Order>(`/purchase-orders/${ret.order_id}`) : Promise.resolve(null), `purchase-return-order-${ret.order_id ?? "none"}`);
+  const products = useFetch(() => ret.order_id ? Promise.resolve([] as Product[]) : api.get<Product[]>("/products?limit=500"), `purchase-return-products-${ret.order_id ?? "standalone"}`);
+  const [lines, setLines] = useState<EditLine[]>(() => ret.items.map((i) => ({
+    key: i.id, return_item_id: i.id, order_item_id: i.order_item_id ?? undefined, product_id: i.product_id,
+    product_name: i.product_name ?? `#${i.product_id}`, quantity: String(Number(i.quantity)), unit_price: String(Number(i.unit_price)),
+  })));
+  const [notes, setNotes] = useState(ret.notes ?? "");
+  const total = lines.reduce((s, l) => s + (Number(l.unit_price) || 0) * (Number(l.quantity) || 0), 0);
+  const invalid = lines.length === 0 || lines.some((l) => !Number.isFinite(Number(l.quantity)) || Number(l.quantity) <= 0 || !Number.isFinite(Number(l.unit_price)) || Number(l.unit_price) < 0 || (!l.return_item_id && (ret.order_id ? !l.order_item_id : !l.product_id)));
+  const patch = (key: number, change: Partial<EditLine>) => setLines((current) => current.map((line) => line.key === key ? { ...line, ...change } : line));
+  const addLine = () => setLines((current) => [...current, { key: Date.now() + Math.random(), product_name: "", quantity: "1", unit_price: "0" }]);
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (invalid) return;
+    void run(async () => {
+      await api.put(`/purchase-returns/${ret.id}`, {
+        items: lines.map((line) => ({
+          ...(line.return_item_id ? { return_item_id: line.return_item_id } : {}),
+          ...(line.order_item_id ? { order_item_id: line.order_item_id } : {}),
+          ...(!ret.order_id && line.product_id ? { product_id: line.product_id } : {}),
+          quantity: Number(line.quantity), unit_price: Number(line.unit_price),
+        })),
+        notes: notes.trim() || null,
+      });
+      toast(`${t("تم تحديث المرتجع")} PR-${ret.id} ${t("بنفس الرقم")}`);
+      onDone();
+    });
+  };
+
+  return (
+    <Modal title={`${t("تعديل المرتجع")} PR-${ret.id} — ${ret.party_name ?? ""}`} onClose={onClose} wide>
+      <form onSubmit={submit}>
+        <Alert>{error || order.error || products.error}</Alert>
+        <div className="table-wrap">
+          <table>
+            <thead><tr><th>{t("returns.product")}</th><th className="num">{t("returns.qty")}</th><th className="num">{t("returns.price")}</th><th className="num">{t("returns.value")}</th><th /></tr></thead>
+            <tbody>
+              {lines.map((line) => (
+                <tr key={line.key}>
+                  <td>
+                    {line.return_item_id ? line.product_name : ret.order_id ? (
+                      <select value={line.order_item_id ?? ""} onChange={(e) => {
+                        const source = order.data?.items.find((item) => item.id === Number(e.target.value));
+                        patch(line.key, { order_item_id: source?.id, product_id: source?.product_id, product_name: source?.product_name ?? "", unit_price: source?.unit_cost ? String(Number(source.unit_cost)) : line.unit_price });
+                      }} aria-label={t("returns.product")} required>
+                        <option value="">{t("— اختر بند فاتورة الشراء —")}</option>
+                        {(order.data?.items ?? []).map((item) => <option key={item.id} value={item.id}>{item.product_name ?? `#${item.product_id}`} · {t("المستلم ")}{item.received_quantity ?? item.quantity}</option>)}
+                      </select>
+                    ) : (
+                      <select value={line.product_id ?? ""} onChange={(e) => {
+                        const product = products.data?.find((item) => item.id === Number(e.target.value));
+                        patch(line.key, { product_id: product?.id, product_name: product?.name ?? "", unit_price: product ? String(Number(product.cost_price)) : line.unit_price });
+                      }} aria-label={t("returns.product")} required>
+                        <option value="">{t("— اختر الصنف —")}</option>
+                        {(products.data ?? []).map((product) => <option key={product.id} value={product.id}>{product.name} ({product.sku})</option>)}
+                      </select>
+                    )}
+                  </td>
+                  <td className="num"><input type="number" min="1" step="0.001" style={{ width: 100 }} value={line.quantity} onChange={(e) => patch(line.key, { quantity: e.target.value })} aria-label={`${t("الكمية")} ${line.product_name}`} /></td>
+                  <td className="num"><input dir="ltr" type="number" min="0" step="0.01" style={{ width: 110 }} value={line.unit_price} onChange={(e) => patch(line.key, { unit_price: e.target.value })} aria-label={`${t("returns.price")} ${line.product_name}`} /></td>
+                  <td className="num">{money((Number(line.unit_price) || 0) * (Number(line.quantity) || 0))}</td>
+                  <td><button type="button" className="icon-btn" disabled={lines.length <= 1} onClick={() => setLines((current) => current.filter((item) => item.key !== line.key))} aria-label={t("حذف السطر")}>✕</button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <button type="button" className="btn btn-sm" onClick={addLine}>{t("+ إضافة صنف")}</button>
+        </div>
+        <p className="muted" style={{ fontSize: 13, margin: "8px 0 0" }}>{t("الإجمالي الجديد: ")}<b>{money(total)}</b> · {t("سيتم تحديث المخزون واللوطات والقيود فور الحفظ.")}</p>
+        <Field label={t("ملاحظات")}><textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} /></Field>
+        <div className="form-actions">
+          <button type="submit" className="btn btn-primary" disabled={busy || invalid || order.loading || products.loading}>{busy ? t("جارٍ الحفظ…") : t("حفظ التعديلات")}</button>
+          <button type="button" className="btn" onClick={onClose}>{t("إلغاء")}</button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+/** تعديل مرتجع بيع: الكميات والملاحظات فقط — الأسعار لا تُمس.
+ *  الحفظ يطبّق فرق المخزون فورًا (الزيادة إدخال إضافي والنقص خروج بـFEFO بفحص أرصدة) ويُعكس القيد ويُعاد ترحيله — بنفس الرقم.
+ *  المرتجعات ذات المردود النقدي ممنوعة من التعديل (الزر معطَّل في الجدول والخادم يرفض بـ409). */
+function SalesReturnEditDialog({ ret, onClose, onDone }: { ret: ReturnDoc; onClose: () => void; onDone: (updated: ReturnDoc) => void }) {
   const { t } = useI18n();
   const { busy, error, run } = useAction();
   const [qtys, setQtys] = useState<Record<number, string>>(() =>
@@ -494,23 +630,24 @@ function PurchaseReturnEditDialog({ ret, onClose, onDone }: { ret: ReturnDoc; on
   );
   const [notes, setNotes] = useState(ret.notes ?? "");
   const lines = ret.items.map((i) => ({ i, qty: Number(qtys[i.id] ?? "0") }));
-  const invalid = lines.some((l) => !Number.isFinite(l.qty) || l.qty <= 0);
+  const invalid = lines.some((l) => !Number.isFinite(l.qty) || l.qty < 1);
   const total = lines.reduce((s, l) => s + (Number(l.i.unit_price) || 0) * (Number.isFinite(l.qty) ? l.qty : 0), 0);
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (invalid) return;
     void run(async () => {
-      await api.put(`/purchase-returns/${ret.id}`, {
+      const updated = await api.put<ReturnDoc>(`/sales-returns/${ret.id}`, {
         items: lines.map((l) => ({ return_item_id: l.i.id, quantity: l.qty })),
         notes: notes.trim() || null,
       });
-      onDone();
+      toast(`${t("تم تحديث المرتجع")} SR-${ret.id} ${t("بنفس الرقم")}`);
+      onDone(updated);
     });
   };
 
   return (
-    <Modal title={`${t("تعديل المرتجع")} PR-${ret.id} — ${ret.party_name ?? ""}`} onClose={onClose}>
+    <Modal title={`${t("تعديل المرتجع")} SR-${ret.id} — ${ret.party_name ?? ""}`} onClose={onClose}>
       <form onSubmit={submit}>
         <Alert>{error}</Alert>
         <div className="table-wrap">
@@ -528,7 +665,7 @@ function PurchaseReturnEditDialog({ ret, onClose, onDone }: { ret: ReturnDoc; on
                 <tr key={l.i.id}>
                   <td>{l.i.product_name ?? `#${l.i.product_id}`}</td>
                   <td className="num">
-                    <input type="number" min="0.001" step="0.001" style={{ width: 100 }}
+                    <input type="number" min="1" step="0.001" style={{ width: 100 }}
                       value={qtys[l.i.id] ?? ""}
                       aria-label={`${t("الكمية")} ${l.i.product_name ?? l.i.product_id}`}
                       onChange={(e) => setQtys((q) => ({ ...q, [l.i.id]: e.target.value }))} />
@@ -547,7 +684,7 @@ function PurchaseReturnEditDialog({ ret, onClose, onDone }: { ret: ReturnDoc; on
           <textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
         </Field>
         <div className="form-actions">
-          <button className="btn btn-primary" disabled={busy || invalid}>
+          <button type="submit" className="btn btn-primary" disabled={busy || invalid}>
             {busy ? t("جارٍ الحفظ…") : t("حفظ التعديلات")}
           </button>
           <button type="button" className="btn" onClick={onClose}>{t("إلغاء")}</button>
@@ -560,6 +697,7 @@ function PurchaseReturnEditDialog({ ret, onClose, onDone }: { ret: ReturnDoc; on
 /** مرتبج مبيعات حر (بدون أمر بيع) — بنفس شكل «فاتورة بيع جديدة». */
 function FreeReturnDialog({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
   const { t, lang } = useI18n();
+  const idempotencyKey = useRef<{ fingerprint: string; key: string } | null>(null);
   const warehouses = useFetch(() => api.get<Warehouse[]>("/warehouses?limit=500"), "sales-return-whs");
   const reps = useFetch(() => api.get<SalesRep[]>("/reps?active_only=true"), "sales-return-reps");
   interface Line { key: number; product: Product | null; qty: string; price: string; }
@@ -584,17 +722,19 @@ function FreeReturnDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (!valid) return;
+    const body = {
+      order_id: null,
+      customer_id: party?.id ?? null,
+      warehouse_id: Number(warehouse),
+      rep_id: repId === "" ? null : Number(repId),
+      items: pickedLines.map((l) => ({ product_id: l.product!.id, quantity: Number(l.qty), unit_price: l.price === "" ? null : Number(l.price) })),
+      refund_amount: String(refundNum),
+      method,
+      notes: notes.trim() || null,
+    };
+    const requestKey = getReturnRequestKey(idempotencyKey, body);
     void run(async () => {
-      await api.post("/sales-returns", {
-        order_id: null,
-        customer_id: party?.id ?? null,
-        warehouse_id: Number(warehouse),
-        rep_id: repId === "" ? null : Number(repId),
-        items: pickedLines.map((l) => ({ product_id: l.product!.id, quantity: Number(l.qty), unit_price: l.price === "" ? null : Number(l.price) })),
-        refund_amount: String(refundNum),
-        method,
-        notes: notes.trim() || null,
-      });
+      await api.post("/sales-returns", body, { headers: { "Idempotency-Key": requestKey } });
       onDone();
     });
   };
@@ -705,7 +845,7 @@ function FreeReturnDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
             {t("المرتجع نهائي ولا يمكن تعديله أو إلغاؤه بعد الحفظ؛ يتم إضافة الكميات للمخزون فوراً.")}
           </p>
           <div className="pos-summary-actions">
-            <button className="btn btn-primary pos-summary-primary" disabled={busy || !valid}>
+            <button type="submit" className="btn btn-primary pos-summary-primary" disabled={busy || !valid}>
               {busy ? t("جارٍ الحفظ…") : t("حفظ مرتجع المبيعات")}
             </button>
             <button type="button" className="btn" onClick={onClose}>{t("إلغاء")}</button>
@@ -718,6 +858,7 @@ function FreeReturnDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
 
 /** مرتجع مشتريات مستقل (بدون أمر شراء) — بنفس شكل «فاتورة شراء جديدة». */
 function PurchaseReturnEditor({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+  const idempotencyKey = useRef<{ fingerprint: string; key: string } | null>(null);
   const { user } = useAuth();
   const { t, lang } = useI18n();
   const warehouses = useFetch(() => api.get<Warehouse[]>("/warehouses?limit=500"), "purchase-return-whs");
@@ -742,16 +883,18 @@ function PurchaseReturnEditor({ onClose, onDone }: { onClose: () => void; onDone
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (!valid) return;
+    const body = {
+      order_id: null,
+      supplier_id: party?.id ?? null,
+      warehouse_id: Number(warehouse),
+      items: pickedLines.map((l) => ({ product_id: l.product!.id, quantity: Number(l.qty), unit_price: l.price === "" ? null : Number(l.price) })),
+      refund_amount: String(refundNum),
+      method,
+      notes: notes.trim() || null,
+    };
+    const requestKey = getReturnRequestKey(idempotencyKey, body);
     void run(async () => {
-      await api.post("/purchase-returns", {
-        order_id: null,
-        supplier_id: party?.id ?? null,
-        warehouse_id: Number(warehouse),
-        items: pickedLines.map((l) => ({ product_id: l.product!.id, quantity: Number(l.qty), unit_price: l.price === "" ? null : Number(l.price) })),
-        refund_amount: String(refundNum),
-        method,
-        notes: notes.trim() || null,
-      });
+      await api.post("/purchase-returns", body, { headers: { "Idempotency-Key": requestKey } });
       onDone();
     });
   };
@@ -864,7 +1007,7 @@ function PurchaseReturnEditor({ onClose, onDone }: { onClose: () => void; onDone
             {t("المرتجع نهائي ولا يمكن تعديله أو إلغاؤه بعد الحفظ؛ يتم خصم الكميات من المخزون فوراً.")}
           </p>
           <div className="pos-summary-actions">
-            <button className="btn btn-primary pos-summary-primary" disabled={busy || !valid}>
+            <button type="submit" className="btn btn-primary pos-summary-primary" disabled={busy || !valid}>
               {busy ? t("جارٍ الحفظ…") : t("حفظ مرتجع المشتريات")}
             </button>
             <button type="button" className="btn" onClick={onClose}>{t("إلغاء")}</button>

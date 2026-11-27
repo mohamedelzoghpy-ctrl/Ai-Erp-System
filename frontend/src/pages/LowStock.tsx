@@ -77,6 +77,8 @@ export default function LowStock() {
   });
   const low = useFetch(() => api.get<LowStockItem[]>(`/reports/low-stock${fq}`), `lowstock${fq}`);
   const [search, setSearch] = useState("");
+  const LOW_STOCK_PAGE_SIZE = 100;
+  const [lowStockPage, setLowStockPage] = useState(1);
   const [activeTab, setActiveTab] = useState<"alerts" | "forecast">("alerts");
   const [forecastDays, setForecastDays] = useState(30);
   const forecast = useFetch(
@@ -114,6 +116,14 @@ export default function LowStock() {
       return words.some((w) => w.startsWith(t));
     });
   });
+  const lowStockPageCount = Math.max(1, Math.ceil(rows.length / LOW_STOCK_PAGE_SIZE));
+  const safeLowStockPage = Math.min(lowStockPage, lowStockPageCount);
+  const pagedRows = rows.slice(
+    (safeLowStockPage - 1) * LOW_STOCK_PAGE_SIZE,
+    safeLowStockPage * LOW_STOCK_PAGE_SIZE,
+  );
+  const firstLowStockRow = rows.length ? (safeLowStockPage - 1) * LOW_STOCK_PAGE_SIZE + 1 : 0;
+  const lastLowStockRow = Math.min(safeLowStockPage * LOW_STOCK_PAGE_SIZE, rows.length);
   const totalShortfall = (low.data ?? []).reduce((s, p) => s + p.shortfall, 0);
   const changedReorders = (low.data ?? []).filter((p) => {
     const e = reorderEdits[p.id];
@@ -193,91 +203,108 @@ export default function LowStock() {
       </div>
 
       <div className="ls-toolbar">
-        <label className="ls-filter-label">
-          {t("نطاق التنبيه:")}
-          <select
-            className="ls-select"
-            value={scopeBranch}
-            onChange={(e) => {
-              setScopeBranch(e.target.value);
-              setScopeWarehouse("");
-            }}
-          >
-            <option value="">{t("الشركة ككل")}</option>
-            {(branches.data ?? []).map((b) => (
-              <option key={b.id} value={b.id}>
-                {t("فرع: ")}{b.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="ls-filter-label">
-          {scopeBranch ? t("مخزن الفرع:") : t("مخزن معين:")}
-          <select className="ls-select" value={scopeWarehouse} onChange={(e) => setScopeWarehouse(e.target.value)}>
-            <option value="">{t("كل المخازن")}</option>
-            {branchWarehouses.map((w) => (
-              <option key={w.id} value={w.id}>
-                {w.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="ls-filter-label">
-          {t("المورد:")}
-          <select className="ls-select" value={scopeSupplier} onChange={(e) => setScopeSupplier(e.target.value)}>
-            <option value="">{t("كل الموردين")}</option>
-            {(suppliers.data ?? []).map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <span className="ls-scope-note muted">
-          {t("التصنيف الحالي: ")} <b>{scopeLabel ?? "—"}</b>
-          {supplierLabel && <>{t(" — مورد: ")} <b>{supplierLabel}</b></>}
-        </span>
-        <input
-          type="search"
-          className="ls-search"
-          placeholder={t("ابحث بالاسم أو الكود…")}
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
-        <button className="btn" disabled={download.busy} onClick={() => exportFile(`/reports/low-stock/xlsx${fq}`, "report-low-stock.xlsx")}>
-          {download.busy ? t("جارٍ التجهيز…") : `⬇ ${t("تصدير Excel")}`}
-        </button>
-        <button
-          className="btn"
-          onClick={() => setPrintPreview(buildReportHTML())}
-        >
-          🖨 {t("طباعة")}
-        </button>
-        <button
-          className={reorderEdit ? "btn btn-primary" : "btn"}
-          onClick={() => toggleReorderEdit(!reorderEdit)}
-        >
-          {reorderEdit ? `✕ ${t("إغلاق وضع التعديل")}` : `📋 ${t("وضع تعديل حد الطلب")}`}
-        </button>
-        {reorderEdit && changedReorders.length > 0 && (
-          <button className="btn btn-primary" disabled={savingReorder} onClick={() => void saveReorders()}>
-            {savingReorder ? t("… جارٍ الحفظ") : `💾 ${t("حفظ حد الطلب (")}${changedReorders.length}${t(")")}`}
-          </button>
-        )}
+        <div className="ls-toolbar-row ls-toolbar-filters">
+          <label className="ls-filter-label">
+            <span>{t("نطاق التنبيه:")}</span>
+            <select
+              className="ls-select"
+              value={scopeBranch}
+              onChange={(e) => {
+                setScopeBranch(e.target.value);
+                setScopeWarehouse("");
+                setLowStockPage(1);
+              }}
+            >
+              <option value="">{t("الشركة ككل")}</option>
+              {(branches.data ?? []).map((b) => (
+                <option key={b.id} value={b.id}>
+                  {t("فرع: ")}{b.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="ls-filter-label">
+            <span>{scopeBranch ? t("مخزن الفرع:") : t("مخزن معين:")}</span>
+            <select className="ls-select" value={scopeWarehouse} onChange={(e) => { setScopeWarehouse(e.target.value); setLowStockPage(1); }}>
+              <option value="">{t("كل المخازن")}</option>
+              {branchWarehouses.map((w) => (
+                <option key={w.id} value={w.id}>
+                  {w.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="ls-filter-label">
+            <span>{t("المورد:")}</span>
+            <select className="ls-select" value={scopeSupplier} onChange={(e) => { setScopeSupplier(e.target.value); setLowStockPage(1); }}>
+              <option value="">{t("كل الموردين")}</option>
+              {(suppliers.data ?? []).map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <span className="ls-scope-note">
+            {t("التصنيف الحالي: ")} <b>{scopeLabel ?? "—"}</b>
+            {supplierLabel && <>{t(" — مورد: ")} <b>{supplierLabel}</b></>}
+          </span>
+        </div>
+
+        <div className="ls-toolbar-row ls-toolbar-actions">
+          <label className="ls-search-wrap">
+            <span className="ls-search-icon" aria-hidden="true">⌕</span>
+            <input
+              type="search"
+              className="ls-search"
+              aria-label={t("ابحث بالاسم أو الكود")}
+              placeholder={t("ابحث بالاسم أو الكود…")}
+              value={search}
+              onChange={(e) => { setSearch(e.target.value); setLowStockPage(1); }}
+            />
+          </label>
+          <div className="ls-action-buttons">
+            <button className="btn ls-action-secondary" disabled={download.busy} onClick={() => exportFile(`/reports/low-stock/xlsx${fq}`, "report-low-stock.xlsx")}>
+              {download.busy ? t("جارٍ التجهيز…") : `⬇ ${t("تصدير Excel")}`}
+            </button>
+            <button className="btn-print pill-lg" onClick={() => setPrintPreview(buildReportHTML())}>
+              {t("طباعة")}
+            </button>
+            <button
+              className={reorderEdit ? "btn btn-primary ls-edit-toggle" : "btn ls-action-primary"}
+              onClick={() => toggleReorderEdit(!reorderEdit)}
+            >
+              {reorderEdit ? `✕ ${t("إغلاق التعديل")}` : `📋 ${t("تعديل حد الطلب")}`}
+            </button>
+            {reorderEdit && changedReorders.length > 0 && (
+              <button className="btn btn-primary ls-save-reorders" disabled={savingReorder} onClick={() => void saveReorders()}>
+                {savingReorder ? t("جارٍ الحفظ…") : `💾 ${t("حفظ")} (${changedReorders.length})`}
+              </button>
+            )}
+          </div>
+        </div>
       </div>
 
-      <div style={{ display: "flex", gap: 10, margin: "16px 0 12px", borderBottom: "1px solid #ddd", paddingBottom: 8 }}>
+      <div className="ls-tabs" role="tablist" aria-label={t("عرض تنبيهات المخزون")}>
         <button
-          className={`btn ${activeTab === "alerts" ? "btn-primary" : ""}`}
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "alerts"}
+          className={activeTab === "alerts" ? "ls-tab active" : "ls-tab"}
           onClick={() => setActiveTab("alerts")}
         >
-          🚨 تنبيهات نقص المخزون الحالية
+          <span aria-hidden="true">🚨</span>
+          تنبيهات نقص المخزون الحالية
         </button>
         <button
-          className={`btn ${activeTab === "forecast" ? "btn-primary" : ""}`}
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "forecast"}
+          className={activeTab === "forecast" ? "ls-tab active" : "ls-tab"}
           onClick={() => setActiveTab("forecast")}
         >
-          ⚡ التنبؤ الذكي بحد الطلب ونقاط إعادة التموين (ROP)
+          <span aria-hidden="true">⚡</span>
+          التنبؤ الذكي ونقاط إعادة التموين
         </button>
       </div>
 
@@ -412,7 +439,7 @@ export default function LowStock() {
 
       {low.loading && !low.data ? (
         <Loading />
-      ) : rows.length > 0 ? (
+      ) : pagedRows.length > 0 ? (
         <div className="card table-wrap">
           <table className="lowstock-table">
 
@@ -427,7 +454,7 @@ export default function LowStock() {
               </tr>
             </thead>
             <tbody>
-              {rows.map((p) => {
+              {pagedRows.map((p) => {
                 const edited = reorderEdit && Number(reorderEdits[p.id] ?? p.reorder_level) !== p.reorder_level;
                 const critical = p.shortfall > p.reorder_level;
                 return (
@@ -468,13 +495,32 @@ export default function LowStock() {
             </tbody>
             <tfoot>
               <tr>
-                <td colSpan={3} className="num">{rows.length} منتج تحت حد الطلب</td>
-                <td className="num low">{num(rows.reduce((s, p) => s + p.quantity, 0))}</td>
-                <td className="num">{num(rows.reduce((s, p) => s + p.reorder_level, 0))}</td>
-                <td className="num low">{num(totalShortfall)}</td>
+                <td colSpan={3} className="num">{pagedRows.length} منتج في هذه الصفحة</td>
+                <td className="num low">{num(pagedRows.reduce((s, p) => s + p.quantity, 0))}</td>
+                <td className="num">{num(pagedRows.reduce((s, p) => s + p.reorder_level, 0))}</td>
+                <td className="num low">{num(pagedRows.reduce((s, p) => s + p.shortfall, 0))}</td>
               </tr>
             </tfoot>
           </table>
+          {lowStockPageCount > 1 && (
+            <div className="ls-pager" aria-label="ترقيم صفحات تنبيهات نقص المخزون">
+              <button className="ls-pager-btn" disabled={safeLowStockPage <= 1} onClick={() => setLowStockPage(1)}>
+                الأولى
+              </button>
+              <button className="ls-pager-btn" disabled={safeLowStockPage <= 1} onClick={() => setLowStockPage((p) => Math.max(1, p - 1))}>
+                السابق
+              </button>
+              <span className="ls-pager-status">
+                صفحة {safeLowStockPage} من {lowStockPageCount} · {firstLowStockRow}-{lastLowStockRow} من {rows.length} منتج
+              </span>
+              <button className="ls-pager-btn" disabled={safeLowStockPage >= lowStockPageCount} onClick={() => setLowStockPage((p) => Math.min(lowStockPageCount, p + 1))}>
+                التالي
+              </button>
+              <button className="ls-pager-btn" disabled={safeLowStockPage >= lowStockPageCount} onClick={() => setLowStockPage(lowStockPageCount)}>
+                الأخيرة
+              </button>
+            </div>
+          )}
         </div>
       ) : (
         <div className="card card-pad">
@@ -486,7 +532,7 @@ export default function LowStock() {
       {printPreview && (
         <Modal title="معاينة التقرير قبل الطباعة" fullscreen onClose={() => setPrintPreview(null)}>
           <div className="ls-preview-actions">
-            <button className="btn btn-primary" onClick={() => printNow(printPreview)}>🖨 اطبع الآن</button>
+            <button className="btn-print pill-lg" onClick={() => printNow(printPreview)}>اطبع الآن</button>
             <button className="btn" onClick={() => setPrintPreview(null)}>✕ إغلاق</button>
           </div>
           <div className="ls-preview-sheet" dangerouslySetInnerHTML={{ __html: printPreview }} />

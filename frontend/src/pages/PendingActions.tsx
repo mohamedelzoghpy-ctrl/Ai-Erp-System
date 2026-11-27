@@ -177,7 +177,7 @@ export default function PendingActions() {
                       <td>{money(j.total as number)}</td>
                       <td>{String(j.created_by ?? "—")}</td>
                       <td>
-                        {can("accounting.journal.approve") && (
+                        {can("accounting.journal.approve") && can("accounting.journal.post") && (
                           <button className="btn btn-sm btn-primary" onClick={() => approveJe(j.id as number)} title={t("اعتماد وترحيل")}>
                             ✅ {t("اعتماد")}
                           </button>

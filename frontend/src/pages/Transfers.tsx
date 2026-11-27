@@ -1,4 +1,4 @@
-import { useState, useRef, type FormEvent } from "react";
+import { useState, useRef, useEffect, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { useAuth } from "../auth";
@@ -7,6 +7,7 @@ import { dateTime, num } from "../format";
 import { useAction, useFetch, usePagedList } from "../hooks";
 import type { Product, StockTransfer, Warehouse } from "../types";
 import { Alert, Empty, Field, Loading, Lookup, Modal, PageHeader, Pager } from "../ui";
+import { toast } from "../toast";
 
 interface Line {
   product: Product;
@@ -154,7 +155,7 @@ function NewTransfer({ onClose, onDone }: { onClose: () => void; onDone: (t: Sto
           </select>
         </Field>
         <div className="actions">
-          <button className="btn btn-primary" disabled={!valid || act.busy}>
+          <button type="submit" className="btn btn-primary" disabled={!valid || act.busy}>
             {t("تنفيذ التحويل")}
           </button>
           <button type="button" className="btn" onClick={onClose}>
@@ -180,17 +181,15 @@ function EditTransfer({ t: trf, onClose, onDone }: { t: StockTransfer; onClose: 
   const initialized = useRef(false);
   const opsWarehouses = (warehouses.data ?? []).filter((w) => !w.is_transit);
 
-  // initialize lines once products load
-  if (products.data && !initialized.current) {
+  useEffect(() => {
+    if (!products.data || initialized.current) return;
     const byId = new Map(products.data.map((p) => [p.id, p]));
-    const init: Line[] = [];
-    for (const it of trf.items) {
-      const p = byId.get(it.product_id);
-      if (p) init.push({ product: p, quantity: String(it.quantity) });
-    }
-    setLines(init);
+    setLines(trf.items.flatMap((it) => {
+      const product = byId.get(it.product_id);
+      return product ? [{ product, quantity: String(it.quantity) }] : [];
+    }));
     initialized.current = true;
-  }
+  }, [products.data, trf.items]);
 
   const valid =
     !!from && !!to && from !== to && lines.length > 0 &&
@@ -213,14 +212,19 @@ function EditTransfer({ t: trf, onClose, onDone }: { t: StockTransfer; onClose: 
         valuation,
         items: lines.map((l) => ({ product_id: l.product.id, quantity: Number(l.quantity) })),
       });
+      toast(`${t("تم تحديث التحويل")} TR-${trf.id} ${t("بنفس الرقم")}`);
       onDone();
     });
   };
 
   return (
-    <Modal title={`edit ${t("تحويل ")}TR-${trf.id}`} onClose={onClose} wide>
+    <Modal title={`✏️ ${t("تحويل ")}TR-${trf.id}`} onClose={onClose} wide>
       <form onSubmit={submit}>
         <Alert>{act.error || warehouses.error || products.error}</Alert>
+        {/* شارة وضع التعديل — الحفظ يحدّث نفس التحويل ولا ينشئ جديدًا */}
+        <Alert kind="info">
+          ✏️ {t("وضع تعديل التحويل")} TR-{trf.id} — {t("الحفظ يحدّثه بنفس الرقم")}
+        </Alert>
         {products.loading && !products.data ? <Loading /> : (
           <>
             <div className="grid-2">
@@ -278,7 +282,7 @@ function EditTransfer({ t: trf, onClose, onDone }: { t: StockTransfer; onClose: 
               </select>
             </Field>
             <div className="actions">
-              <button className="btn btn-primary" disabled={!valid || act.busy}>{t("حفظ الeditات")}</button>
+              <button type="submit" className="btn btn-primary" disabled={!valid || act.busy}>{t("transfers.saveEdits")}</button>
               <button type="button" className="btn" onClick={onClose}>إلغاء</button>
             </div>
           </>
@@ -287,7 +291,7 @@ function EditTransfer({ t: trf, onClose, onDone }: { t: StockTransfer; onClose: 
     </Modal>
   );
 }
-function ViewTransfer({ t: trf, onClose, onApprove, onReject, onEdit, onReceive, onCancelTransit }: { t: StockTransfer; onClose: () => void; onApprove?: (t: StockTransfer) => void; onReject?: (t: StockTransfer) => void; onEdit?: (t: StockTransfer) => void; onReceive?: (t: StockTransfer) => void; onCancelTransit?: (t: StockTransfer) => void }) {
+function ViewTransfer({ t: trf, onClose, onApprove, onReject, onEdit, onDelete, onReceive, onCancelTransit }: { t: StockTransfer; onClose: () => void; onApprove?: (t: StockTransfer) => void; onReject?: (t: StockTransfer) => void; onEdit?: (t: StockTransfer) => void; onDelete?: (t: StockTransfer) => void; onReceive?: (t: StockTransfer) => void; onCancelTransit?: (t: StockTransfer) => void }) {
   const { t } = useI18n();
   const dl = useAction();
 
@@ -348,17 +352,22 @@ function ViewTransfer({ t: trf, onClose, onApprove, onReject, onEdit, onReceive,
             {t("إلغاء وإرجاع للمصدر")}
           </button>
         )}
-        {trf.status === "in_transit" && onEdit && (
-          <button className="btn" onClick={() => onEdit(trf)}>
-            edit
+        {(trf.status === "in_transit" || trf.status === "completed") && onEdit && (
+          <button className="btn-edit pill-lg" onClick={() => onEdit(trf)}>
+            {t("تعديل")}
           </button>
         )}
         <button className="btn" disabled={dl.busy} onClick={() => void dl.run(() => api.download(`/stock-transfers/${trf.id}/pdf`, `transfer-TR-${trf.id}.pdf`))}>
           {t("⬇ سند التحويل PDF")}
         </button>
-        <button className="btn" disabled={dl.busy} onClick={() => void dl.run(() => api.printPdf(`/stock-transfers/${trf.id}/pdf`))}>
-          {t("🖨 طباعة")}
+        <button className="btn-print pill-lg" disabled={dl.busy} onClick={() => void dl.run(() => api.printPdf(`/stock-transfers/${trf.id}/pdf`))}>
+          {t("طباعة")}
         </button>
+        {trf.status === "completed" && onDelete && (
+          <button className="btn btn-danger" disabled={dl.busy} onClick={() => onDelete(trf)}>
+            {t("common.delete")}
+          </button>
+        )}
       </div>
     </Modal>
   );
@@ -538,8 +547,8 @@ export default function Transfers() {
         <button className="btn btn-primary" onClick={() => setCreating(true)}>
           {t("transfers.new")}
         </button>
-        <button className="btn" disabled={printing} onClick={() => void printList()}>
-          {printing ? t("… جارٍ التجهيز") : t("🖨 طباعة")}
+        <button className="btn-print pill-lg" disabled={printing} onClick={() => void printList()}>
+          {printing ? t("… جارٍ التجهيز") : t("طباعة")}
         </button>
       </PageHeader>
       <Alert>{list.error || act.error}</Alert>
@@ -601,6 +610,14 @@ export default function Transfers() {
                     <button className="btn btn-sm" onClick={() => setView(trf)}>
                       review
                     </button>
+                    <button
+                      className="btn-edit"
+                      disabled={!(isManager && (trf.status === "in_transit" || trf.status === "completed")) || act.busy}
+                      title={isManager && (trf.status === "in_transit" || trf.status === "completed") ? undefined : t("تعديل التحويل متاح للمدير فقط")}
+                      onClick={() => setEditing(trf)}
+                    >
+                      {t("تعديل")}
+                    </button>
                     {isManager && trf.status === "in_transit" && (
                       <button className="btn btn-sm btn-primary" disabled={act.busy} onClick={() => setReceiving(trf)}>
                         📦 {t("استلام")}
@@ -646,7 +663,7 @@ export default function Transfers() {
           }}
         />
       )}
-      {view && <ViewTransfer t={view} onClose={() => setView(null)} onApprove={isManager ? approve : undefined} onReject={isManager ? reject : undefined} onEdit={isManager && view.status === "in_transit" && view.items.every((i) => (i.received_quantity ?? 0) === 0) ? (t) => { setView(null); setEditing(t); } : undefined} onReceive={isManager ? (t) => { setView(null); setReceiving(t); } : undefined} onCancelTransit={isManager ? cancelTransit : undefined} />}
+      {view && <ViewTransfer t={view} onClose={() => setView(null)} onApprove={isManager ? approve : undefined} onReject={isManager ? reject : undefined} onEdit={isManager && (view.status === "completed" || (view.status === "in_transit" && view.items.every((i) => (i.received_quantity ?? 0) === 0))) ? (t) => { setView(null); setEditing(t); } : undefined} onDelete={isManager && view.status === "completed" ? (t) => { remove(t); setView(null); } : undefined} onReceive={isManager ? (t) => { setView(null); setReceiving(t); } : undefined} onCancelTransit={isManager ? cancelTransit : undefined} />}
       {editing && <EditTransfer t={editing} onClose={() => setEditing(null)} onDone={() => { setEditing(null); list.reload(); }} />}
       {receiving && <ReceiveTransfer t={receiving} onClose={() => setReceiving(null)} onDone={() => { setReceiving(null); list.reload(); }} />}
     </>
@@ -700,7 +717,7 @@ function ReceiveTransfer({ t: trf, onClose, onDone }: { t: StockTransfer; onClos
                     <td className="num">
                       <input
                         type="number"
-                        min="0"
+                        min="1"
                         step="0.001"
                         style={{ width: 100 }}
                         value={qtys[i.product_id] ?? ""}
@@ -720,7 +737,7 @@ function ReceiveTransfer({ t: trf, onClose, onDone }: { t: StockTransfer; onClos
           </table>
         </div>
         <div className="actions">
-          <button className="btn btn-primary" disabled={busy || lines.length === 0 || over}>
+          <button type="submit" className="btn btn-primary" disabled={busy || lines.length === 0 || over}>
             {busy ? t("جارٍ الاستلام…") : t("تأكيد الاستلام")}
           </button>
           <button type="button" className="btn" onClick={onClose}>

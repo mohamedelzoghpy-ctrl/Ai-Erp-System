@@ -6,10 +6,11 @@ import { dateTime, money, num, reasonLabel } from "../format";
 import { useAction, useFetch, usePagedList } from "../hooks";
 import { ImportProgress, useImportProgress } from "../importProgress";
 import type { Party, Product, SerialRow, StockMovement, ProductStockRow, Warehouse } from "../types";
-import { Alert, Empty, Field, Loading, Modal, PageHeader, Pager, ProductThumb } from "../ui";
+import { Alert, Empty, Field, Loading, Lookup, Modal, PageHeader, Pager, ProductThumb } from "../ui";
 
 export default function Products() {
-  const { isManager } = useAuth();
+  const { isManager, can } = useAuth();
+  const canViewCost = can("inventory.product.cost_view");
   const { t } = useI18n();
   const [search, setSearch] = useState("");
   const [lowOnly, setLowOnly] = useState(false);
@@ -18,9 +19,14 @@ export default function Products() {
   const [history, setHistory] = useState<Product | null>(null);
   const [serials, setSerials] = useState<Product | null>(null);
 
-  const products = usePagedList<Product>("/products", { search: search.trim(), low_stock: lowOnly, is_active: showInactive ? undefined : true, with_availability: true });
+  const products = usePagedList<Product>(
+    "/products",
+    { search: search.trim(), low_stock: lowOnly, is_active: showInactive ? undefined : true, with_availability: true },
+    true,
+    100,
+  );
   const warehouses = useFetch(() => api.get<Warehouse[]>("/warehouses?limit=500"), "wh");
-  const suppliers = useFetch(() => api.get<Party[]>("/suppliers?limit=500"), "sup");
+  const suppliers = useFetch(() => api.get<Party[]>("/suppliers?limit=1000"), "sup");
   const rows = products.data ?? [];
   const action = useAction();
   const [tmplBusy, setTmplBusy] = useState(false);
@@ -108,6 +114,14 @@ export default function Products() {
     }
   };
 
+  const removeProduct = (p: Product) => {
+    if (!confirm(`${t("حذف ")}${t("الصنف")}${t(' "')}${p.name}${t("؟")}`)) return;
+    void action.run(async () => {
+      await api.del(`/products/${p.id}`);
+      products.reload();
+    });
+  };
+
   // اختبار النموذج أولًا (dry run بدون تسجيل) — العدّاد يظهر في المودال ثم بعد الرفع الفعلي
   const checkFile = async (f: File) => {
     setChecking(true);
@@ -193,7 +207,7 @@ export default function Products() {
             e.target.value = "";
           }} />
         </label>
-        <button className="btn" onClick={() => {
+        <button className="btn-print pill-lg" onClick={() => {
           const f = document.createElement("iframe"); f.style.cssText = "position:fixed;right:0;bottom:0;border:0;width:0;height:0;"; document.body.appendChild(f); const w = f.contentWindow;
           if (!w) return;
           const rowsHtml = rows.map((p) => {
@@ -229,7 +243,7 @@ export default function Products() {
             </body></html>`);
           w.document.close(); w.focus(); setTimeout(() => { try { w.print(); } catch { /* ignore */ } }, 400); w.addEventListener("afterprint", () => setTimeout(() => f.remove(), 500)); setTimeout(() => f.remove(), 120000);
         }}>
-          {t("🖨 طباعة")}
+          {t("طباعة")}
         </button>
       </PageHeader>
 
@@ -359,7 +373,7 @@ export default function Products() {
                 <th>{t("كود المورد")}</th>
                 <th>{t("اسم المورد")}</th>
                 <th>{t("الوحدة")}</th>
-                <th className="num">{t("products.cost")}</th>
+                {canViewCost && <th className="num">{t("products.cost")}</th>}
                 <th className="num">{t("products.salePrice")}</th>
                 <th />
               </tr>
@@ -390,7 +404,7 @@ export default function Products() {
                     <td dir="ltr" style={{ fontSize: 12 }}>{sup?.code ?? "—"}</td>
                     <td>{sup?.name ?? ""}</td>
                     <td>{p.unit || "—"}</td>
-                    {priceEdit && isManager ? (
+                    {canViewCost && priceEdit && isManager ? (
                       <td className="num" style={Number(edit?.cost_price) !== Number(p.cost_price) ? { background: "#fff8e1" } : undefined}>
                         <input
                           dir="ltr"
@@ -400,9 +414,9 @@ export default function Products() {
                           onChange={(e) => setEdit(p.id, "cost_price", e.target.value)}
                         />
                       </td>
-                    ) : (
+                    ) : canViewCost ? (
                       <td className="num" style={isChanged ? { background: "#fff8e1" } : undefined}>{money(p.cost_price)}</td>
-                    )}
+                    ) : null}
                     {priceEdit ? (
                       <td className="num" style={Number(edit?.sale_price) !== Number(p.sale_price) ? { background: "#fff8e1" } : undefined}>
                         <input
@@ -418,6 +432,11 @@ export default function Products() {
                     )}
                     <td className="actions">
                       <button className="btn-edit" onClick={() => setEditing(p)}>{t("تعديل")}</button>
+                      {isManager && (
+                        <button className="btn-delete" onClick={() => removeProduct(p)}>
+                          {t("حذف")}
+                        </button>
+                      )}
                       <button className="btn btn-sm" onClick={() => setHistory(p)}>
                         {t("الحركات")}
                       </button>
@@ -496,6 +515,10 @@ function ProductForm({
   });
   const { busy, error, run } = useAction();
   const set = (k: keyof typeof f, v: string | boolean) => setF((p) => ({ ...p, [k]: v }));
+  // المورد ككائن كامل لمكوّن البحث — يُهيأ من الصنف المُعدَّل ثم يتزامن مع supplier_id
+  const [supplierPick, setSupplierPick] = useState<Party | null>(
+    () => (initial?.supplier_id ? suppliers.find((s) => s.id === initial.supplier_id) ?? null : null),
+  );
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [imageNote, setImageNote] = useState<string | null>(null);
   const imageUrl = f.image_url.trim() || null;
@@ -623,14 +646,16 @@ function ProductForm({
             </select>
           </Field>
           <Field label={t("المورد")}>
-            <select value={f.supplier_id} onChange={(e) => set("supplier_id", e.target.value)}>
-              <option value="">{t("— بدون —")}</option>
-              {suppliers.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
+            <Lookup<Party>
+              path="/suppliers"
+              value={supplierPick}
+              onChange={(s) => {
+                setSupplierPick(s);
+                set("supplier_id", s ? String(s.id) : "");
+              }}
+              label={(x) => x.name}
+              placeholder={t("ابحث عن مورد…")}
+            />
           </Field>
         </div>
         <Field label={t("الوصف")}>
@@ -665,7 +690,7 @@ function ProductForm({
           <input type="checkbox" checked={f.is_active} onChange={(e) => set("is_active", e.target.checked)} /> active
         </label>
         <div className="form-actions">
-          <button className="btn btn-primary" disabled={busy}>
+          <button type="submit" className="btn btn-primary" disabled={busy}>
             {busy ? t("جارٍ الحفظ…") : t("حفظ")}
           </button>
           <button type="button" className="btn" onClick={onClose}>

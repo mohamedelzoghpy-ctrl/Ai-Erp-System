@@ -45,7 +45,7 @@ export function Warehouses() {
           </button>
         )}
         {list.data && list.data.length > 0 && (
-          <button className="btn" onClick={() => {
+          <button className="btn-print pill-lg" onClick={() => {
             const f = document.createElement("iframe"); f.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;"; document.body.appendChild(f); const w = f.contentWindow;
             if (!w) return;
             const rowsHtml = (list.data ?? []).map((wh) => `
@@ -74,7 +74,7 @@ export function Warehouses() {
               </body></html>`);
             w.document.close(); w.focus(); setTimeout(() => { try { w.print(); } catch { /* ignore */ } }, 400); w.addEventListener("afterprint", () => setTimeout(() => f.remove(), 500)); setTimeout(() => f.remove(), 120000);
           }}>
-            🖨 {t("طباعة")}
+            {t("طباعة")}
           </button>
         )}
       </PageHeader>
@@ -180,7 +180,7 @@ function WarehouseForm({ initial, branches, onClose, onSaved }: { initial: Wareh
           <input type="checkbox" checked={active} onChange={(e) => setActive(e.target.checked)} /> active
         </label>
         <div className="form-actions">
-          <button className="btn btn-primary" disabled={busy}>
+          <button type="submit" className="btn btn-primary" disabled={busy}>
             {busy ? t("جارٍ الحفظ…") : t("حفظ")}
           </button>
           <button type="button" className="btn" onClick={onClose}>
@@ -231,11 +231,10 @@ function PartyScreen({ title, singular, path, kind }: { title: string; singular:
   };
 
   return (
-    <>
+    <div className={`party-page${kind === "customer" ? " customers-page" : " suppliers-page"}`}>
       <PageHeader title={title}>
-        <input placeholder={t("بحث…")} value={search} onChange={(e) => setSearch(e.target.value)} style={{ width: 200 }} />
         {rows.length > 0 && (
-          <button className="btn btn-primary" onClick={() => {
+          <button className="btn-print pill-lg" onClick={() => {
             const f = document.createElement("iframe"); f.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;"; document.body.appendChild(f); const w = f.contentWindow;
             if (!w) return;
             const rowsHtml = rows.map((p) => `
@@ -264,19 +263,36 @@ function PartyScreen({ title, singular, path, kind }: { title: string; singular:
               </body></html>`);
             w.document.close(); w.focus(); setTimeout(() => { try { w.print(); } catch { /* ignore */ } }, 400); w.addEventListener("afterprint", () => setTimeout(() => f.remove(), 500)); setTimeout(() => f.remove(), 120000);
           }}>
-            🖨 {t("طباعة")}
+            {t("طباعة")}
           </button>
         )}
         <button className="btn btn-primary" onClick={() => setEditing("new")}>
           {"+ "}{singular} {t("جديد")}
         </button>
       </PageHeader>
+
+      <div className="party-toolbar">
+        <label className="party-search">
+          <span aria-hidden="true">⌕</span>
+          <input
+            type="search"
+            placeholder={t("ابحث بالاسم أو الكود أو الهاتف أو البريد…")}
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </label>
+        <span className="party-toolbar-count">
+          {kind === "customer" ? t("العملاء") : t("الموردون")}
+          <b>{list.total}</b>
+        </span>
+      </div>
+
       <Alert>{list.error || action.error}</Alert>
-      <div className="card table-wrap">
+      <div className="card table-wrap party-table-card">
         {list.loading && !list.data ? (
           <Loading />
         ) : rows.length > 0 ? (
-          <table>
+          <table className="party-table">
             <thead>
               <tr>
                 {columns.map((c) => (
@@ -291,11 +307,11 @@ function PartyScreen({ title, singular, path, kind }: { title: string; singular:
                   {columns.map((c) => (
                     <td key={c.header}>{c.cell(p)}</td>
                   ))}
-                  <td className="actions">
-                    <button className="btn btn-sm" onClick={() => setPaying(p)}>
+                  <td className="actions party-row-actions">
+                    <button className="party-action-pay" onClick={() => setPaying(p)}>
                       {kind === "customer" ? t("قبض") : t("دفع")}
                     </button>
-                    <button className="btn btn-sm" onClick={() => setStatement(p)}>
+                    <button className="party-action-statement" onClick={() => setStatement(p)}>
                       {t("كشف حساب")}
                     </button>
                     <button className="btn-edit" onClick={() => setEditing(p)}>{t("تعديل")}</button>
@@ -341,7 +357,7 @@ function PartyScreen({ title, singular, path, kind }: { title: string; singular:
           }}
         />
       )}
-    </>
+    </div>
   );
 }
 
@@ -456,7 +472,7 @@ function PartyForm({
           <input type="checkbox" checked={f.is_active} onChange={(e) => set("is_active", e.target.checked)} /> active
         </label>
         <div className="form-actions">
-          <button className="btn btn-primary" disabled={busy}>
+          <button type="submit" className="btn btn-primary" disabled={busy}>
             {busy ? t("جارٍ الحفظ…") : t("حفظ")}
           </button>
           <button type="button" className="btn" onClick={onClose}>

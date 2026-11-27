@@ -475,7 +475,7 @@ export function HrAttendancePage() {
               </Field>
             </div>
             <div className="form-actions" style={{ marginTop: 14 }}>
-              <button className="btn btn-primary" disabled={busy || !f.employee} >{busy ? t("جارٍ الحفظ…") : t("حفظ السجل")}</button>
+              <button type="submit" className="btn btn-primary" disabled={busy || !f.employee} >{busy ? t("جارٍ الحفظ…") : t("حفظ السجل")}</button>
               <button type="button" className="btn" onClick={() => setOpenAdd(false)}>{t("إلغاء")}</button>
             </div>
           </form>
@@ -503,7 +503,7 @@ export function HrAttendancePage() {
               </Field>
             </div>
             <div className="form-actions" style={{ marginTop: 14 }}>
-              <button className="btn btn-primary" disabled={busy}>{busy ? t("جارٍ الحفظ…") : t("حفظ")}</button>
+              <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? t("جارٍ الحفظ…") : t("حفظ")}</button>
               <button type="button" className="btn" onClick={() => setEditing(null)}>{t("إلغاء")}</button>
             </div>
           </form>

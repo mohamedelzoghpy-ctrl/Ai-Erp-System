@@ -109,7 +109,7 @@ function MrpPanel({ warehouses }: { warehouses: Fetched<{ id: number; name: stri
   const execute = () => {
     if (!rawWh) { setNote(t("لا توجد مخازن — أضف مخزنًا أولًا")); return; }
     const items = lines
-      .filter((l) => sel[l.product_id] ? Number(sel[l.product_id].qty) > 0 : Number(l.shortfall) > 0)
+      .filter((l) => sel[l.product_id] ? Number(sel[l.product_id].qty) >= 1 : Number(l.shortfall) >= 1)
       .map((l) => {
         const p = pick(l);
         return { product_id: l.product_id, qty: Number(p.qty), action: p.action, supplier_id: p.supplier_id ? Number(p.supplier_id) : null };
@@ -132,7 +132,7 @@ function MrpPanel({ warehouses }: { warehouses: Fetched<{ id: number; name: stri
     <div className="card card-pad" style={{ marginBottom: 16 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 8 }}>
         <h3 style={{ margin: 0, fontSize: 15 }}>🧮 {t("تخطيط الاحتياجات — الطلب المفتوح مقابل الرصيد")}</h3>
-        <button className="btn btn-primary" disabled={busy || lines.length === 0} onClick={execute}>
+        <button className="btn btn-primary" disabled={busy || lines.length === 0 || lines.some((l) => sel[l.product_id] && Number(sel[l.product_id].qty) > 0 && Number(sel[l.product_id].qty) < 1)} onClick={execute}>
           {busy ? t("جارٍ التنفيذ…") : t("⚡ تنفيذ المحدد (أوامر مسودة)")}
         </button>
       </div>
@@ -187,7 +187,7 @@ function MrpPanel({ warehouses }: { warehouses: Fetched<{ id: number; name: stri
                     </td>
                     <td>
                       <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-                        <input dir="ltr" style={{ width: 90 }} inputMode="decimal" value={p.qty} onChange={(e) => setPick(l.product_id, { qty: e.target.value.replace(/[^0-9.]/g, "") })} />
+                        <input dir="ltr" type="number" min="1" step="0.001" style={{ width: 90 }} inputMode="decimal" value={p.qty} onChange={(e) => setPick(l.product_id, { qty: e.target.value.replace(/[^0-9.]/g, "") })} />
                         <select value={p.action} onChange={(e) => setPick(l.product_id, { action: e.target.value as "produce" | "buy" })}>
                           <option value="produce">{t("إنتاج")} {l.has_bom ? "✅" : "⚠️"}</option>
                           <option value="buy">{t("شراء")}</option>
@@ -340,26 +340,39 @@ export default function ProductionReports() {
   return (
     <>
       <PageHeader title="تقارير التصنيع">
-        <button className="btn" onClick={() => r && printReport(r)} disabled={!r}>
-          🖨 طباعة
+        <button className="btn-print pill-lg" onClick={() => r && printReport(r)} disabled={!r}>
+          طباعة
         </button>
       </PageHeader>
 
-      <div className="card card-pad range-bar" style={{ marginBottom: 14, flexWrap: "wrap", gap: 10 }}>
-        <label className="range-field">
-          <span className="field-label">من تاريخ</span>
-          <input type="date" value={from} max={to || undefined} onChange={(e) => setFrom(e.target.value)} />
-        </label>
-        <label className="range-field">
-          <span className="field-label">إلى تاريخ</span>
-          <input type="date" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} />
-        </label>
+      <div className="production-report-range" aria-label="فترة تقرير التصنيع">
+        <div className="production-report-range-title">
+          <span aria-hidden="true">📅</span>
+          <div>
+            <b>فترة التقرير</b>
+            <small>اختر نطاق التاريخ لعرض بيانات التصنيع</small>
+          </div>
+        </div>
+        <div className="production-report-date-fields">
+          <label className="range-field">
+            <span className="field-label">من تاريخ</span>
+            <input type="date" value={from} max={to || undefined} onChange={(e) => setFrom(e.target.value)} />
+          </label>
+          <span className="production-report-date-separator">←</span>
+          <label className="range-field">
+            <span className="field-label">إلى تاريخ</span>
+            <input type="date" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} />
+          </label>
+        </div>
       </div>
       {!valid && <Alert>تاريخ البداية يجب ألا يتجاوز تاريخ النهاية.</Alert>}
       <Alert>{report.error}</Alert>
 
-      <div className="card card-pad" style={{ marginBottom: 16 }}>
-        <h3 style={{ margin: "0 0 8px", fontSize: 15 }}>🏁 أداء مراكز التشغيل (الفعلي مقابل المخطط)</h3>
+      <section className="production-report-card card card-pad">
+        <div className="production-report-section-head">
+          <h3>🏁 أداء مراكز التشغيل</h3>
+          <span>الفعلي مقابل المخطط</span>
+        </div>
         {wcPerf.loading && !wcPerf.data ? (
           <Loading />
         ) : wcRows.length > 0 ? (
@@ -390,10 +403,13 @@ export default function ProductionReports() {
         ) : (
           <Empty>لا بيانات تشغيل على مراكز التشغيل في هذه الفترة — حدد مراحل بمركز تشغيل في قائمة المواد.</Empty>
         )}
-      </div>
+      </section>
 
-      <div className="card card-pad" style={{ marginBottom: 16 }}>
-        <h3 style={{ margin: "0 0 8px", fontSize: 15 }}>⚙️ الأوامر قيد التنفيذ (WIP)</h3>
+      <section className="production-report-card card card-pad">
+        <div className="production-report-section-head">
+          <h3>⚙️ الأوامر قيد التنفيذ</h3>
+          <span>WIP</span>
+        </div>
         {wip.loading && !wip.data ? (
           <Loading />
         ) : wip.data && wip.data.length > 0 ? (
@@ -427,7 +443,7 @@ export default function ProductionReports() {
         ) : (
           <Empty>لا توجد أوامر قيد التنفيذ.</Empty>
         )}
-      </div>
+      </section>
 
       <MrpPanel warehouses={warehouses} />
       <SubcontractCustodyCard />
@@ -439,14 +455,14 @@ export default function ProductionReports() {
         <div className="card card-pad"><Empty>حدّد فترة صحيحة لعرض التقرير.</Empty></div>
       ) : (
         <>
-          <div className="card card-pad" style={{ marginBottom: 16, display: "flex", gap: 24, flexWrap: "wrap" }}>
-            <span>أوامر مكتملة: <b>{r.total_orders}</b></span>
-            <span>إجمالي المنتج: <b>{num(r.total_qty_produced)}</b></span>
-            <span>الخامات: <b>{money(r.total_materials)}</b></span>
-            <span>الأجور والأعباء: <b>{money(r.total_costs)}</b></span>
-            <span>الإجمالي: <b style={{ fontSize: 15 }}>{money(r.total)}</b></span>
-            <span>إجمالي الانحرافات: <b>{money(r.total_variance)}</b></span>
-            {Number(r.total_variance_std) !== 0 && <span>ضد القياسية: <b>{money(r.total_variance_std)}</b></span>}
+          <div className="production-report-summary">
+            <div className="production-report-kpi"><span>أوامر مكتملة</span><b>{r.total_orders}</b></div>
+            <div className="production-report-kpi"><span>إجمالي المنتج</span><b>{num(r.total_qty_produced)}</b></div>
+            <div className="production-report-kpi"><span>الخامات</span><b>{money(r.total_materials)}</b></div>
+            <div className="production-report-kpi"><span>الأجور والأعباء</span><b>{money(r.total_costs)}</b></div>
+            <div className="production-report-kpi production-report-kpi-primary"><span>الإجمالي</span><b>{money(r.total)}</b></div>
+            <div className="production-report-kpi"><span>إجمالي الانحرافات</span><b>{money(r.total_variance)}</b></div>
+            {Number(r.total_variance_std) !== 0 && <div className="production-report-kpi"><span>ضد القياسية</span><b>{money(r.total_variance_std)}</b></div>}
           </div>
 
           <div className="card table-wrap" style={{ marginBottom: 16 }}>

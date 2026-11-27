@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 
+export function useNow(intervalMs = 60_000): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), intervalMs);
+    return () => window.clearInterval(timer);
+  }, [intervalMs]);
+  return now;
+}
+
 export interface Fetched<T> {
   data: T | null;
   error: string | null;
@@ -12,14 +21,17 @@ export interface Fetched<T> {
 export function useFetch<T>(fn: () => Promise<T>, key: string): Fetched<T> {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
   const [tick, setTick] = useState(0);
+  const [resolvedRequest, setResolvedRequest] = useState<string | null>(null);
   const fnRef = useRef(fn);
-  fnRef.current = fn;
+  const requestKey = `${key}#${tick}`;
+
+  useEffect(() => {
+    fnRef.current = fn;
+  }, [fn]);
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
     fnRef
       .current()
       .then((d) => {
@@ -31,15 +43,15 @@ export function useFetch<T>(fn: () => Promise<T>, key: string): Fetched<T> {
         if (!cancelled) setError(e.message);
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) setResolvedRequest(requestKey);
       });
     return () => {
       cancelled = true;
     };
-  }, [key, tick]);
+  }, [requestKey]);
 
   const reload = useCallback(() => setTick((t) => t + 1), []);
-  return { data, error, loading, reload };
+  return { data, error, loading: resolvedRequest !== requestKey, reload };
 }
 
 /** Tracks a pending async action (button click) and its error. */
@@ -70,36 +82,42 @@ export interface PagedList<T> {
   total: number;
   page: number;
   pages: number;
+  pageSize: number;
   setPage: (p: number) => void;
   error: string | null;
   loading: boolean;
   reload: () => void;
+  /** Optional response extras captured from headers (e.g. X-Stock-* aggregates). */
+  stockTotals?: { qty: number; cost: number; sale: number };
 }
 
-/** Paginated list: `params` are the filters (a change returns to page 1). */
-export function usePagedList<T>(path: string, params: Record<string, string | number | boolean | undefined | null>): PagedList<T> {
+/** Paginated list: `params` are the filters (a change returns to page 1). `enabled=false` defers fetching. */
+export function usePagedList<T>(
+  path: string,
+  params: Record<string, string | number | boolean | undefined | null>,
+  enabled = true,
+  pageSize = PAGE_SIZE,
+): PagedList<T> {
   const filterKey = path + JSON.stringify(params);
   const [state, setState] = useState({ key: filterKey, page: 1 });
   const page = state.key === filterKey ? state.page : 1; // filters changed -> first page
   const sp = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== "" && v !== false) sp.set(k, String(v));
-  sp.set("limit", String(PAGE_SIZE));
-  sp.set("skip", String((page - 1) * PAGE_SIZE));
-  const f = useFetch(() => api.getPage<T>(`${path}?${sp.toString()}`), `${filterKey}#${page}`);
+  sp.set("limit", String(pageSize));
+  sp.set("skip", String((page - 1) * pageSize));
+  const f = useFetch(() => (enabled ? api.getPage<T>(`${path}?${sp.toString()}`) : Promise.resolve(null)), `${filterKey}#${page}#${enabled}#${pageSize}`);
   const total = f.data?.total ?? 0;
-  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  // If rows were deleted and the page no longer exists, step back.
-  useEffect(() => {
-    if (f.data && page > pages) setState({ key: filterKey, page: pages });
-  }, [f.data, page, pages, filterKey]);
+  const pages = Math.max(1, Math.ceil(total / pageSize));
   return {
     data: f.data ? f.data.items : null,
     total,
     page,
     pages,
+    pageSize,
     setPage: (p) => setState({ key: filterKey, page: Math.min(Math.max(1, p), pages) }),
     error: f.error,
     loading: f.loading,
     reload: f.reload,
+    stockTotals: f.data?.stockTotals,
   };
 }

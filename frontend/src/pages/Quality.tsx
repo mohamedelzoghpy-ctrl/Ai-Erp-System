@@ -104,14 +104,19 @@ export default function Quality() {
       {msg && <Alert kind="info">{msg}</Alert>}
       {error && <Alert kind="error">{error}</Alert>}
 
-      <div className="card card-pad" style={{ marginBottom: 16 }}>
-        <h3 style={{ margin: "0 0 10px", fontSize: 15 }}>{t("🔗 ربط نماذج الفحص بالمنتجات")}</h3>
-        <form onSubmit={saveBinding} className="toolbar page-actions" style={{ alignItems: "flex-start", flexWrap: "wrap" }}>
+      <div className="quality-binding-card card card-pad">
+        <div className="quality-section-head">
+          <div>
+            <span className="quality-section-icon">🔗</span>
+            <h3>{t("ربط نماذج الفحص بالمنتجات")}</h3>
+          </div>
+          <span className="quality-binding-count">{templatesList.filter((tp) => tp.is_active).length} {t("نموذج نشط")}</span>
+        </div>
+        <form onSubmit={saveBinding} className="quality-binding-form">
           <Field label={t("المنتج")}>
             <select
               value={bindProduct}
               onChange={(e) => { setBindProduct(e.target.value); setBound(null); }}
-              style={{ minWidth: 220 }}
             >
               <option value="">— {t("اختر المنتج")} —</option>
               {productsList.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
@@ -119,9 +124,9 @@ export default function Quality() {
           </Field>
           {bindProduct && (
             <Field label={t("نماذج الفحص المطلوبة قبل اعتماد الدفعات")}>
-              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <div className="quality-template-checks">
                 {templatesList.filter((tp) => tp.is_active).map((tp) => (
-                  <label key={tp.id} className="check" style={{ margin: 0 }}>
+                  <label key={tp.id} className="quality-template-check">
                     <input
                       type="checkbox"
                       checked={bound ? bound.includes(tp.id) : (bindInfo.data?.template_ids ?? []).includes(tp.id)}
@@ -137,15 +142,15 @@ export default function Quality() {
               </div>
             </Field>
           )}
-          {bindProduct && <button type="submit" className="btn btn-primary" disabled={busy}>{t("حفظ الربط")}</button>}
+          {bindProduct && <button type="submit" className="btn btn-primary quality-save-binding" disabled={busy}>{t("حفظ الربط")}</button>}
         </form>
       </div>
 
-      <div className="card table-wrap">
+      <div className="card table-wrap quality-table-card">
         {templates.loading && !templates.data ? (
           <Loading />
         ) : templatesList.length > 0 ? (
-          <table>
+          <table className="quality-table">
             <thead>
               <tr>
                 <th>{t("النموذج")}</th><th>{t("الوصف")}</th><th>{t("المعايير")}</th><th>{t("الحالة")}</th><th />
@@ -167,7 +172,7 @@ export default function Quality() {
                     </div>
                   </td>
                   <td><span className={`badge ${tp.is_active ? "badge-active" : "badge-inactive"}`}>{tp.is_active ? t("نشط") : t("موقوف")}</span></td>
-                  <td className="actions">
+                  <td className="actions quality-row-actions">
                     <button className="btn-edit" onClick={() => openEdit(tp)}>{t("تعديل")}</button>
                     <button className="btn-delete" onClick={() => setDeleting(tp)}>{t("حذف")}</button>
                   </td>
