@@ -599,3 +599,70 @@ def test_user_can_have_multiple_sections_union(client, admin_token):
     # رفض قسم من شركة أخرى / غير موجود
     resp = client.put(f"/auth/users/{uid}/section", json={"section_ids": [99999]}, headers=_auth(admin_token))
     assert resp.status_code == 404
+
+
+# ---------- صلاحيات ظهور الأقسام في القائمة الجانبية (nav.<section>.view) ----------
+
+
+def test_nav_visibility_codes_declared_for_every_frontend_section():
+    from app.permissions import NAV_SECTION_VISIBILITY, ROUTE_RULES
+
+    # 13 قسماً في القائمة الجانبية لكل واحد كود ظهور معلن في الكتالوج
+    assert len(NAV_SECTION_VISIBILITY) == 13
+    for key, code in NAV_SECTION_VISIBILITY.items():
+        assert code in ALL_PERMISSIONS, f"كود ظهور القسم {key} غير معلن في الكتالوج"
+        assert ALL_PERMISSIONS[code]["module"] == "nav"
+    # أكواد عرض فقط: لا قواعد مسارات لها — سحبها يخفي القسم من الواجهة ولا يحجب أي API
+    used = {p for r in ROUTE_RULES for p in r.perms}
+    assert used.isdisjoint(set(NAV_SECTION_VISIBILITY.values()))
+
+
+def test_deny_nav_section_hides_it_for_staff_but_never_for_admin(client, admin_token):
+    from app.permissions import NAV_SECTION_VISIBILITY
+
+    uid = _create_staff(client, admin_token, "navhide")
+    staff = _staff_token(client, "navhide")
+
+    def _overrides(nav_effect):
+        return [
+            {"permission_code": "inventory.product.view", "effect": "grant"},
+            {"permission_code": NAV_SECTION_VISIBILITY["inv"], "effect": nav_effect},
+        ]
+
+    # افتراضياً: لا شيء مخفي
+    resp = client.put(
+        f"/auth/users/{uid}/overrides",
+        json={"overrides": _overrides("grant")},
+        headers=_auth(admin_token),
+    )
+    assert resp.status_code == 200, resp.text
+    me = client.get("/auth/me", headers=_auth(staff)).json()
+    assert me["hidden_nav_sections"] == []
+
+    # سحب كود الظهور → القسم يختفي من الواجهة (hidden_nav_sections)
+    # لكن صلاحية العنصر نفسها باقية فعالة على الـ API — الإخفاء عرضي فقط
+    resp = client.put(
+        f"/auth/users/{uid}/overrides",
+        json={"overrides": _overrides("deny")},
+        headers=_auth(admin_token),
+    )
+    assert resp.status_code == 200, resp.text
+    me = client.get("/auth/me", headers=_auth(staff)).json()
+    assert me["hidden_nav_sections"] == ["inv"]
+    assert "inventory.product.view" in me["permissions"]
+    assert client.get("/products", headers=_auth(staff)).status_code == 200
+
+    # إعادة المنح تعيد القسم
+    resp = client.put(
+        f"/auth/users/{uid}/overrides",
+        json={"overrides": _overrides("grant")},
+        headers=_auth(admin_token),
+    )
+    assert resp.status_code == 200, resp.text
+    me = client.get("/auth/me", headers=_auth(staff)).json()
+    assert me["hidden_nav_sections"] == []
+
+    # المدير لا يتأثر إطلاقاً (سلوك محفوظ: {"*"} يتجاوز السحوبات)
+    admin_me = client.get("/auth/me", headers=_auth(admin_token)).json()
+    assert admin_me["hidden_nav_sections"] == []
+

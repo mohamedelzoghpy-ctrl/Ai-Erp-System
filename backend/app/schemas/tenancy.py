@@ -46,6 +46,8 @@ class UserOut(ORMModel):
     branch_ids: List[int] = []
     warehouse_ids: List[int] = []
     permissions: List[str] = []
+    #: مفاتيح أقسام القائمة الجانبية المخفية بسحب صريح لكود nav.<section>.view
+    hidden_nav_sections: List[str] = []
 
 
 class CompanyCreate(BaseModel):

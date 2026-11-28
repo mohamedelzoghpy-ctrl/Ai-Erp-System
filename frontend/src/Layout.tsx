@@ -210,17 +210,28 @@ export default function Layout() {
     ],
   });
 
+  // ==== الأقسام المخفية: سحب فردي لكود nav.<section>.view يخفي القسم كاملاً ====
+  // الافتراضي ظاهر كما كان — القائمة المحفوظة من /auth/me (hidden_nav_sections)
+  // تُلغي ظهور المجموعة بأكملها من القائمة ومن لوحة البحث السريع معًا.
+  const hiddenNavKeys: string[] = user?.hidden_nav_sections ?? [];
+  const visibleNavSections = useMemo(
+    () => navSections.filter((sec) => !hiddenNavKeys.includes(sec.key)),
+    // navSections تُبنى من الصلاحيات — إعادة الحساب مع تغيّرها مقصود
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [navSections, hiddenNavKeys.join(",")],
+  );
+
   // ==== عناصر لوحة البحث السريع: كل الشاشات المسموح بها لصلاحيات المستخدم ====
   const paletteItems = useMemo(
     () =>
-      navSections.flatMap((sec) =>
+      visibleNavSections.flatMap((sec) =>
         sec.items
           .filter((it) => can(it.perm))
           .map((it) => ({ to: it.to, label: it.label, section: sec.title })),
       ),
     // navSections تُبنى من الصلاحيات — إعادة الحساب مع تغيّرها مقصود
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [can, t, lang],
+    [visibleNavSections, can, t, lang],
   );
   const pq = paletteQuery.trim().toLowerCase();
   const paletteResults = pq
@@ -263,7 +274,7 @@ export default function Layout() {
         </div>
         <nav className="nav">
           <NavLink to="/" end className={link}>{t("nav.dashboard")}</NavLink>
-          {navSections.map((sec) => {
+          {visibleNavSections.map((sec) => {
             // إعدادات الشركة تُخفى عن مدير المنصة (يديرها من "إدارة الشركات") —
             // والاستثناء على مستوى العنصر لا المجموعة كي تظهر بقية عناصر المجموعة (نماذج المستندات)
             const visible = sec.items.filter(

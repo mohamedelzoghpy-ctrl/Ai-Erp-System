@@ -5,7 +5,7 @@ from __future__ import annotations
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
-from typing import Dict, Optional, Set
+from typing import Dict, List, Optional, Set
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.concurrency import run_in_threadpool
@@ -101,6 +101,42 @@ def user_has_permission(perms: Set[str], *needed: str) -> bool:
     if "*" in perms:
         return True
     return any(p in perms for p in needed)
+
+
+def denied_nav_sections(db: Session, user, company_id: Optional[int] = None) -> List[str]:
+    """مفاتيح أقسام القائمة الجانبية المخفية على المستخدم بسحب (deny) صريح.
+
+    الافتراضي: ظاهر كما كان دائمًا — لا شيء مخفي. السحب الفردي لكود
+    ``nav.<section>.view`` (من شاشة الصلاحيات → سحب) يخفي القسم كاملاً
+    حتى لو كانت للمستخدم صلاحيات عناصر داخله. المديرون ({"*"}) لا يتأثرون —
+    سلوك محفوظ: السحوبات لا تنطبق عليهم أصلًا في effective_permissions.
+    """
+    from .catalog import NAV_SECTION_VISIBILITY
+
+    if company_id is None:
+        company_id = db.info.get("company_id")
+    if user.is_platform_admin or user_role(user) in ("admin", "manager"):
+        return []
+    if company_id is None:
+        return []
+    codes_to_key = {code: key for key, code in NAV_SECTION_VISIBILITY.items()}
+    # سحوبات المستخدم المنطبقة في هذه الشركة (بلا شروط مقارنة صريحة — filter_by).
+    denied_rows = db.query(models.UserPermissionOverride).filter_by(
+        user_id=user.id,
+        company_id=company_id,
+        effect="deny",
+    ).all()
+    if not denied_rows:
+        return []
+    denied_ids: set = {int(row.permission_id) for row in denied_rows}
+    # أكواد وحدة nav من الكتالوج المبذور — التقاطع مع السحوبات يتم في الذاكرة.
+    nav_rows = db.query(models.Permission).filter_by(module="nav").all()
+    hidden: set = set()
+    for row in nav_rows:
+        key = codes_to_key.get(row.code)
+        if key is not None and row.id in denied_ids:
+            hidden.add(key)
+    return sorted(hidden)
 
 
 current_permissions: ContextVar[Optional[Set[str]]] = ContextVar("current_permissions", default=None)
