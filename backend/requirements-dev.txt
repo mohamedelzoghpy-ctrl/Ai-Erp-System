@@ -1,5 +1,5 @@
 -r requirements.txt
 pytest
-ruff>=0.17  # بوابة CI — انظر ruff.toml
+ruff>=0.17.6  # بوابة CI — انظر ruff.toml
 pytest-cov==7.1.0
 mypy==2.4.1  # حملة type: ignore — العدّارة scripts/type_ignore_ratchet.py والخط الأساس mypy-baseline.txt
