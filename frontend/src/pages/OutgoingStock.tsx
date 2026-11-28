@@ -11,7 +11,7 @@ import { createStockPrintTarget, printStockDocument } from "../stockPrint";
 import { StockDocumentPreview } from "../StockDocumentPreview";
 
 export default function OutgoingStock() {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const { can } = useAuth();
   const canViewCost = can("inventory.product.cost_view");
   const branches = useFetch(() => api.get<Branch[]>("/company/branches"), "outgoing-stock-branches");
@@ -84,7 +84,7 @@ export default function OutgoingStock() {
     const printWindow = createStockPrintTarget();
     if (!printWindow) return;
     printStockDocument(printWindow, {
-      title: t("مخزون صادر"), reference: doc.reference, createdAt: doc.created_at,
+      language: lang, title: t("مخزون صادر"), reference: doc.reference, createdAt: doc.created_at,
       branch: doc.branch_name, warehouse: doc.warehouse_name, sku: doc.sku,
       product: doc.product_name, quantity: doc.quantity, reason: doc.reason,
       unitCost: doc.unit_cost ? money(doc.unit_cost) : null,
@@ -120,7 +120,7 @@ export default function OutgoingStock() {
         serials: selectedProduct?.serial_tracking ? serials : [],
       });
       const printStarted = printStockDocument(printWindow, {
-        title: t("مخزون صادر"), reference: saved.reference, createdAt: saved.created_at,
+        language: lang, title: t("مخزون صادر"), reference: saved.reference, createdAt: saved.created_at,
         branch: saved.branch_name, warehouse: saved.warehouse_name, sku: saved.sku,
         product: saved.product_name, quantity: saved.quantity, reason: saved.reason,
         unitCost: saved.unit_cost ? money(saved.unit_cost) : null,

@@ -322,6 +322,11 @@ export default function Dashboard() {
             <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
               {alerts.data!.map((a, i) => {
                 const st = sevStyle[a.severity] ?? sevStyle.info;
+                const isEnglishLowStockAlert = lang === "en" && a.kind === "low_stock";
+                const alertTitle = isEnglishLowStockAlert
+                  ? `${num(a.count ?? 0)} ${a.count === 1 ? "product" : "products"} below reorder level`
+                  : a.title;
+                const alertDetail = isEnglishLowStockAlert ? t("dashboard.reviewLowStockAlerts") : a.detail;
                 return (
                   <div
                     key={`${a.kind}-${i}`}
@@ -333,8 +338,8 @@ export default function Dashboard() {
                   >
                     <span aria-hidden="true">{st.icon}</span>
                     <div style={{ flex: 1, minWidth: 0 }}>
-                      <b>{a.title}</b>
-                      {a.detail && <span style={{ opacity: 0.85 }}> — {a.detail}</span>}
+                      <b>{alertTitle}</b>
+                      {alertDetail && <span style={{ opacity: 0.85 }}> — {alertDetail}</span>}
                     </div>
                     {a.link && (
                       <Link to={a.link} style={{ fontWeight: 700, whiteSpace: "nowrap", color: st.fg }}>

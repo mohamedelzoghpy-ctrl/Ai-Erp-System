@@ -9,10 +9,13 @@ import { PART_GENERAL_B } from "./generalB";
 import { PART_GENERAL_C } from "./generalC";
 import { PART_GENERAL_D } from "./generalD";
 import { PART_GENERAL_E } from "./generalE";
+import { PART_GENERAL_F } from "./generalF";
+import { PART_GENERAL_G } from "./generalG";
 import { PART_WAREHOUSES } from "./warehouses";
 import { PART_POS } from "./pos";
 import { PART_BOM_COST } from "./bomCost";
 import { PART_IMPORT_PROGRESS } from "./importProgress";
+import { PART_STOCK } from "./stock";
 
 export const EN_FOR_ARABIC_KEYS: Record<string, string> = {
   ...PART_FRAGMENTS,
@@ -23,8 +26,11 @@ export const EN_FOR_ARABIC_KEYS: Record<string, string> = {
   ...PART_GENERAL_C,
   ...PART_GENERAL_D,
   ...PART_GENERAL_E,
+  ...PART_GENERAL_F,
+  ...PART_GENERAL_G,
   ...PART_WAREHOUSES,
   ...PART_POS,
   ...PART_BOM_COST,
   ...PART_IMPORT_PROGRESS,
+  ...PART_STOCK,
 };

@@ -40,7 +40,7 @@ export function StockDocumentPreview({
         <div className="table-wrap"><table><thead><tr><th>{t("كود الصنف")}</th><th>{t("الصنف")}</th><th>{t("الكمية")}</th>{canViewCost && <><th>{t("تكلفة الوحدة")}</th><th>{t("الإجمالي بالتكلفة")}</th></>}</tr></thead><tbody>
           {items.map((item) => <tr key={item.product_id}><td dir="ltr">{item.sku}</td><td>{item.product_name}{item.serials?.length ? <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>{t("الأرقام التسلسلية")}: {item.serials.join("، ")}</div> : null}</td><td>{num(item.quantity)}</td>{canViewCost && <><td>{money(item.unit_cost)}</td><td>{money(item.total_cost)}</td></>}</tr>)}
         </tbody></table></div>
-        <div style={{ marginTop: 14 }}><b>{t(title === "مخزون وارد" ? "السبب أو البيان" : "سبب الصرف أو البيان")}: </b>{document.reason || "—"}</div>
+        <div style={{ marginTop: 14 }}><b>{t("السبب أو البيان")}: </b>{document.reason || "—"}</div>
         {document.qc_pending && <div style={{ marginTop: 10 }}><Alert>{t("بانتظار فحص الجودة")}</Alert></div>}
       </div>
       <div className="form-actions" style={{ marginTop: 16 }}>

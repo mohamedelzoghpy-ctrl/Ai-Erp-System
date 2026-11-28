@@ -1,0 +1,23 @@
+/** English translations for remaining composed Arabic UI messages. */
+export const PART_GENERAL_G: Record<string, string> = {
+  "سيُخصم المخزون ويُرحَّل قيد عكسي — ": "Inventory will be deducted and a reversing journal entry will be posted — ",
+  "سيُرجع المخزون ويُرحَّل قيد عكسي — ": "Inventory will be returned and a reversing journal entry will be posted — ",
+  "+ إضافة صنف": "+ Add Product",
+  "حذف المخزن \"": "Delete warehouse \"",
+  "عدّل الأصناف أو الكميات أو الأسعار ثم اضغط حفظ: ستتحدث الفاتورة بنفس الرقم": "Edit products, quantities, or prices, then save. The invoice will be updated under the same number.",
+  "سيُنشأ مرتجع كامل آلي للفاتورة: يعكس المخزون وتكلفته والإيراد والضريبة، وتُوضع الفاتورة بحالة «ملغاة». المبلغ المدفوع يصبح رصيدًا دائنًا على حساب العميل (بدون رد نقدي تلقائي).": "A full return will be created automatically, reversing inventory, cost, revenue, and tax. The invoice will be marked as cancelled, and the paid amount will become a customer credit (no automatic cash refund).",
+  "Webhook أو بوت Telegram — الملخص اليومي والتنبيهات الفورية تصلك حيث تعمل.": "Webhook or Telegram bot — receive daily summaries and instant alerts wherever you work.",
+  "HTTPS يُفضَّل — يُرسل إليه POST بجسم JSON.": "HTTPS is recommended — JSON payloads are sent to this URL using POST.",
+  "؟ — يُرفض الحذف إن كان المرتبطاً بأوامر إنتاج": "? — deletion is rejected if it is linked to production orders",
+  "تم إضافة العميل المحتمل «": "Lead added: “",
+  "» إلى عميل فعلي — ستجده في صفحة العملاء.": "” was converted to a customer — find them on the Customers page.",
+  "تم حذف العميل المحتمل «": "Lead deleted: “",
+  "لا يوجد عملاء محتملون — اضغط «إضافة عميل محتمل» للبدء.": "No leads yet — click “Add Lead” to get started.",
+  "سيُنشأ سجل عميل جديد في صفحة العملاء باسم ": "A new customer record will be created on the Customers page under the name ",
+  " وستُعلَّم المرحلة «تحوّل لعميل». متابعة؟": " and the stage will be marked “Converted to Customer.” Continue?",
+  ")؟ سيُحذف مع كل أنشطة المتابعة. لا يمكن الرجوع بعد الحذف.": ")? All follow-up activities will also be deleted. This cannot be undone.",
+  "سيُحوَّل القائد لعميل فعلي تلقائيًا (إن لم يتحول) وينشئ عرض سعر مربوطًا به.": "The lead will be converted to a customer automatically if needed, and a linked quote will be created.",
+  "أو بنك": "or bank",
+  "سيُخصم المخزون المُستلم ويُعكس القيد المحاسبي — ": "Received inventory will be deducted and the journal entry reversed — ",
+  "تعديل أمر مستلم: يُخصم الاستلام القديم ويُعاد الجديد — تأكد أن الأصناف المُستلمة لم تُصرف بعد.": "Editing a received order reverses the old receipt and applies the new one. Ensure received items have not been issued.",
+};

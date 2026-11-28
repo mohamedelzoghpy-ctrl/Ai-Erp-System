@@ -42,3 +42,7 @@ deploy/images/
 # coverage artifacts (generated; uploaded to CI/Sonar)
 coverage.xml
 coverage/
+
+# لقطات الإنقاذ وأدوات النشر المولدة — محلية فقط
+deploy/rescue-*/
+/mozad-erp-deploy-kit.zip
