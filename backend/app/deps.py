@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from . import models
 from .database import get_db
-from .security import decode_access_token
+from .security import decode_access_token, token_type
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login", auto_error=False)
 
@@ -26,11 +26,41 @@ def get_current_user(
     if cached is not None:
         return cached
 
+    # توكن الصور (typ=image): البوابة فكت التوكن من itok مسبقاً وتخزّن الادعاءات —
+    # نُكمل بنفس مسار الجلسة العادي (التحقق من الإصدار ثم نطاق الشركة) دون تكرار.
+    image_claims = getattr(request.state, "_image_token_claims", None) if request is not None else None
+    if image_claims is not None:
+        claims = image_claims
+        user = db.get(models.User, claims["id"])
+        if user is not None and claims.get("ver", 1) != int(getattr(user, "token_version", 1) or 1):
+            raise HTTPException(
+                status.HTTP_401_UNAUTHORIZED,
+                "توكن الصور غير صالح — الجلسة أُبطئت، حدّث الصفحة",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        if user is None or not user.is_active:  # type: ignore
+            raise HTTPException(
+                status.HTTP_401_UNAUTHORIZED,
+                "توكن الصور غير صالح",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        if request is not None:
+            request.state._current_user = user
+        return _finish_current_user(request, user, db)
+
     token = token_header
     if not token:
         raise HTTPException(
             status.HTTP_401_UNAUTHORIZED,
             "Not authenticated",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    # توكن الصور لا يصلح مصادقة عادية بالترويسة — حتى لا يتحول تسريب محتمل في
+    # سجل بروكسي إلى جلسة كاملة (يُقبل فقط من itok لمسارات الصور في البوابة).
+    if token_type(token) == "image":
+        raise HTTPException(
+            status.HTTP_401_UNAUTHORIZED,
+            "Invalid or expired credentials",
             headers={"WWW-Authenticate": "Bearer"},
         )
     claims = decode_access_token(token)
@@ -47,6 +77,12 @@ def get_current_user(
             "Invalid or expired credentials",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    return _finish_current_user(request, user, db)
+
+
+def _finish_current_user(request: Optional[Request], user: models.User, db: Session) -> models.User:
+    """النصف المشترك بعد إثبات هوية المستخدم (ترويسة عادية أو توكن صور):
+    تخزين الكاش وحل الشركة النشطة ونطاق الفروع/المخازن وضبط db.info."""
     if request is not None:
         request.state._current_user = user
 

@@ -23,6 +23,7 @@ from ..audit import audit
 from ..database import get_db
 from ..deps import get_current_user, require_permission_or_role, require_admin
 from ..permissions import denied_nav_sections, effective_permissions
+from ..security import IMAGE_TOKEN_MINUTES, create_image_token
 from ..security import (
     DUMMY_HASH,
     create_access_token,
@@ -250,6 +251,18 @@ def my_companies(user: models.User = Depends(get_current_user), db: Session = De
     memberships = db.query(models.UserCompanyMembership).filter(models.UserCompanyMembership.user_id == user.id).all()
     ids = [m.company_id for m in memberships]
     return db.query(models.Company).filter(models.Company.id.in_(ids), models.Company.is_active.is_(True)).all()
+
+
+@router.post("/image-token", response_model=schemas.ImageTokenOut)
+def issue_image_token(user: models.User = Depends(get_current_user)):
+    """توكن صور قصير العمر (typ=image) لوسوم <img> — يُمرر في itok ولا يصلح جلسة كاملة.
+
+    بدل تمرير توكن الجلسة الكامل في سترينغ الاستعلام الذي يُسجَّل في سجلات البروكسي."""
+    ver = int(user.token_version or 1)  # type: ignore
+    return schemas.ImageTokenOut(
+        image_token=create_image_token(user.id, token_version=ver),
+        expires_minutes=IMAGE_TOKEN_MINUTES,
+    )
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)

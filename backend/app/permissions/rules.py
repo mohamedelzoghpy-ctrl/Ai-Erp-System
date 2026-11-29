@@ -35,6 +35,8 @@ SELF_ENDPOINTS: Set[Tuple[str, str]] = {
     ("POST", "/auth/logout"),
     ("POST", "/auth/logout-all"),
     ("POST", "/auth/change-password"),
+    # توكن الصور القصير — خاص بالمستخدم: مصادقة فقط (وسوم <img> لا ترسل ترويسات)
+    ("POST", "/auth/image-token"),
     # صندوق الإشعارات الشخصي (جرس الواجهة) — خاص بالمستخدم: مصادقة فقط
     ("GET", "/notifications"),
     ("GET", "/notifications/export"),

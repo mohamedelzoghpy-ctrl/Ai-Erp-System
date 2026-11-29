@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { api, getToken } from "./api";
+import { api } from "./api";
+import { productImageUrl } from "./imageToken";
 import { statusLabel } from "./format";
 import { useI18n } from "./i18n";
 import type { OrderStatus, Product } from "./types";
@@ -9,13 +10,20 @@ function NoImage() {
   return <div className="product-thumb-empty" aria-label={t("common.noImage")}>📦</div>;
 }
 
-/** صورة مصغّرة للمنتج: مرفوعة (bytea عبر /products/{id}/image) أو رابط إنترنت — أو 📦 */
+/** صورة مصغّرة للمنتج: مرفوعة (bytea عبر /products/{id}/image بتوكن صور قصير) أو رابط إنترنت — أو 📦 */
 export function ProductThumb({ product }: { product: Product }) {
   const [failed, setFailed] = useState(false);
-  const tok = getToken();
-  const src = product.image_uploaded
-    ? `/api/products/${product.id}/image${tok ? `?token=${encodeURIComponent(tok)}` : ""}`
-    : product.image_url || null;
+  const [src, setSrc] = useState<string | null>(product.image_uploaded ? null : product.image_url || null);
+  useEffect(() => {
+    if (!product.image_uploaded) return;
+    let alive = true;
+    productImageUrl(product.id).then((url) => {
+      if (alive) setSrc(url);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [product.image_uploaded, product.id]);
   if (!src || failed) return <NoImage />;
   return (
     <img

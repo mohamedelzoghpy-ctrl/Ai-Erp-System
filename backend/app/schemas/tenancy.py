@@ -50,6 +50,13 @@ class UserOut(ORMModel):
     hidden_nav_sections: List[str] = []
 
 
+class ImageTokenOut(BaseModel):
+    """توكن صور قصير العمر لوسوم <img> — يُمرر في itok ولا يصلح جلسة كاملة."""
+
+    image_token: str
+    expires_minutes: int
+
+
 class CompanyCreate(BaseModel):
     name: str = Field(min_length=1, max_length=150)
     code: Optional[str] = Field(default=None, min_length=1, max_length=50)

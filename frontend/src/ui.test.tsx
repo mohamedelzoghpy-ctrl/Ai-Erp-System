@@ -1,6 +1,6 @@
 /** اختبارات المكوّنات المشتركة (ui.tsx) — أول شبكة أمان للواجهة. */
-import { describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { beforeEach, describe, it, expect, vi } from "vitest";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { I18nProvider } from "./i18n";
 import {
   Alert,
@@ -14,7 +14,28 @@ import {
 } from "./ui";
 import type { Product } from "./types";
 
+// ProductThumb يطلب توكن صور من /auth/image-token عبر api.post — نسخّره هنا
+const post = vi.fn();
+vi.mock("./api", () => ({
+  api: {
+    post: (...a: unknown[]) => post(...a),
+    get: vi.fn(),
+    getPage: vi.fn(),
+    put: vi.fn(),
+    patch: vi.fn(),
+    del: vi.fn(),
+    upload: vi.fn(),
+  },
+  qs: () => "",
+  getToken: () => null,
+}));
+
 const renderUI = (ui: React.ReactNode) => render(<I18nProvider>{ui}</I18nProvider>);
+
+beforeEach(() => {
+  post.mockReset();
+  post.mockResolvedValue({ image_token: "itok-test", expires_minutes: 10 });
+});
 
 describe("Alert", () => {
   it("يرسل رسالة خطأ بدور alert", () => {
@@ -84,19 +105,22 @@ describe("ProductThumb", () => {
     const { container } = renderUI(<ProductThumb product={base} />);
     expect(container.querySelector(".product-thumb-empty")).not.toBeNull();
   });
-  it("صورة مرفوعة على الخادم → img لمسار /api/products", () => {
+  it("صورة مرفوعة على الخادم → img لمسار /api/products بتوكن صور (itok)", async () => {
     const { container } = renderUI(
       <ProductThumb product={{ ...base, image_uploaded: true } as Product} />,
     );
-    const img = container.querySelector("img");
-    expect(img?.getAttribute("src")?.startsWith("/api/products/1/image")).toBe(true);
+    const img = await screen.findByAltText("صنف");
+    expect(img.getAttribute("src")?.startsWith("/api/products/1/image?itok=")).toBe(true);
+    expect(post).toHaveBeenCalledWith("/auth/image-token");
+    void container;
   });
-  it("فشل تحميل الصورة → يعود للبديل 📦", () => {
+  it("فشل تحميل الصورة → يعود للبديل 📦", async () => {
     const { container } = renderUI(
       <ProductThumb product={{ ...base, image_uploaded: true } as Product} />,
     );
-    fireEvent.error(container.querySelector("img")!);
-    expect(container.querySelector(".product-thumb-empty")).not.toBeNull();
+    const img = await screen.findByAltText("صنف");
+    fireEvent.error(img);
+    await waitFor(() => expect(container.querySelector(".product-thumb-empty")).not.toBeNull());
   });
 });
 

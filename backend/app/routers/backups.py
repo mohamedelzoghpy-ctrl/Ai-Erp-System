@@ -223,9 +223,15 @@ def _auto_json_backup_loop() -> None:
 
 @router.get("/{name}/download")
 def download_backup(name: str, _: models.User = Depends(require_platform_admin)):
-
-    path = _backup_dir() / name
-    if not path.exists():
+    # نفس تحقق الحذف/الاستعادة (ملاحظة مراجعة 2026-11-29): الاسم مقيّد بنمط ملفات
+    # النسخ — ثم احتواء صريح للمسار داخل مجلد النسخ (حتى مع symlink خارجي).
+    if not (_SAFE_NAME.match(name) or _JSON_AUTO_NAME.match(name) or _SQL_NAME.match(name)):
+        raise HTTPException(422, "اسم ملف غير صالح")
+    base = _backup_dir().resolve()
+    path = (base / name).resolve()
+    if base not in path.parents:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "مسار خارج مجلد النسخ")
+    if not path.is_file():
         raise HTTPException(status.HTTP_404_NOT_FOUND, "النسخة غير موجودة")
     return Response(
         content=path.read_bytes(),

@@ -219,14 +219,36 @@ def can(*needed: str) -> bool:
 # 4) البوابة المركزية — تُركّب كـ dependency عام على مستوى التطبيق
 # ---------------------------------------------------------------------------
 
-def _gate_core(request: Request, method: str, path: str, token: Optional[str], db: Session):
+def _gate_core(
+    request: Request,
+    method: str,
+    path: str,
+    token: Optional[str],
+    db: Session,
+    image_token: Optional[str] = None,
+):
     """كل أعمال البوابة التي تلمس قاعدة البيانات — تُنفَّذ في threadpool وليس على حلقة الأحداث.
 
     إصلاح تجميد 2026-11-27: تشغيل استعلامات المصادقة على حلقة الأحداث كان يجمّد الخدمة كلها
     عند نفاد الـ pool (الانتظار على اللوب يمنع الـ teardown من إعادة الاتصالات — Deadlock ذاتي).
     يعيد (user, rule, perms) — والقيمة None للقاعدة تعني مسار ذاتي يمر بمصادقة فقط.
     """
-    user = get_current_user(request, token_header=token, db=db)  # يرفع 401/403 ويضبط db.info ويخزن في request.state
+    if image_token is not None:
+        # توكن صور (typ=image, قصير العمر) من itok — لا يصلح جلسة كاملة، ولا يُقبل
+        # بالترويسة (deps يرفضه)؛ هنا يُحلّ إلى ادعاءات ثم يُكمل مسار get_current_user العادي.
+        from ..security import decode_image_token
+
+        claims = decode_image_token(image_token)
+        if claims is None:
+            raise HTTPException(
+                status.HTTP_401_UNAUTHORIZED,
+                "توكن الصور غير صالح أو منتهي",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        request.state._image_token_claims = claims
+        user = get_current_user(request, token_header=None, db=db)
+    else:
+        user = get_current_user(request, token_header=token, db=db)  # يرفع 401/403 ويضبط db.info ويخزن في request.state
 
     if (method, path) in SELF_ENDPOINTS or is_self_route(method, path):
         return user, None, None
@@ -286,14 +308,15 @@ async def permission_gate(
     if (method, path) in PUBLIC_ENDPOINTS:
         return
 
-    # وسوم <img> لا ترسل ترويسات — تسمح بـ token في الاستعلام فقط لطلبات GET
-    # لمسارات الصور (ضيق عمداً؛ التوكن في الـ URL قد يظهر في سجلات البروكسي).
-    token = token or (
-        request.query_params.get("token") if method == "GET" and path.endswith("/image") else None
+    # وسوم <img> لا ترسل ترويسات — توكن صور مخصص قصير العمر (typ=image) في
+    # `itok` فقط لطلبات GET على مسارات الصور. توكن الجلسة الكامل لا يُقبل من
+    # الاستعلام إطلاقاً — كان يُسجَّل كاملاً في سجلات nginx/البروكسي (ملاحظة مراجعة 2026-11-29).
+    image_token = (
+        request.query_params.get("itok") if method == "GET" and path.endswith("/image") else None
     )
 
     # أعمال DB كاملة داخل threadpool — حلقة الأحداث لا تنتظر الاتصالات أبدًا (إصلاح تجميد 2026-11-27)
-    user, rule, perms = await run_in_threadpool(_gate_core, request, method, path, token, db)
+    user, rule, perms = await run_in_threadpool(_gate_core, request, method, path, token, db, image_token)
 
     if rule is None:
         return  # مسار ذاتي — مصادقة فقط

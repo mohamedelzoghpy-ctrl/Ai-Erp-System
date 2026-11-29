@@ -22,6 +22,7 @@ from .tenancy import (
     UserCreate,
     UserUpdate,
     UserOut,
+    ImageTokenOut,
     CompanyCreate,
     CompanyUpdate,
     CompanyLicenseUpdate,

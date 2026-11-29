@@ -91,7 +91,10 @@ def test_download_delete_and_restore_guards(env):
     dl = client.get(f"/admin/backups/{name}/download")
     assert dl.status_code == 200 and dl.content
     assert "attachment" in dl.headers["content-disposition"]
-    ok(client.get("/admin/backups/missing-file.json.gz/download"), 404)
+    # التحميل صار يتحقق من الاسم مثل الحذف/الاستعادة (ملاحظة مراجعة 2026-11-29):
+    # اسم خارج أنماط ملفات النسخ → 422، واسم صحيح الصيغة غير موجود → 404
+    ok(client.get("/admin/backups/missing-file.json.gz/download"), 422)
+    ok(client.get("/admin/backups/backup-20260101-120000.json.gz/download"), 404)
 
     ok(client.delete("/admin/backups/bad$name"), 422)
     ok(client.delete("/admin/backups/missing-file.json.gz"), 422)  # اسم غير صالح
