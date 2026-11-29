@@ -20,18 +20,19 @@ if (savedTheme === "dark" || savedTheme === "light") {
 
 // حدود الجذر: أي تعليق lazy (مثل مسار return <Login/> عند الخروج) يظهر fallback،
 // وأي عطل رسم يعرض رسالة استرجاع بدل إفراغ الجذر = الشاشة البيضاء (عطل 2026-11-29).
+// ترتيب مقصود: ErrorBoundary أولاً ثم Suspense داخل المزودات (Loading يحتاج I18n).
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <RootErrorBoundary>
-      <Suspense fallback={<Loading />}>
-        <BrowserRouter>
-          <I18nProvider>
-            <AuthProvider>
+      <BrowserRouter>
+        <I18nProvider>
+          <AuthProvider>
+            <Suspense fallback={<Loading />}>
               <App />
-            </AuthProvider>
-          </I18nProvider>
-        </BrowserRouter>
-      </Suspense>
+            </Suspense>
+          </AuthProvider>
+        </I18nProvider>
+      </BrowserRouter>
     </RootErrorBoundary>
   </StrictMode>,
 );
