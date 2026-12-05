@@ -39,7 +39,7 @@ jobs:
     env:
       DATABASE_URL: postgresql+psycopg2://erp:erp_test_password@localhost:5432/erp_test
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -79,7 +79,7 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with:
           node-version: 20
@@ -98,7 +98,7 @@ jobs:
       run:
         working-directory: mobile
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with:
           node-version: 20
@@ -131,7 +131,7 @@ jobs:
       SECRET_KEY: ci-only-secret-key-at-least-48-random-looking-characters
       E2E_PASSWORD: ci-e2e-password-123
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
