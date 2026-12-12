@@ -38,6 +38,7 @@ jobs:
           --health-retries 5
     env:
       DATABASE_URL: postgresql+psycopg2://erp:erp_test_password@localhost:5432/erp_test
+      TZ: Africa/Cairo
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

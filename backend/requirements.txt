@@ -1,6 +1,7 @@
 # Pinned to the exact versions running in production (docker exec ... pip freeze).
 # Upgrade deliberately: bump a pin, rebuild, run tests — never float.
 fastapi==0.162.0
+starlette==1.10.0
 uvicorn==0.54.0
 sqlalchemy==2.1.8
 psycopg2-binary==2.9.13
