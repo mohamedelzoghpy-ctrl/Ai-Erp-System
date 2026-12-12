@@ -7,6 +7,8 @@ import uuid
 from pathlib import Path
 
 import pytest
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
@@ -243,9 +245,12 @@ def _verify_tenant_ownership(database_url: str) -> None:
                 )
             ).all()
             assert [(r.code, float(r.quantity), r.company_id) for r in stock_rows] == [("legacy", 25, company_id)]
+            expected_head = ScriptDirectory.from_config(
+                Config(str(BACKEND_DIR / "alembic.ini"))
+            ).get_current_head()
             assert connection.execute(
                 text("SELECT version_num FROM alembic_version")
-            ).scalar_one() == "doc2026112001"
+            ).scalar_one() == expected_head
     finally:
         engine.dispose()
 

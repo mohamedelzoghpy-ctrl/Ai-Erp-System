@@ -4,6 +4,7 @@ import os
 from typing import Generator
 
 from sqlalchemy import create_engine, event, select
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, declarative_base, sessionmaker
 from sqlalchemy.orm import with_loader_criteria
 
@@ -32,7 +33,12 @@ DATABASE_POOL_RECYCLE = _pool_int_setting("DATABASE_POOL_RECYCLE", 3600, 30)
 # صمّام أمان (2026-11-27): أي ترانزاكشن يبقى خاملاً 120 ثانية يُقتل على مستوى قاعدة البيانات —
 # يمنع تسريب الجلسات (انقطاع العميل أثناء الطلب) من استنفاد الـ pool وتجميد الخدمة.
 _PG_SAFETY_OPTIONS = "-c idle_in_transaction_session_timeout=120000"
-_CONNECT_ARGS = {} if DATABASE_URL.startswith("sqlite") else {"options": _PG_SAFETY_OPTIONS}
+_URL_OPTIONS = make_url(DATABASE_URL).query.get("options")
+_CONNECT_ARGS = (
+    {}
+    if DATABASE_URL.startswith("sqlite")
+    else {"options": " ".join(filter(None, (_PG_SAFETY_OPTIONS, _URL_OPTIONS)))}
+)
 
 engine = create_engine(
     DATABASE_URL,
