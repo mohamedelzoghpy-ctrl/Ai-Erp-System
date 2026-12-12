@@ -16,12 +16,13 @@ setup("تسجيل دخول المدير وحفظ الجلسة", async ({ request
   const { access_token } = await res.json();
   expect(access_token).toBeTruthy();
 
+  const fs = await import("node:fs");
+  fs.mkdirSync("e2e/.auth", { recursive: true });
   await request.storageState({ path: "e2e/.auth/admin.json" });
 
   // حقن التوكن في localStorage — الواجهة تقرأه عند الإقلاع (erp_token)
   // storageState لا يدعم localStorage مباشرة قبل فتح صفحة، لذا نكتبه من صفحة فارغة عبر init script في المشاريع الأخرى:
   // (الحل هنا: حفظه في ملف وقراءته في project use.storageState + init script)
-  const fs = await import("node:fs");
   fs.writeFileSync(
     "e2e/.auth/local-token.json",
     JSON.stringify({

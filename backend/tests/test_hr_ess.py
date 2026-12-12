@@ -61,7 +61,7 @@ def test_me_requires_linked_employee_and_links_via_update():
 def test_self_leave_request_and_own_scopes():
     client, engine = _client()
     try:
-        emp = client.post("/hr/employees", json={"full_name": "طالب إجازة ذاتية", "basic_salary": "7000"}).json()
+        emp = client.post("/hr/employees", json={"full_name": "طالب إجازة ذاتية", "basic_salary": "7000", "hire_date": "2000-01-01"}).json()
         client.patch(f"/hr/employees/{emp['id']}", json={"user_id": 1})
 
         lt = client.post("/hr/leave-types", json={"name": "سنوية إس", "days_per_year": "20"}).json()

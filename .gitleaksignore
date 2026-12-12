@@ -1,0 +1,15 @@
+# Verified historical false positives: GitHub secret-variable references and synthetic backend test credentials.
+# Exact fingerprints from the full-history scan; different fingerprints remain actionable.
+41683510c38f89ba683019362fe6eb93f7cbcfb7:.github/workflows/sonar.yml:curl-auth-user:43
+f47a6d207f7fefe674082f899a22c6c1a4315b1f:backend/tests/test_tenancy_coverage.py:generic-api-key:219
+dfbdf2f352d79e3da7d38a0db93489b88cb62b56:backend/tests/test_audit_critical_round2.py:generic-api-key:161
+dfbdf2f352d79e3da7d38a0db93489b88cb62b56:backend/tests/test_audit_critical_round2.py:generic-api-key:163
+f1ceaea1538d80d4bfeb3b741c485fe70e1ac1d9:backend/tests/test_p0_eta_encryption.py:generic-api-key:18
+f1ceaea1538d80d4bfeb3b741c485fe70e1ac1d9:backend/tests/test_p3_depth.py:generic-api-key:81
+f1ceaea1538d80d4bfeb3b741c485fe70e1ac1d9:backend/tests/test_p3_depth.py:generic-api-key:86
+6f3d26b749a6f570042d0650f6db1bf207933cbe:backend/tests/test_company_api.py:generic-api-key:443
+6f3d26b749a6f570042d0650f6db1bf207933cbe:backend/tests/test_company_api.py:generic-api-key:489
+6f3d26b749a6f570042d0650f6db1bf207933cbe:backend/tests/test_company_api.py:generic-api-key:503
+6f3d26b749a6f570042d0650f6db1bf207933cbe:backend/tests/test_company_api.py:generic-api-key:508
+6f3d26b749a6f570042d0650f6db1bf207933cbe:backend/tests/test_company_api.py:generic-api-key:515
+6f3d26b749a6f570042d0650f6db1bf207933cbe:backend/tests/test_company_api.py:generic-api-key:531

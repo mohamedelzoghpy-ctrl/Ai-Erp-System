@@ -6,7 +6,7 @@ test.describe("الجلسة المصادقة", () => {
     await page.goto("/");
     await expect(page.getByRole("heading", { name: /لوحة|Dashboard|نظرة/ })).toBeVisible({ timeout: 10000 });
     // القائمة الجانبية موجودة (مجموعة المستخدمون ظاهرة للمدير)
-    await expect(page.getByText("المستخدمون ▸")).toBeVisible();
+    await expect(page.getByRole("button", { name: "المستخدمون ▸" })).toBeVisible();
   });
 
   test("صفحة الدخول تعرض النموذج عند إنهاء الجلسة", async ({ page, context }) => {
