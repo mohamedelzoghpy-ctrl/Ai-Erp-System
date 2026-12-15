@@ -1,6 +1,6 @@
 -r requirements.txt
 pytest
 httpx2==2.16.0  # Starlette TestClient dependency (CI resolved Starlette 1.10.0)
-ruff>=0.17  # بوابة CI — انظر ruff.toml
+ruff>=0.17.6  # بوابة CI — انظر ruff.toml
 pytest-cov==7.1.0
 mypy==2.4.1  # حملة type: ignore — العدّارة scripts/type_ignore_ratchet.py والخط الأساس mypy-baseline.txt
