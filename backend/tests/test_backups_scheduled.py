@@ -64,7 +64,10 @@ def test_scheduled_json_backup_with_ten_backup_retention(env):
     assert all(r["restorable"] for r in autos)
 
     # تشغيل إضافي يحذف الأقدم ويحافظ على عدد 10
+    sql = tmp_path / "auto-erp_db-20261114-120000.sql.gz"
+    sql.write_bytes(gzip.compress(b"old sql snapshot"))
     r12 = run_scheduled_json_backup()
+    assert sql.exists()
     assert r12["ok"] is True
     rows = ok(client.get("/admin/backups"))
     autos = [r for r in rows if r["type"] == "json_auto"]

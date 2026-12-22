@@ -56,10 +56,9 @@ jobs:
       - run: npm audit --omit=dev --audit-level=high
 
   mobile-deps:
-    name: Mobile — npm audit (report only)
+    name: Mobile — npm audit
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    continue-on-error: true # لا يعطّل البناء حتى ترقية Expo المخطط لها (51 → 54+)
     defaults:
       run:
         working-directory: mobile
@@ -70,8 +69,7 @@ jobs:
           node-version: 20
           cache: npm
           cache-dependency-path: mobile/package-lock.json
-      # تقرير فقط: سلسلة أدوات Expo/RN القديمة تحمل ثغرات بناء معروفة
-      - run: npm audit --omit=dev --audit-level=high || true
+      - run: npm audit --omit=dev --audit-level=high
 
   secrets:
     name: Secrets — gitleaks

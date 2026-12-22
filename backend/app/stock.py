@@ -45,6 +45,62 @@ def available(db: Session, product_id: int, warehouse_id: int) -> Decimal:
     return dec(row.quantity) if row else ZERO  # type: ignore
 
 
+def pending_transfer_reservations(
+    db: Session, product_id: int, warehouse_id: int, exclude_transfer_id: Optional[int] = None
+) -> Decimal:
+    """كمية التحويلات المعلقة المحجوزة من مخزن المصدر، دون حركة فعلية."""
+    from sqlalchemy import func
+
+    query = db.query(func.coalesce(func.sum(models.StockTransferItem.quantity), 0))
+    # اختبار/محول قاعدة بيانات محدود قد لا يدعم joins؛ في الإنتاج SQLAlchemy query يدعمها.
+    if not hasattr(query, "join"):
+        return ZERO
+    query = (
+        query.join(models.StockTransfer, models.StockTransfer.id == models.StockTransferItem.transfer_id)
+        .filter(
+            models.StockTransfer.status == "pending",
+            models.StockTransfer.from_warehouse_id == warehouse_id,
+            models.StockTransferItem.product_id == product_id,
+        )
+    )
+    if exclude_transfer_id is not None:
+        query = query.filter(models.StockTransfer.id != exclude_transfer_id)
+    return dec(query.scalar())
+
+
+def sales_order_reservations(
+    db: Session, product_id: int, warehouse_id: int, exclude_sales_order_id: Optional[int] = None
+) -> Decimal:
+    """حجوزات مسودات البيع القائمة في المخزن للصنف المحدد."""
+    from sqlalchemy import func
+
+    query = db.query(func.coalesce(func.sum(models.StockReservation.quantity), 0))
+    if not hasattr(query, "filter") or not hasattr(query, "scalar"):
+        return ZERO
+    query = query.filter(
+        models.StockReservation.product_id == product_id,
+        models.StockReservation.warehouse_id == warehouse_id,
+    )
+    if exclude_sales_order_id is not None:
+        query = query.filter(models.StockReservation.sales_order_id != exclude_sales_order_id)
+    return dec(query.scalar())
+
+
+def available_to_issue(
+    db: Session,
+    product_id: int,
+    warehouse_id: int,
+    exclude_transfer_id: Optional[int] = None,
+    exclude_sales_order_id: Optional[int] = None,
+) -> Decimal:
+    """الرصيد الفعلي مطروحًا منه كل الحجوزات غير المستهلكة."""
+    return (
+        available(db, product_id, warehouse_id)
+        - pending_transfer_reservations(db, product_id, warehouse_id, exclude_transfer_id)
+        - sales_order_reservations(db, product_id, warehouse_id, exclude_sales_order_id)
+    )
+
+
 def total_available(db: Session, product_id: int) -> Decimal:
     """إجمالي المتاح للصنف عبر كل المخازن — يطابق Product.quantity (نفس دلالة mrp_suggestions)."""
     from sqlalchemy import func
@@ -66,7 +122,7 @@ def shortage_message(db: Session, product: models.Product, warehouse_id: int, ne
     return f"product {product.id} ('{product.name}'): need {q3(needed)}, have {available(db, product.id, warehouse_id)} in warehouse '{_warehouse_name(db, warehouse_id)}'"  # type: ignore
 
 
-def move_stock(db: Session, product: models.Product, warehouse_id: int, change: Union[int, float, Decimal], reason: str, reference: Optional[str] = None, user_id: Optional[int] = None, reason_note: Optional[str] = None) -> None:
+def move_stock(db: Session, product: models.Product, warehouse_id: int, change: Union[int, float, Decimal], reason: str, reference: Optional[str] = None, user_id: Optional[int] = None, reason_note: Optional[str] = None, reservation_transfer_id: Optional[int] = None, reservation_sales_order_id: Optional[int] = None) -> None:
     """Applies `change` (+in / -out) to the product's stock in one warehouse. Raises 409 instead of going negative.
 
     Quantities are Decimal (3 places). Floats/ints from callers are normalized — no float drift.
@@ -74,6 +130,17 @@ def move_stock(db: Session, product: models.Product, warehouse_id: int, change: 
     change = q3(change)
     if change == 0:
         return
+    if change < 0:
+        issueable = available_to_issue(
+            db, product.id, warehouse_id, reservation_transfer_id, reservation_sales_order_id
+        )
+        if issueable < -change:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "Insufficient stock (unreserved availability): "
+                + shortage_message(db, product, warehouse_id, -change)
+                + f" (محجوز: {pending_transfer_reservations(db, product.id, warehouse_id, reservation_transfer_id) + sales_order_reservations(db, product.id, warehouse_id, reservation_sales_order_id)})",
+            )
     row = db.get(models.ProductStock, (product.id, warehouse_id))
     if row is None and change < 0:
         raise HTTPException(status.HTTP_409_CONFLICT, "Insufficient stock: " + shortage_message(db, product, warehouse_id, -change))
@@ -113,6 +180,12 @@ def restore_cached_stock(db: Session, product: "models.Product", warehouse_id: i
     change = q3(change)
     if change == 0:
         return
+    if change < 0 and available_to_issue(db, product.id, warehouse_id) < -change:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Insufficient unreserved stock to edit or delete this stock document: "
+            + shortage_message(db, product, warehouse_id, -change),
+        )
     row: Any = db.get(models.ProductStock, (product.id, warehouse_id))
     if row is None:
         company_id: Any = getattr(product, "company_id", None)

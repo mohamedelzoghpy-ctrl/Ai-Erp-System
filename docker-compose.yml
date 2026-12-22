@@ -41,16 +41,18 @@ services:
             ts=$$(date +%Y%m%d-%H%M%S)
             tmp="/backups/.tmp-$$ts.sql"
             out="/backups/auto-erp_db-$$ts.sql.gz"
-            if pg_dump -h db -U erp -d erp_db > "$$tmp" && [ -s "$$tmp" ]; then
-              gzip -c "$$tmp" > "$$out" && rm -f "$$tmp"
+            if pg_dump -h db -U erp -d erp_db > "$$tmp" && [ -s "$$tmp" ] &&
+               gzip -c "$$tmp" > "$$tmp.gz" && gzip -t "$$tmp.gz" &&
+               mv "$$tmp.gz" "$$out"; then
+              rm -f "$$tmp"
               echo "[$$(date)] backup OK: $$out"
               last_run=$$now
-              # الاحتفاظ بأحدث 10 نسخ تلقائية (SQL وJSON) دون حذف النسخ اليدوية.
-              ls -1t /backups/auto-*.sql.gz /backups/auto-*.json.gz 2>/dev/null | tail -n +11 | xargs -r rm -f
+              # الاحتفاظ بأحدث 10 نسخ تلقائية (SQL) دون حذف النسخ اليدوية.
+              ls -1t /backups/auto-erp_db-*.sql.gz 2>/dev/null | tail -n +11 | xargs -r rm -f
             else
-              rm -f "$$tmp"
+              rm -f "$$tmp" "$$tmp.gz"
               echo "[$$(date)] backup FAILED — retry in 10 min"
-              last_run=$$((now - 3000))
+              last_run=$$((now - 6600))
             fi
           fi
           sleep 60

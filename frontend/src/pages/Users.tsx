@@ -238,7 +238,7 @@ export default function Users() {
       </PageHeader>
 
       <div className="toolbar page-actions" style={{ marginBottom: 14 }}>
-        <input placeholder="ابحث بالاسم أو اسم المستخدم…" value={search} onChange={(e) => setSearch(e.target.value)} style={{ minWidth: 320 }} />
+        <input placeholder="ابحث بالاسم أو اسم المستخدم…" value={search} onChange={(e) => setSearch(e.target.value)} style={{ minWidth: "min(320px, 100%)" }} />
         <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)} aria-label={t("الحالة")}>
           <option value="active">{t("النشطون فقط")}</option>
           <option value="inactive">{t("الموقوفون فقط")}</option>

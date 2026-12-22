@@ -29,7 +29,8 @@ export interface Product {
   supplier_id: number | null;
   image_url?: string | null; // صورة من رابط إنترنت
   image_uploaded?: boolean; // صورة مرفوعة من الجهاز تُستخدم عبر /products/{id}/image
-  warehouse_quantity?: number; // in one warehouse, when asked with stock_warehouse_id
+  warehouse_quantity?: number; // on-hand in one warehouse, when asked with stock_warehouse_id
+  warehouse_available_to_issue?: number; // on-hand less pending transfer reservations
   warehouse_min_level?: number | null;
   warehouse_max_level?: number | null; // حد أقصى (min-max) يقود اقتراحات الشراء
   // حسابات التوفر (مع with_availability=true أو بطاقة الصنف)
@@ -155,7 +156,7 @@ export interface StockTransfer {
   approved_at: string | null;
   rejection_reason: string | null;
   created_at: string;
-  items: { product_id: number; sku: string | null; product_name: string | null; quantity: number; received_quantity?: number }[];
+  items: { product_id: number; sku: string | null; product_name: string | null; quantity: number; received_quantity?: number; rejected_quantity?: number }[];
 }
 
 export interface StocktakeLine {

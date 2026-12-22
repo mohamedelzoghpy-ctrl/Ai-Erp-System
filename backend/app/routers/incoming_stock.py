@@ -194,8 +194,8 @@ def update_incoming_stock(
     for line in old_lines:
         product = old_products[line.id]
         qty = stock.q3(line.change)
-        if stock.available(db, product.id, line.warehouse_id) < qty:
-            raise HTTPException(status.HTTP_409_CONFLICT, "لا يمكن تعديل الإذن لأن جزءًا من كميته لم يعد متاحًا في المخزن")
+        if stock.available_to_issue(db, product.id, line.warehouse_id) < qty:
+            raise HTTPException(status.HTTP_409_CONFLICT, "لا يمكن تعديل الإذن لأن جزءًا من كميته محجوز أو لم يعد متاحًا في المخزن")
         stock.move_stock(db, product, line.warehouse_id, -qty, "incoming_stock_edit", f"{reference}-EDIT", user.id, note)
         db.delete(line)
     new_value = Decimal("0")
@@ -242,8 +242,8 @@ def delete_incoming_stock(
     for movement in movements:
         product = products[movement.id]
         quantity = stock.q3(movement.change)
-        if stock.available(db, product.id, movement.warehouse_id) < quantity:
-            raise HTTPException(status.HTTP_409_CONFLICT, "لا يمكن حذف الإذن لأن جزءًا من كميته لم يعد متاحًا في المخزن")
+        if stock.available_to_issue(db, product.id, movement.warehouse_id) < quantity:
+            raise HTTPException(status.HTTP_409_CONFLICT, "لا يمكن حذف الإذن لأن جزءًا من كميته محجوز أو لم يعد متاحًا في المخزن")
     lots = db.query(models.StockLot).filter(models.StockLot.company_id == company_id, models.StockLot.reference == reference).all()
     if any(lot.qc_status != "pending" for lot in lots):
         raise HTTPException(status.HTTP_409_CONFLICT, "لا يمكن حذف إذن بعد اعتماد فحص الجودة")

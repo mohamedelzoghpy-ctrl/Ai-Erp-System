@@ -275,6 +275,7 @@ class ProductOut(ProductBase, ORMModel):
     id: int
     quantity: float  # total over all warehouses
     warehouse_quantity: Optional[float] = None  # only when the list was asked for one warehouse (?stock_warehouse_id=)
+    warehouse_available_to_issue: Optional[float] = None  # مخزون المخزن ناقص حجوزات التحويل المعلقة
     image_uploaded: bool = False
     created_at: datetime
     # حسابات التوفر (م3): متاح للبيع = الرصيد − الحجوزات الصريحة · بانتظار التسليم = المؤكدة غير المسلّمة

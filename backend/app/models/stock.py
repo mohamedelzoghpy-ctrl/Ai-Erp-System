@@ -205,14 +205,18 @@ class StockTransfer(TenantOwned, Base):
 
 class StockTransferItem(TenantOwned, Base):
     __tablename__ = "stock_transfer_items"
-    __table_args__ = (CheckConstraint("quantity > 0", name="ck_transfer_item_quantity"),)
+    __table_args__ = (
+        CheckConstraint("quantity > 0", name="ck_transfer_item_quantity"),
+        CheckConstraint("received_quantity + rejected_quantity <= quantity", name="ck_transfer_item_resolved_quantity"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     transfer_id = Column(Integer, ForeignKey("stock_transfers.id", ondelete="CASCADE"), nullable=False, index=True)
     product_id = Column(Integer, ForeignKey("products.id"), nullable=False, index=True)
     quantity = Column(Numeric(12, 3), nullable=False)
-    # ما وصل مخزن الهدف فعلًا (استلام جزئي متعدد) — الباقي عابر
+    # ما وصل مخزن الهدف فعلًا (استلام جزئي متعدد) وما رُفض وأُعيد للمصدر
     received_quantity = Column(Numeric(12, 3), nullable=False, default=0, server_default="0")
+    rejected_quantity = Column(Numeric(12, 3), nullable=False, default=0, server_default="0")
 
     transfer = relationship("StockTransfer", back_populates="items")
     product = relationship("Product")

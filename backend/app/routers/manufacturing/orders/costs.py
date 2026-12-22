@@ -143,8 +143,8 @@ def add_production_cost(
 ):
     """إضافة أجور تشغيل أو أعباء غير مباشرة على أمر التصنيع: مدين WIP / دائن حساب الاستحقاق."""
     po = _locked_po_or_404(db, order_id)
-    if po.status not in ("draft", "in_progress"):
-        raise HTTPException(status.HTTP_409_CONFLICT, "إضافة التكاليف متاحة للأوامر في المسودة أو قيد التنفيذ فقط")
+    if po.status in ("completed", "closed", "cancelled"):
+        raise HTTPException(status.HTTP_409_CONFLICT, "لا يمكن إضافة تكاليف لأمر مكتمل أو مغلق")
 
     company_id = db.info["company_id"]
     wip_acc, _inv, _scrap, _var = _mfg_accounts(db, company_id)  # خرائط الشركة — لا ثوابت
@@ -202,8 +202,8 @@ def delete_production_cost(
     cost = db.get(models.ProductionCost, cost_id)
     if cost is None or cost.order_id != po.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Cost {cost_id} not found")
-    if po.status not in ("draft", "in_progress"):
-        raise HTTPException(status.HTTP_409_CONFLICT, "حذف التكاليف متاح للأوامر في المسودة أو قيد التنفيذ فقط")
+    if po.status in ("completed", "closed", "cancelled"):
+        raise HTTPException(status.HTTP_409_CONFLICT, "لا يمكن حذف تكاليف لأمر مكتمل أو مغلق")
 
     company_id = db.info["company_id"]
     wip_acc, _inv, _scrap, _var = _mfg_accounts(db, company_id)  # خرائط الشركة — لا ثوابت

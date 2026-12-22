@@ -115,7 +115,7 @@ function ExecTab() {
         </Alert>
       )}
 
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(340px,1fr))", gap: 12, margin: "12px 0" }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(min(340px, 100%),1fr))", gap: 12, margin: "12px 0" }}>
         <MiniTable title={t("أعلى 5 عملاء هذا الشهر")} headers={[t("العميل"), t("الأوامر"), t("الإجمالي")]}
           rows={d.top_customers.map((c) => [c.name, num(c.orders), money(c.total)])} />
         <MiniTable title={t("أعلى 5 أصناف هذا الشهر")} headers={[t("الكود"), t("الصنف"), t("الكمية"), t("الإيراد")]}

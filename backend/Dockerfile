@@ -16,11 +16,11 @@ COPY alembic ./alembic
 COPY app ./app
 
 # Run as an unprivileged user.
-RUN useradd --create-home --uid 10001 appuser && chown -R appuser /srv
+RUN useradd --create-home --uid 10001 appuser && mkdir -p /srv/backups && chown -R appuser /srv
 USER appuser
 
 # The container applies Alembic migrations, so the app must not also auto-create tables.
-ENV AUTO_CREATE_TABLES=false
+ENV AUTO_CREATE_TABLES=false BACKUP_DIR=/srv/backups
 EXPOSE 8000
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \

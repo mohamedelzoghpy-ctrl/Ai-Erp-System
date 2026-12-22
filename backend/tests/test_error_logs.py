@@ -247,3 +247,10 @@ def test_remediation_catalog_lists_safe_actions_only(api):
     keys = {c["key"] for c in cat}
     assert keys <= {"reseed_permissions", "dispose_db_pool", "ensure_fiscal_year", "purge_old_errors"}
     assert all(c["label"] and c["description"] for c in cat)
+
+
+def test_model_discovery_only_skips_unmatched_get(api):
+    assert api.get("/v1/models").status_code == 404
+    assert not _logs(api, status_code=404)
+    assert api.post("/v1/models").status_code == 404
+    assert len(_logs(api, status_code=404)) == 1

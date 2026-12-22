@@ -12,6 +12,8 @@ export default function Layout() {
   const { user, logout, isPlatformAdmin, can } = useAuth();
   const { t, lang, setLang } = useI18n();
   const navigate = useNavigate();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuButton = useRef<HTMLButtonElement>(null);
   const companies = useFetch(() => (isPlatformAdmin ? api.get<Company[]>("/platform/companies") : api.get<Company[]>("/auth/companies")), "my-companies");
   const pending = useFetch(() => (can("inventory.transfer.view") ? api.get<{ count: number }>("/stock-transfers/pending-count") : Promise.resolve({ count: 0 })), "pending-transfers");
   const link = ({ isActive }: { isActive: boolean }) => (isActive ? "active" : undefined);
@@ -214,12 +216,9 @@ export default function Layout() {
   // الافتراضي ظاهر كما كان — القائمة المحفوظة من /auth/me (hidden_nav_sections)
   // تُلغي ظهور المجموعة بأكملها من القائمة ومن لوحة البحث السريع معًا.
   const hiddenNavKeys: string[] = user?.hidden_nav_sections ?? [];
-  const visibleNavSections = useMemo(
-    () => navSections.filter((sec) => !hiddenNavKeys.includes(sec.key)),
-    // navSections تُبنى من الصلاحيات — إعادة الحساب مع تغيّرها مقصود
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [navSections, hiddenNavKeys.join(",")],
-  );
+  // navSections يُعاد بناؤها كل رسم من الصلاحيات، فاستخدام useMemo هنا بلا فائدة
+  // وكان يفرض اعتمادًا محسوبًا (join) يخالف react-hooks/use-memo. الفلترة رخيصة.
+  const visibleNavSections = navSections.filter((sec) => !hiddenNavKeys.includes(sec.key));
 
   // ==== عناصر لوحة البحث السريع: كل الشاشات المسموح بها لصلاحيات المستخدم ====
   const paletteItems = useMemo(
@@ -258,7 +257,24 @@ export default function Layout() {
           <div className="welcome-sub">{t("welcome.title")} — {t("welcome.sub")}</div>
         </div>
       )}
-      <aside className="sidebar">
+      <button type="button" className="mobile-menu" ref={menuButton}
+        aria-expanded={menuOpen} aria-controls="main-sidebar"
+        onKeyDown={event => { if (event.key === "Escape") setMenuOpen(false); }}
+        onClick={() => setMenuOpen(value => !value)}>
+        <span aria-hidden="true">{menuOpen ? "×" : "☰"}</span>
+        {lang === "ar" ? (menuOpen ? "إغلاق القائمة" : "القائمة") : (menuOpen ? "Close menu" : "Menu")}
+        <b dir="ltr">MOZAD</b>
+      </button>
+      <aside id="main-sidebar" className="sidebar" data-open={menuOpen}
+        onKeyDown={event => {
+          if (event.key === "Escape" && menuOpen) {
+            setMenuOpen(false);
+            menuButton.current?.focus();
+          }
+        }}
+        onClick={event => {
+          if ((event.target as Element).closest("a, .nav-company-admin")) setMenuOpen(false);
+        }}>
         <div className="brand">
           <div className="brand-mark" aria-hidden="true">MZ</div>
           <div className="brand-text">

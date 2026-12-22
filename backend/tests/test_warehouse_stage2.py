@@ -282,13 +282,8 @@ def test_qc_gate_off_receipts_pass_even_for_sensitive_products(api, monkeypatch)
 # ================================================== 3) التحويلات بمرحلة النقل
 
 def seed_stock(c, sku, warehouse_id, qty, cost="5"):
-    """مخزون مبدئي بقيد محاسبي (استلام شراء فوري) — قاعدة المطابقة تتطلب دفاتر مسندة."""
-    p = make_product(c, sku, 0, warehouse_id)
-    sup = ok(c.post("/suppliers", json={"name": f"Supplier {sku}"}), 201)
-    ok(c.post("/purchase-orders", json={
-        "supplier_id": sup["id"], "warehouse_id": warehouse_id,
-        "items": [{"product_id": p["id"], "quantity": qty, "unit_cost": cost}],
-    }), 201)
+    """Opening stock with a journal entry; transfer tests use untracked inventory."""
+    p = make_product(c, sku, qty, warehouse_id, cost_price=cost)
     assert_books_match(c)
     return p
 
@@ -322,6 +317,90 @@ def test_transfer_in_transit_partial_receive_completes(api):
     assert t["status"] == "completed"
     assert by_wh(c, p["id"]) == {w1["id"]: 4, w2["id"]: 6} and transit_wh(c)
     assert_books_match(c)  # 1103 صفّر
+
+
+def test_transfers_reject_unsupported_tracking_and_sale_valuation(api):
+    c = api
+    w1, w2 = make_warehouses(c)
+    serial_product = make_product(c, "TR-SERIAL", 4, w1["id"], serial_tracking=True)
+    response = c.post("/stock-transfers", json={
+        "from_warehouse_id": w1["id"], "to_warehouse_id": w2["id"],
+        "items": [{"product_id": serial_product["id"], "quantity": 1}],
+    })
+    assert response.status_code == 409, response.text
+
+    regular = make_product(c, "TR-VALUE", 4, w1["id"])
+    response = c.post("/stock-transfers", json={
+        "from_warehouse_id": w1["id"], "to_warehouse_id": w2["id"], "valuation": "sale",
+        "items": [{"product_id": regular["id"], "quantity": 1}],
+    })
+    assert response.status_code == 422, response.text
+
+
+def test_pending_transfer_reserves_source_and_partial_rejection_returns_stock(api):
+    c = api
+    w1, w2 = make_warehouses(c)
+    p = seed_stock(c, "TR-REJECT", w1["id"], 10)
+    transfer = ok(c.post("/stock-transfers", json={
+        "from_warehouse_id": w1["id"], "to_warehouse_id": w2["id"],
+        "items": [{"product_id": p["id"], "quantity": 6}],
+    }), 201)
+
+    # الحجز لا يغير الرصيد الفعلي، لكنه يمنع الصرف من الكمية المحجوزة.
+    assert by_wh(c, p["id"]) == {w1["id"]: 10}
+    product = next(x for x in ok(c.get(f"/products?stock_warehouse_id={w1['id']}")) if x["id"] == p["id"])
+    assert product["warehouse_quantity"] == 10
+    assert product["warehouse_available_to_issue"] == 4
+    card = ok(c.get(f"/products/{p['id']}"))
+    assert card["reserved"] == 6 and card["available_to_promise"] == 4
+    reason = ok(c.post("/products/adjustment-reasons", json={"name": "صرف اختبار حجز التحويل"}), 201)
+    denied = c.post(f"/products/{p['id']}/adjust-stock", json={
+        "change": -5, "reason_id": reason["id"], "warehouse_id": w1["id"],
+    })
+    assert denied.status_code == 409, denied.text
+    assert by_wh(c, p["id"]) == {w1["id"]: 10}
+
+    transfer = ok(c.post(f"/stock-transfers/{transfer['id']}/approve"))
+    transit = transit_wh(c)
+    transfer = ok(c.post(f"/stock-transfers/{transfer['id']}/receive", json={
+        "items": [{"product_id": p["id"], "quantity": 3, "rejected_quantity": 2}],
+    }))
+    assert transfer["status"] == "in_transit"
+    assert transfer["items"][0]["received_quantity"] == 3
+    assert transfer["items"][0]["rejected_quantity"] == 2
+    assert by_wh(c, p["id"]) == {w1["id"]: 6, transit: 1, w2["id"]: 3}
+    assert_books_match(c)
+
+    # المتبقي غير المحسوم فقط يُستلم لاحقًا؛ الإكمال يرفع الكمية للوجهة.
+    transfer = ok(c.post(f"/stock-transfers/{transfer['id']}/receive"))
+    assert transfer["status"] == "completed"
+    assert by_wh(c, p["id"]) == {w1["id"]: 6, w2["id"]: 4}
+    assert_books_match(c)
+
+    # رفض تحويل كامل يعيده تلقائيًا إلى المصدر دون زيادة الوجهة.
+    rejected_transfer = ok(c.post("/stock-transfers", json={
+        "from_warehouse_id": w1["id"], "to_warehouse_id": w2["id"],
+        "items": [{"product_id": p["id"], "quantity": 2}],
+    }), 201)
+    rejected_transfer = ok(c.post(f"/stock-transfers/{rejected_transfer['id']}/approve"))
+    rejected_transfer = ok(c.post(f"/stock-transfers/{rejected_transfer['id']}/receive", json={
+        "items": [{"product_id": p["id"], "quantity": 0, "rejected_quantity": 2}],
+    }))
+    assert rejected_transfer["status"] == "completed"
+    assert by_wh(c, p["id"]) == {w1["id"]: 6, w2["id"]: 4}
+    assert_books_match(c)
+
+    # تعديل تحويل مكتمل ذي رفض جزئي يعكس المقبول فقط؛ لا يكرر الكمية المرتجعة.
+    edited = ok(c.put(f"/stock-transfers/{transfer['id']}/edit", json={
+        "from_warehouse_id": w1["id"], "to_warehouse_id": w2["id"],
+        "items": [{"product_id": p["id"], "quantity": 2}], "notes": "تعديل بعد رفض جزئي",
+    }))
+    assert edited["status"] == "completed"
+    assert edited["items"][0]["quantity"] == 4
+    assert edited["items"][0]["received_quantity"] == 2
+    assert edited["items"][0]["rejected_quantity"] == 2
+    assert by_wh(c, p["id"]) == {w1["id"]: 8, w2["id"]: 2}
+    assert_books_match(c)
 
 
 def test_transfer_cancel_returns_remaining_to_source(api):
@@ -484,4 +563,23 @@ def test_transit_warehouse_is_not_transferable_and_delete_in_transit(api):
     # حذف تحويل عابر (بلا استلام): عودة كل الكمية للمصدر
     ok(c.delete(f"/stock-transfers/{t['id']}"), 204)
     assert by_wh(c, p["id"]) == {w1["id"]: 10}
+    assert_books_match(c)
+
+
+def test_fractional_transfer_rejection_survives_edit(api):
+    c = api
+    src, dst = make_warehouses(c)
+    p = seed_stock(c, "TR-FRAC", src["id"], 10)
+    line = {"product_id": p["id"], "quantity": 1.125}
+    data = {"from_warehouse_id": src["id"], "to_warehouse_id": dst["id"], "items": [line]}
+    tr = ok(c.post("/stock-transfers", json=data), 201)
+    url = f"/stock-transfers/{tr['id']}"
+    ok(c.post(url + "/approve"))
+    line.update(quantity=0.875, rejected_quantity=0.25)
+    ok(c.post(url + "/receive", json={"items": [line]}))
+    line.pop("rejected_quantity")
+    for _ in range(2):
+        result = ok(c.put(url + "/edit", json=data))
+        item = result["items"][0]
+        assert (item["quantity"], item["received_quantity"], item["rejected_quantity"]) == (1.125, 0.875, 0.25)
     assert_books_match(c)

@@ -158,21 +158,12 @@ _MAX_AUTO_BACKUPS = 10
 
 
 def run_scheduled_json_backup() -> dict:
-    """نسخة JSON تلقائية واحدة + تنظيف الاحتفاظ لأحدث 10 نسخ تلقائية إجمالًا
-    (JSON وSQL)، من دون لمس النسخ اليدوية backup-*)."""
+    """نسخة JSON تلقائية واحدة + تنظيف الاحتفاظ لأحدث 10 نسخ JSON تلقائية، من دون لمس النسخ اليدوية backup-*)."""
     from ..database import SessionLocal
     db = SessionLocal()
     try:
         name, size, tables = _write_json_backup(db, "auto-json")
         removed = 0
-        auto_paths = list(_backup_dir().glob("auto-json-*.json.gz"))
-        auto_paths += list(_backup_dir().glob("auto-erp_db-*.sql.gz"))
-        for old_path in sorted(auto_paths, key=lambda p: p.stat().st_mtime, reverse=True)[_MAX_AUTO_BACKUPS:]:
-            try:
-                old_path.unlink()
-                removed += 1
-            except OSError:
-                pass
         db.commit()
         # تحقق فوري من سلامة ما كُتب — النسخة التالفة تُحذف إن كانت هي الأحدث
         validation = _validate_file(_backup_dir() / name, "json_auto")
@@ -183,6 +174,13 @@ def run_scheduled_json_backup() -> dict:
             except OSError:
                 pass
             return {"ok": False, "error": f"النسخة تالفة: {validation.get('detail')}", "removed": removed}
+        auto_paths = list(_backup_dir().glob("auto-json-*.json.gz"))
+        for old_path in sorted(auto_paths, key=lambda p: p.stat().st_mtime, reverse=True)[_MAX_AUTO_BACKUPS:]:
+            try:
+                old_path.unlink()
+                removed += 1
+            except OSError:
+                pass
         # بلا سجل تدقيق: المهمة نظامية بلا مستخدم/شركة — الطباعة ووجود الملف هما الأثر
         return {"ok": True, "name": name, "size": size, "tables": tables, "removed": removed, "validation": validation}
     except Exception as exc:

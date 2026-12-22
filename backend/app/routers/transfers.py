@@ -115,12 +115,49 @@ def _booked_value(transfer: models.StockTransfer) -> Decimal:
     return stock.dec(transfer.booked_value)
 
 
+def _format_quantity(value) -> str:
+    return f"{stock.dec(value):,.3f}".rstrip("0").rstrip(".")
+
+
+def _accepted_quantity(transfer: models.StockTransfer, item: models.StockTransferItem) -> Decimal:
+    """يدعم التحويلات المكتملة القديمة التي لم تكن تحفظ received_quantity."""
+    received = stock.dec(item.received_quantity)
+    rejected = stock.dec(item.rejected_quantity)
+    if transfer.status == "completed" and received == 0 and rejected == 0:
+        return stock.dec(item.quantity)
+    return received
+
+
 def _value_share(transfer: models.StockTransfer, qty: Decimal) -> Decimal:
     """حصة كمية من القيمة الدفترية المحجوزة (يوازن حساب 1103 حتى يصفّر عند الاكتمال)."""
     total = sum((stock.dec(i.quantity) for i in transfer.items), Decimal("0"))
     if total <= 0 or _booked_value(transfer) <= 0:
         return Decimal("0")
     return (_booked_value(transfer) * qty / total).quantize(Decimal("0.01"))
+
+
+def _ensure_transferable(db: Session, product: Optional[models.Product], warehouse_id: int) -> None:
+    """لا تنقل أصنافًا متتبعة حتى يدعم التحويل حركة اللوط/الرقم التسلسلي نفسه."""
+    if product is None:
+        raise HTTPException(422, "Product does not exist")
+    if product.serial_tracking:
+        raise HTTPException(409, f"لا يمكن تحويل الصنف «{product.name}»: تتبعه التسلسلي غير مدعوم في التحويلات بعد")
+    tracked_lot = db.query(models.StockLot.id).filter(
+        models.StockLot.company_id == db.info["company_id"],
+        models.StockLot.product_id == product.id,
+        models.StockLot.warehouse_id == warehouse_id,
+        models.StockLot.qty_remaining > 0,
+    ).first()
+    if tracked_lot:
+        raise HTTPException(409, f"لا يمكن تحويل الصنف «{product.name}»: رصيد اللوطات في المخزن المصدر يتطلب نقلًا متتبعًا")
+    tracked_serial = db.query(models.ProductSerial.id).filter(
+        models.ProductSerial.company_id == db.info["company_id"],
+        models.ProductSerial.product_id == product.id,
+        models.ProductSerial.warehouse_id == warehouse_id,
+        models.ProductSerial.status == "in_stock",
+    ).first()
+    if tracked_serial:
+        raise HTTPException(409, f"لا يمكن تحويل الصنف «{product.name}»: أرقام تسلسلية متاحة في المخزن المصدر")
 
 
 @router.post("", response_model=schemas.TransferOut, status_code=status.HTTP_201_CREATED)
@@ -135,6 +172,8 @@ def create_transfer(payload: schemas.TransferCreate, db: Session = Depends(get_d
             raise HTTPException(422, f"Warehouse '{w.name}' is inactive")
         if w.is_transit:  # type: ignore
             raise HTTPException(422, f"المخزن العابر '{w.name}' ليس مصدرًا أو هدفًا للتحويلات")
+    if payload.valuation not in (None, "cost"):
+        raise HTTPException(422, "تقييم التحويل محاسبيًا بالتكلفة الدفترية فقط")
     wanted: dict = {}
     for it in payload.items:  # duplicate lines are merged so they are validated together
         wanted[it.product_id] = wanted.get(it.product_id, 0) + it.quantity
@@ -153,11 +192,12 @@ def create_transfer(payload: schemas.TransferCreate, db: Session = Depends(get_d
         if p is None:
             db.rollback()
             raise HTTPException(422, f"Product {pid} does not exist")
+        _ensure_transferable(db, p, payload.from_warehouse_id)
         products[pid] = p
     shortages = [
         stock.shortage_message(db, products[pid], payload.from_warehouse_id, qty)
         for pid, qty in wanted.items()
-        if stock.available(db, pid, payload.from_warehouse_id) < qty
+        if stock.available_to_issue(db, pid, payload.from_warehouse_id) < qty
     ]
     if shortages:
         db.rollback()
@@ -220,8 +260,11 @@ def approve_transfer(transfer_id: int, payload: Optional[schemas.TransferCreate]
     t = _get_locked(db, transfer_id)
     if t.status != "pending":  # type: ignore
         raise HTTPException(409, f"Transfer is already {t.status}")
+    t.valuation = "cost"  # legacy.sale لا يعكس تقييمًا محاسبيًا صحيحًا
     # optional modification of items/warehouses/notes
     if payload is not None:
+        if payload.valuation not in (None, "cost"):
+            raise HTTPException(422, "تقييم التحويل محاسبيًا بالتكلفة الدفترية فقط")
         if payload.from_warehouse_id != t.from_warehouse_id or payload.to_warehouse_id != t.to_warehouse_id:
             t.from_warehouse_id = payload.from_warehouse_id  # type: ignore
             t.to_warehouse_id = payload.to_warehouse_id  # type: ignore
@@ -248,11 +291,12 @@ def approve_transfer(transfer_id: int, payload: Optional[schemas.TransferCreate]
         p = db.query(models.Product).filter(models.Product.id == pid).with_for_update().one_or_none()
         if p is None:
             raise HTTPException(422, f"Product {pid} does not exist")
+        _ensure_transferable(db, p, t.from_warehouse_id)
         products[pid] = p
     shortages = [
         stock.shortage_message(db, products[pid], t.from_warehouse_id, qty)  # type: ignore
         for pid, qty in merged.items()
-        if stock.available(db, pid, t.from_warehouse_id) < qty  # type: ignore
+        if stock.available_to_issue(db, pid, t.from_warehouse_id, exclude_transfer_id=t.id) < qty  # type: ignore
     ]
     if shortages:
         raise HTTPException(status.HTTP_409_CONFLICT, "Insufficient stock: " + "; ".join(shortages))
@@ -272,7 +316,7 @@ def approve_transfer(transfer_id: int, payload: Optional[schemas.TransferCreate]
     booked = Decimal("0")
     for pid, qty in merged.items():
         booked += (stock.dec(products[pid].cost_price) * qty).quantize(Decimal("0.01"))
-        stock.move_stock(db, products[pid], t.from_warehouse_id, -qty, "transfer_out", ref, user_id=user.id)  # type: ignore
+        stock.move_stock(db, products[pid], t.from_warehouse_id, -qty, "transfer_out", ref, user_id=user.id, reservation_transfer_id=t.id)  # type: ignore
         stock.move_stock(db, products[pid], transit.id, qty, "transfer_in_transit", ref, user_id=user.id)  # type: ignore
     t.booked_value = booked  # type: ignore
     if booked > 0:
@@ -333,43 +377,65 @@ def receive_transfer(
     for it in t.items:
         items_by_pid.setdefault(it.product_id, []).append(it)
     wanted: dict = {}
+    rejected: dict = {}
     if payload is not None and payload.items:
         for ln in payload.items:
             wanted[ln.product_id] = wanted.get(ln.product_id, Decimal("0")) + stock.dec(ln.quantity)
+            rejected[ln.product_id] = rejected.get(ln.product_id, Decimal("0")) + stock.dec(ln.rejected_quantity)
     else:
         for it in t.items:
-            wanted[it.product_id] = wanted.get(it.product_id, Decimal("0")) + (stock.dec(it.quantity) - stock.dec(it.received_quantity))
+            wanted[it.product_id] = wanted.get(it.product_id, Decimal("0")) + (
+                stock.dec(it.quantity) - stock.dec(it.received_quantity) - stock.dec(it.rejected_quantity)
+            )
     wanted = {pid: q for pid, q in wanted.items() if q > 0}
-    if not wanted:
+    rejected = {pid: q for pid, q in rejected.items() if q > 0}
+    resolved = {pid: wanted.get(pid, Decimal("0")) + rejected.get(pid, Decimal("0")) for pid in set(wanted) | set(rejected)}
+    if not resolved:
         raise HTTPException(409, "لا كمية متبقية للاستلام")
     products: dict = {}
-    for pid in sorted(wanted):
+    for pid in sorted(resolved):
         lines = items_by_pid.get(pid)
         if not lines:
             raise HTTPException(422, f"الصنف {pid} ليس في التحويل")
-        remaining = sum((stock.dec(i.quantity) - stock.dec(i.received_quantity) for i in lines), Decimal("0"))
-        if wanted[pid] > remaining:
+        remaining = sum((stock.dec(i.quantity) - stock.dec(i.received_quantity) - stock.dec(i.rejected_quantity) for i in lines), Decimal("0"))
+        if resolved.get(pid, Decimal("0")) > remaining:
             raise HTTPException(409, f"الصنف {pid}: المتبقي في الطريق {remaining} فقط")
         products[pid] = _locked_product(db, pid)
         transit_qty = stock.available(db, pid, transit.id)
-        if transit_qty < wanted[pid]:
+        if transit_qty < resolved[pid]:
             raise HTTPException(status.HTTP_409_CONFLICT, "Insufficient stock: " + stock.shortage_message(db, products[pid], transit.id, wanted[pid]))
     ref = f"TR-{t.id}"
     for pid, qty in wanted.items():
         stock.move_stock(db, products[pid], transit.id, -qty, "transfer_receipt", ref, user_id=user.id)
         stock.move_stock(db, products[pid], t.to_warehouse_id, qty, "transfer_in", ref, user_id=user.id)  # type: ignore
-    # توزيع المُستلم على البنود بالترتيب
-    left = dict(wanted)
-    for it in t.items:
-        qty = left.get(it.product_id, Decimal("0"))
-        if qty <= 0:
-            continue
-        take = min(qty, stock.dec(it.quantity) - stock.dec(it.received_quantity))
-        if take > 0:
-            it.received_quantity = stock.dec(it.received_quantity) + take  # type: ignore
-            left[it.product_id] = qty - take
+    for pid, qty in rejected.items():
+        stock.move_stock(db, products[pid], transit.id, -qty, "transfer_rejected", ref, user_id=user.id)
+        stock.move_stock(db, products[pid], t.from_warehouse_id, qty, "transfer_rejected", ref, user_id=user.id)  # type: ignore
+    # توزيع المقبول والمرفوض على البنود بالترتيب — المستند يحتفظ بالكمية المحسومة
+    for pid, qty in wanted.items():
+        left = qty
+        for it in items_by_pid[pid]:
+            remaining = stock.dec(it.quantity) - stock.dec(it.received_quantity) - stock.dec(it.rejected_quantity)
+            take = min(left, remaining)
+            if take > 0:
+                it.received_quantity = stock.dec(it.received_quantity) + take  # type: ignore
+                left -= take
+            if left <= 0:
+                break
+    for pid, qty in rejected.items():
+        left = qty
+        for it in items_by_pid[pid]:
+            remaining = stock.dec(it.quantity) - stock.dec(it.received_quantity) - stock.dec(it.rejected_quantity)
+            take = min(left, remaining)
+            if take > 0:
+                setattr(it, "rejected_quantity", stock.dec(it.rejected_quantity) + take)
+                left -= take
+            if left <= 0:
+                break
+    resolved_total = sum(resolved.values())
     received_total = sum(wanted.values())
-    value = _value_share(t, received_total)
+    rejected_total = sum(rejected.values())
+    value = _value_share(t, resolved_total)
     if value > 0:
         from ..accounting import AccountingEngine
         transit_acc = _in_transit_account(db)
@@ -384,16 +450,19 @@ def receive_transfer(
             db=db,
             company_id=db.info["company_id"],
             user_id=user.id,
-            description=f"استلام تحويل TR-{t.id} في {t.to_warehouse_name}",
+            description=f"حسم تحويل TR-{t.id}: مقبول إلى {t.to_warehouse_name} ومرفوض عائد للمصدر",
             items=[
                 {"account_id": inventory_acc.id, "debit": value, "credit": 0},
                 {"account_id": transit_acc.id, "debit": 0, "credit": value},
             ],
             reference=ref,
         )
-    fully = all(stock.dec(it.received_quantity) >= stock.dec(it.quantity) for it in t.items)
+    fully = all(
+        stock.dec(it.received_quantity) + stock.dec(it.rejected_quantity) >= stock.dec(it.quantity)
+        for it in t.items
+    )
     t.status = "completed" if fully else "in_transit"  # type: ignore
-    audit(db, user, "receive", "stock_transfer", t, f"استلام {received_total} بقيمة {value} — الحالة {t.status}")
+    audit(db, user, "receive", "stock_transfer", t, f"مقبول {received_total} · مرفوض {rejected_total} مُعاد للمصدر · قيمة {value} — الحالة {t.status}")
     db.commit()
     db.refresh(t)
     return t
@@ -411,7 +480,7 @@ def cancel_in_transit_transfer(transfer_id: int, db: Session = Depends(get_db), 
     transit = _transit_warehouse(db)
     remaining: dict = {}
     for it in t.items:
-        rem = stock.dec(it.quantity) - stock.dec(it.received_quantity)
+        rem = stock.dec(it.quantity) - stock.dec(it.received_quantity) - stock.dec(it.rejected_quantity)
         if rem > 0:
             remaining[it.product_id] = remaining.get(it.product_id, Decimal("0")) + rem
     products: dict = {}
@@ -478,18 +547,20 @@ def delete_transfer(transfer_id: int, db: Session = Depends(get_db), user: model
                 continue
             # كل الحركات في معاملة واحدة: أي فشل (مثلاً بيع جزء من الكمية في مخزن
             # الوصول) يرفع 409 ويُرجع المعاملة كاملة — لا حذف بديالة مخزنية ناقصة
-            stock.move_stock(db, p, t.from_warehouse_id, i.quantity, "transfer_delete_revert", ref)  # type: ignore
-            stock.move_stock(db, p, t.to_warehouse_id, -i.quantity, "transfer_delete_revert", ref)  # type: ignore
+            net_out = stock.dec(i.quantity) - stock.dec(i.rejected_quantity)
+            accepted = _accepted_quantity(t, i) if t.status == "completed" else stock.dec(i.quantity)
+            stock.move_stock(db, p, t.from_warehouse_id, net_out, "transfer_delete_revert", ref)  # type: ignore
+            stock.move_stock(db, p, t.to_warehouse_id, -accepted, "transfer_delete_revert", ref)  # type: ignore
     elif t.status == "in_transit":  # type: ignore
         if user_role(user) not in ("admin", "manager"):
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Only a manager or admin can delete an in-transit transfer")
-        if any(stock.dec(i.received_quantity) > 0 for i in t.items):  # type: ignore
-            raise HTTPException(409, "لا يمكن حذف تحويل استُلم منه جزئيًا — ألغِ المتبقي (إلغاء) أو أكمل الاستلام")
+        if any(stock.dec(i.received_quantity) > 0 or stock.dec(i.rejected_quantity) > 0 for i in t.items):  # type: ignore
+            raise HTTPException(409, "لا يمكن حذف تحويل حُسم منه استلام أو رفض جزئي — ألغِ المتبقي أو أكمل الاستلام")
         # عودة كل الكمية من العابر إلى المصدر بقيد عكسي ثم الحذف
         transit = _transit_warehouse(db)
         remaining: dict = {}
         for it in t.items:
-            rem = stock.dec(it.quantity) - stock.dec(it.received_quantity)
+            rem = stock.dec(it.quantity) - stock.dec(it.received_quantity) - stock.dec(it.rejected_quantity)
             if rem > 0:
                 remaining[it.product_id] = remaining.get(it.product_id, Decimal("0")) + rem
         ref = f"TR-{t.id}"
@@ -526,7 +597,7 @@ def delete_transfer(transfer_id: int, db: Session = Depends(get_db), user: model
 
 
 @router.put("/{transfer_id}/edit", response_model=schemas.TransferOut)
-def edit_transfer(transfer_id: int, payload: schemas.TransferCreate, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
+def edit_transfer(transfer_id: int, payload: schemas.TransferEdit, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
     from ..deps import user_role
     if user_role(user) not in ("admin", "manager"):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only a manager or admin can edit an in-transit transfer")
@@ -540,8 +611,10 @@ def edit_transfer(transfer_id: int, payload: schemas.TransferCreate, db: Session
     if t.status not in ("in_transit", "completed"):  # type: ignore
         raise HTTPException(409, f"Only in-transit or completed transfers can be edited (current: {t.status})")
     was_completed = t.status == "completed"
-    if not was_completed and any(stock.dec(i.received_quantity) > 0 for i in t.items):  # type: ignore
-        raise HTTPException(409, "لا يمكن تعديل تحويل استُلم منه جزئيًا")
+    if not was_completed and any(
+        stock.dec(i.received_quantity) > 0 or stock.dec(i.rejected_quantity) > 0 for i in t.items
+    ):  # type: ignore
+        raise HTTPException(409, "لا يمكن تعديل تحويل حُسم منه استلام أو رفض جزئي")
     if payload.from_warehouse_id == payload.to_warehouse_id:
         raise HTTPException(422, "Source and destination warehouses must differ")
     company_id = db.info.get("company_id")
@@ -554,15 +627,29 @@ def edit_transfer(transfer_id: int, payload: schemas.TransferCreate, db: Session
             raise HTTPException(422, f"Warehouse {wid} is invalid or inactive")
         if w.is_transit:  # type: ignore
             raise HTTPException(422, f"المخزن العابر '{w.name}' ليس مصدرًا أو هدفًا للتحويلات")
-    if payload.valuation not in (None, "cost", "sale"):
-        raise HTTPException(422, "Transfer valuation must be 'cost' or 'sale'")
+    if payload.valuation not in (None, "cost"):
+        raise HTTPException(422, "تقييم التحويل محاسبيًا بالتكلفة الدفترية فقط")
     # merge lines using Decimal arithmetic to avoid float drift in stock quantities.
     new_wanted: dict[int, Decimal] = {}
     for it in payload.items:
         new_wanted[it.product_id] = new_wanted.get(it.product_id, Decimal("0")) + stock.q3(it.quantity)
     old_wanted: dict[int, Decimal] = {}
     for i in t.items:
-        old_wanted[i.product_id] = old_wanted.get(i.product_id, Decimal("0")) + stock.dec(i.quantity)
+        old_wanted[i.product_id] = old_wanted.get(i.product_id, Decimal("0")) + (
+            _accepted_quantity(t, i) if was_completed else stock.dec(i.quantity)
+        )
+
+    # Completed edits specify accepted quantities. Rejections are historical returns.
+    returned: dict[int, Decimal] = {}
+    if was_completed:
+        for item in t.items:
+            if item.rejected_quantity:
+                returned[item.product_id] = returned.get(item.product_id, Decimal("0")) + stock.dec(item.rejected_quantity)
+        if returned and (payload.from_warehouse_id != t.from_warehouse_id or payload.to_warehouse_id != t.to_warehouse_id):
+            raise HTTPException(409, "لا يمكن تغيير مخازن تحويل له كميات مرفوضة")
+
+    if any(line.quantity + returned.get(line.product_id, Decimal("0")) < 1 for line in payload.items):
+        raise HTTPException(422, "إجمالي كمية الصنف في التحويل لا يقل عن وحدة")
 
     # fetch products
     all_pids = sorted(set(new_wanted) | set(old_wanted))
@@ -576,6 +663,10 @@ def edit_transfer(transfer_id: int, payload: schemas.TransferCreate, db: Session
             raise HTTPException(422, f"Product {pid} does not exist")
         products[pid] = p
 
+    # لا ننقل كميات متتبعة دون تحديث دفتر اللوطات/الأرقام التسلسلية.
+    for pid in new_wanted:
+        _ensure_transferable(db, products[pid], payload.from_warehouse_id)
+
     # validate stock for new items in NEW source warehouse
     new_src = payload.from_warehouse_id
     new_dst = payload.to_warehouse_id
@@ -585,10 +676,18 @@ def edit_transfer(transfer_id: int, payload: schemas.TransferCreate, db: Session
     old_dst = t.to_warehouse_id
     for pid, qty in new_wanted.items():
         # نحسب الرصيد بعد عكس التحويل القديم، قبل التحقق من الحجز الجديد.
-        base_avail = stock.available(db, pid, new_src)
+        base_avail = stock.available_to_issue(db, pid, new_src, exclude_transfer_id=t.id)
         if was_completed:
+            net_out_old = sum(
+                (
+                    stock.dec(i.quantity) - stock.dec(i.rejected_quantity)
+                    for i in t.items
+                    if i.product_id == pid
+                ),
+                Decimal("0"),
+            )
             if old_src == new_src:  # type: ignore
-                base_avail += old_wanted.get(pid, Decimal("0"))
+                base_avail += net_out_old
             if old_dst == new_src:  # type: ignore
                 base_avail -= old_wanted.get(pid, Decimal("0"))
         elif old_src == new_src:  # type: ignore
@@ -624,8 +723,16 @@ def edit_transfer(transfer_id: int, payload: schemas.TransferCreate, db: Session
     old_booked = _booked_value(t)
     if was_completed:
         for pid, qty in old_wanted.items():
+            net_out = sum(
+                (
+                    stock.dec(i.quantity) - stock.dec(i.rejected_quantity)
+                    for i in t.items
+                    if i.product_id == pid
+                ),
+                Decimal("0"),
+            )
             stock.move_stock(db, products[pid], old_dst, -qty, "transfer_edit_revert", ref, user_id=user.id)  # type: ignore[arg-type]
-            stock.move_stock(db, products[pid], old_src, qty, "transfer_edit_revert", ref, user_id=user.id)  # type: ignore[arg-type]
+            stock.move_stock(db, products[pid], old_src, net_out, "transfer_edit_revert", ref, user_id=user.id)  # type: ignore[arg-type]
     else:
         # عكس مرحلة النقل القديمة: العابر يعود إلى المصدر القديم + تصفير حصة 1103
         for pid, qty in old_wanted.items():
@@ -637,7 +744,7 @@ def edit_transfer(transfer_id: int, payload: schemas.TransferCreate, db: Session
     for pid, qty in new_wanted.items():
         quantity = stock.dec(qty)
         new_booked += (stock.dec(products[pid].cost_price) * quantity).quantize(Decimal("0.01"))
-        stock.move_stock(db, products[pid], new_src, -quantity, "transfer_edit", ref, user_id=user.id)
+        stock.move_stock(db, products[pid], new_src, -quantity, "transfer_edit", ref, user_id=user.id, reservation_transfer_id=t.id)
         target_warehouse = new_dst if was_completed else transit.id
         stock.move_stock(db, products[pid], target_warehouse, quantity, "transfer_edit", ref, user_id=user.id)
 
@@ -672,12 +779,17 @@ def edit_transfer(transfer_id: int, payload: schemas.TransferCreate, db: Session
     t.booked_value = new_booked  # type: ignore
     t.status = "completed" if was_completed else "in_transit"  # type: ignore
     t.notes = payload.notes  # type: ignore
-    if payload.valuation:
-        t.valuation = payload.valuation  # type: ignore
+    t.valuation = "cost"  # التقييم المحاسبي للمخزون بالتكلفة الدفترية دائمًا
     t.items.clear()
     db.flush()
-    for pid, qty in new_wanted.items():
-        t.items.append(models.StockTransferItem(product_id=pid, quantity=qty, received_quantity=qty if was_completed else Decimal("0")))  # type: ignore
+    for pid in sorted(set(new_wanted) | set(returned)):
+        accepted = new_wanted.get(pid, Decimal("0"))
+        rejected = returned.get(pid, Decimal("0"))
+        t.items.append(models.StockTransferItem(
+            product_id=pid, quantity=accepted + rejected,
+            received_quantity=accepted if was_completed else Decimal("0"),
+            rejected_quantity=rejected,
+        ))
     audit(db, user, "update", "stock_transfer", t, f"edited {'completed' if was_completed else 'in transit'} · {len(new_wanted)} صنف")
     db.commit()
     db.refresh(t)
@@ -700,16 +812,17 @@ def transfer_pdf(transfer_id: int, db: Session = Depends(get_db), user: models.U
             ("أنشأه", t.username or "—"),
         ],
         # الأعمدة بترتيب الشاشة: الكود في أقصى اليمين وعمود الصنف هو الملفوف (name_col=1)
-        "columns": [("الكود", 90, "c"), ("الصنف", 245, "r"), ("الكمية", 60, "c"), ("المُستلم", 60, "c"), ("في الطريق", 60, "c")],
+        "columns": [("الكود", 70, "c"), ("الصنف", 205, "r"), ("الكمية", 60, "c"), ("المقبول", 60, "c"), ("المرفوض", 60, "c"), ("في الطريق", 60, "c")],
         "name_col": 1,
         "rows": [
             {
                 "name": i.product_name,
                 "cells": [
                     i.sku or "—",
-                    exports.fmt_int(i.quantity),
-                    exports.fmt_int(i.received_quantity or 0),
-                    exports.fmt_int((i.quantity or 0) - (i.received_quantity or 0)),
+                    _format_quantity(i.quantity),
+                    _format_quantity(i.received_quantity or 0),
+                    _format_quantity(i.rejected_quantity or 0),
+                    _format_quantity((i.quantity or 0) - (i.received_quantity or 0) - (i.rejected_quantity or 0)),
                 ],
             }
             for i in t.items

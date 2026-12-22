@@ -182,7 +182,7 @@ def apply(stocktake_id: int, db: Session = Depends(get_db), user: models.User = 
     for l in counted:
         delta = l.counted_qty - l.system_qty
         target = wid if wid is not None else stock.home_warehouse_id(db, products[l.product_id])
-        if delta < 0 and stock.available(db, l.product_id, target) + delta < 0:  # type: ignore
+        if delta < 0 and stock.available_to_issue(db, l.product_id, target) + delta < 0:  # type: ignore
             problems.append(f"{products[l.product_id].name}: الكمية الحالية {stock.available(db, l.product_id, target)} والتسوية {delta:+}")  # type: ignore
     if problems:
         raise HTTPException(status.HTTP_409_CONFLICT, "Would make stock negative (stock moved since the sheet was created): " + "; ".join(problems))
@@ -242,7 +242,7 @@ def adjust(stocktake_id: int, payload: schemas.StocktakeCounts, db: Session = De
         old = l.counted_qty if l.counted_qty is not None else l.system_qty
         delta = stock.dec(c.counted_qty) - old  # float من الـ API مع Decimal من الـ DB
         target = wid if wid is not None else stock.home_warehouse_id(db, products[c.product_id])  # type: ignore
-        if delta < 0 and stock.available(db, c.product_id, target) + delta < 0:  # type: ignore
+        if delta < 0 and stock.available_to_issue(db, c.product_id, target) + delta < 0:  # type: ignore
             problems.append(f"{products[c.product_id].name}: current {stock.available(db, c.product_id, target)} adjustment {delta:+}")  # type: ignore
     if problems:
         raise HTTPException(status.HTTP_409_CONFLICT, "Would make stock negative: " + "; ".join(problems))

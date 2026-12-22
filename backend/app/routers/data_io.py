@@ -809,8 +809,8 @@ def _import_warehouse_stock(warehouse_id: int, file, url: Optional[str], db: Ses
         import_value += accounting.stock_movement_value(product, p["delta"])
         applied += 1
         audit(db, user, "stock_import", "warehouse", w, f"stock import «{p['product']}» في «{w.name}»: {p['current']} → {p['new']}")
-    # ترحيل قيمة الرفع على الدفاتر (مدين 1101 / دائن فروقات الجرد 5295) — تدقيق 2026-11-18
-    accounting.post_stock_variance(db, db.info["company_id"], user.id, import_value, batch[:100], f"استيراد أرصدة مخزون «{w.name}»")
+    # أرصدة الاستيراد الافتتاحية تُقابل حساب الأرصدة الافتتاحية 3900 لا مصروف فروقات المخزون.
+    accounting.post_opening_stock(db, db.info["company_id"], user.id, import_value, batch[:100], f"استيراد أرصدة مخزون «{w.name}»")
     _tick(progress, len(plan), len(plan), "apply")
     db.commit()
     return {"warehouse_id": w.id, "batch": batch, "applied": applied, "duplicates": duplicates,
@@ -864,8 +864,8 @@ def undo_warehouse_stock_xlsx(warehouse_id: int, db: Session = Depends(get_db), 
         undo_value += accounting.stock_movement_value(product, change)
         applied += 1
         audit(db, user, "stock_import_undo", "warehouse", w, f"stock undo «{product.name}» في «{w.name}»: {stock.q3(change):+} (تراجع عن {batch_ref})")
-    # عكس قيمة الدفعة المرغوة على الدفاتر (اتجاه معاكس للاستيراد) — تدقيق 2026-11-18
-    accounting.post_stock_variance(db, db.info["company_id"], user.id, undo_value, f"stock-undo:{ts}"[:100], f"تراجع عن رفع مخزون «{w.name}» ({batch_ref})")
+    # عكس قيمة الدفعة على الحساب الافتتاحي نفسه، مع الاحتفاظ بقيد عكسي قابل للتدقيق.
+    accounting.post_opening_stock(db, db.info["company_id"], user.id, undo_value, f"stock-undo:{ts}"[:100], f"تراجع عن رفع مخزون «{w.name}» ({batch_ref})")
     db.commit()
     return {"warehouse_id": warehouse_id, "undone_batch": batch_ref, "products": applied, "changed_qty": sum(per_pid.values())}
 
@@ -1028,8 +1028,8 @@ def _import_stock_matrix(file, url: Optional[str], db: Session, user: models.Use
         if product_changed:
             audit(db, user, "stock_import", "product", product, f"matrix import «{product.name}»: رفع أرصدة لكل المخازن ({batch})")
             applied_products += 1
-    # ترحيل قيمة الرفع على الدفاتر (مدين 1101 / دائن فروقات الجرد 5295) — تدقيق 2026-11-18
-    accounting.post_stock_variance(db, company_id, user.id, import_value, batch[:100], "استيراد مصفوفة أرصدة المخزون")
+    # أرصدة الاستيراد الافتتاحية تُقابل حساب الأرصدة الافتتاحية 3900 لا مصروف فروقات المخزون.
+    accounting.post_opening_stock(db, company_id, user.id, import_value, batch[:100], "استيراد مصفوفة أرصدة المخزون")
     _tick(progress, total_products, total_products, "apply")
     db.commit()
     return {"batch": batch, "applied_products": applied_products, "movements": movements,
