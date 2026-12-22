@@ -9,7 +9,7 @@ jest.mock("expo-secure-store", () => ({
   deleteItemAsync: jest.fn((k: string) => { mockStore.delete(k); return Promise.resolve(); }),
 }));
 
-jest.mock("expo-file-system", () => ({
+jest.mock("expo-file-system/legacy", () => ({
   cacheDirectory: "/cache/",
   downloadAsync: jest.fn(),
 }));
@@ -110,7 +110,7 @@ describe("download المصادق", () => {
 
   test("نجاح التنزيل يضيف ترويسة التوكن ويعيد المسار", async () => {
     await saveTokens("tok", "r");
-    const { downloadAsync } = require("expo-file-system");
+    const { downloadAsync } = require("expo-file-system/legacy");
     (downloadAsync as jest.Mock).mockResolvedValue({ status: 200, uri: "/cache/mozad-1-x.pdf" });
     const uri = await api.download("/reports/x.pdf");
     expect(uri).toBe("/cache/mozad-1-x.pdf");
@@ -123,7 +123,7 @@ describe("download المصادق", () => {
 
   test("حالة غير 200 ترفض برسالة عربية", async () => {
     await saveTokens("tok", "r");
-    const { downloadAsync } = require("expo-file-system");
+    const { downloadAsync } = require("expo-file-system/legacy");
     (downloadAsync as jest.Mock).mockResolvedValue({ status: 403, uri: "/cache/x" });
     await expect(api.download("/reports/x.pdf")).rejects.toThrow("تعذر تنزيل الملف (403)");
   });

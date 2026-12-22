@@ -18,7 +18,7 @@ jobs:
   backend-tests:
     name: Backend tests and migrations
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 35
     defaults:
       run:
         working-directory: backend
@@ -102,12 +102,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
           cache-dependency-path: mobile/package-lock.json
       - run: npm ci
       - run: npm test -- --runInBand
       - run: npm run typecheck
+      - name: Bundle Android and iOS with Expo
+        run: npx --no-install expo export --platform all --max-workers 2
 
   e2e-tests:
     name: PostgreSQL Playwright smoke

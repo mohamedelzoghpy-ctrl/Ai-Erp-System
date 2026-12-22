@@ -1,5 +1,5 @@
 /** طبقة الـAPI: ترويسة التوكن تلقائياً + تجديد شفاف عند 401 (refresh token من P0). */
-import * as FileSystem from "expo-file-system";
+import * as FileSystem from "expo-file-system/legacy";
 import * as SecureStore from "expo-secure-store";
 import { API_BASE } from "./config";
 

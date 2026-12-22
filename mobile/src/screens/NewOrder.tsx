@@ -59,7 +59,6 @@ export default function NewOrderScreen({ navigation }: any) {
         <FlatList
           data={cart.items}
           keyExtractor={(it) => String(it.product_id)}
-          ListHeaderComponent={null}
           renderItem={({ item }) => (
             <Card style={{ flexDirection: "row-reverse", justifyContent: "space-between", alignItems: "center" }}>
               <View style={{ flex: 1 }}>

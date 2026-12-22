@@ -6,13 +6,11 @@
     "orientation": "portrait",
     "userInterfaceStyle": "light",
     "backgroundColor": "#ffffff",
-    "assetBundlePatterns": [
-      "**/*"
-    ],
     "android": {
       "package": "com.mozad.erp",
       "versionCode": 1,
-      "softwareKeyboardLayoutMode": "pan"
+      "softwareKeyboardLayoutMode": "pan",
+      "scheme": "com.mozad.erp"
     },
     "ios": {
       "bundleIdentifier": "com.mozad.erp",
@@ -25,6 +23,11 @@
         "same_wifi_real_phone": "http://<IP-جهازك>:8000",
         "from_anywhere_tunnel": "https://small-cucumber-paprika.ngrok-free.dev/api"
       }
-    }
+    },
+    "plugins": [
+      "expo-secure-store",
+      "expo-notifications",
+      "expo-sqlite"
+    ]
   }
 }
