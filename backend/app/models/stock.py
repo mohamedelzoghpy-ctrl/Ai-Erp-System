@@ -192,6 +192,7 @@ class StockTransfer(TenantOwned, Base):
 
     from_warehouse = relationship("Warehouse", foreign_keys=[from_warehouse_id])
     to_warehouse = relationship("Warehouse", foreign_keys=[to_warehouse_id])
+    traces = relationship("TransferTrace", lazy="selectin")
     items = relationship("StockTransferItem", back_populates="transfer", cascade="all, delete-orphan", order_by="StockTransferItem.id")
 
     @property
@@ -287,3 +288,13 @@ class ProductSerial(TenantOwned, Base):
         m = (m - 1) % 12 + 1
         day = min(received.day, [31, 29 if y % 4 == 0 and (y % 100 != 0 or y % 400 == 0) else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1])
         return received.replace(year=y, month=m, day=day).date()
+
+
+class TransferTrace(TenantOwned, Base):
+    """Transfer-specific custody, independent of other shipments in shared transit."""
+    __tablename__ = "transfer_traces"
+    __table_args__ = (UniqueConstraint("transfer_id", "product_id", name="uq_transfer_trace"),)
+    id = Column(Integer, primary_key=True)
+    transfer_id = Column(Integer, ForeignKey("stock_transfers.id", ondelete="RESTRICT"), nullable=False)
+    product_id = Column(Integer, ForeignKey("products.id"), nullable=False)
+    allocations = Column(JSON, nullable=False)

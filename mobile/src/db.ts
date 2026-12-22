@@ -194,6 +194,13 @@ export function recordSyncedOrder(orderId: number, clientRef: string, total: str
   );
 }
 
+export function acknowledgeOrder(orderId: number, clientRef: string, total: string) {
+  db.withTransactionSync(() => {
+    recordSyncedOrder(orderId, clientRef, total, "draft");
+    removePendingOrder(clientRef);
+  });
+}
+
 export function listSyncedOrders(): any[] {
   return db.getAllSync("SELECT * FROM synced_orders ORDER BY synced_at DESC LIMIT 200");
 }

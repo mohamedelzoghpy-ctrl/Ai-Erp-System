@@ -74,6 +74,7 @@ services:
       COMPANY_PHONE: ${COMPANY_PHONE:-}
       COMPANY_ADDRESS: ${COMPANY_ADDRESS:-}
       CURRENCY_LABEL: ${CURRENCY_LABEL:-ج.م}
+      TZ: ${EXPORT_TIMEZONE:-Africa/Cairo}
       EXPORT_TIMEZONE: ${EXPORT_TIMEZONE:-Africa/Cairo}
       # dev فقط: إنشاء الجداول الناقصة تلقائياً عند الإقلاع (الإنتاج يعتمد Alembic — القيمة الافتراضية false)
       AUTO_CREATE_TABLES: ${AUTO_CREATE_TABLES:-true}
@@ -92,6 +93,8 @@ services:
     build: ./frontend
     image: mozad-erp-frontend:local
     container_name: mozad-erp-frontend
+    volumes:
+      - frontend_assets:/var/cache/nginx/mozad
     restart: unless-stopped
     depends_on:
       - backend
@@ -106,3 +109,4 @@ services:
 
 volumes:
   pgdata:
+  frontend_assets:

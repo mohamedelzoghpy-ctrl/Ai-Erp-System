@@ -166,12 +166,14 @@ from .returns import (
     SalesReturnItem,
     Shift,
 )
+from .inventory_history import InventoryDay
 from .stock import (
     AdjustmentReason,
     ConsumptionLot,
     ProductSerial,
     ProductStock,
     StockLot,
+    TransferTrace,
     StockMovement,
     StockReservation,
     StockTransfer,

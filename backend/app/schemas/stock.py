@@ -239,7 +239,13 @@ class TransferItemOut(ORMModel):
     rejected_quantity: float = 0  # ما رُفض وأُعيد للمصدر
 
 
+class TransferTraceOut(ORMModel):
+    product_id: int
+    allocations: list[dict]
+
+
 class TransferOut(ORMModel):
+    traces: list[TransferTraceOut] = Field(default_factory=list)
     id: int
     from_warehouse_id: int
     from_warehouse_name: Optional[str] = None

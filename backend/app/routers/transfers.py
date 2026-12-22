@@ -9,7 +9,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy.orm import Session, joinedload
 
-from .. import doctemplates, exports, models, schemas, stock
+from .. import transfer_tracking, doctemplates, exports, models, schemas, stock
 from ..audit import audit
 from ..database import get_db
 from ..deps import get_current_user
@@ -192,7 +192,7 @@ def create_transfer(payload: schemas.TransferCreate, db: Session = Depends(get_d
         if p is None:
             db.rollback()
             raise HTTPException(422, f"Product {pid} does not exist")
-        _ensure_transferable(db, p, payload.from_warehouse_id)
+        transfer_tracking.plan(db, p, payload.from_warehouse_id, wanted[pid])
         products[pid] = p
     shortages = [
         stock.shortage_message(db, products[pid], payload.from_warehouse_id, qty)
@@ -291,7 +291,6 @@ def approve_transfer(transfer_id: int, payload: Optional[schemas.TransferCreate]
         p = db.query(models.Product).filter(models.Product.id == pid).with_for_update().one_or_none()
         if p is None:
             raise HTTPException(422, f"Product {pid} does not exist")
-        _ensure_transferable(db, p, t.from_warehouse_id)
         products[pid] = p
     shortages = [
         stock.shortage_message(db, products[pid], t.from_warehouse_id, qty)  # type: ignore
@@ -315,6 +314,7 @@ def approve_transfer(transfer_id: int, payload: Optional[schemas.TransferCreate]
         raise HTTPException(409, "حساب المخزون (1101) غير موجود — حدّث شجرة الحسابات")
     booked = Decimal("0")
     for pid, qty in merged.items():
+        transfer_tracking.plan(db, products[pid], t.from_warehouse_id, qty, dispatch=(t, transit))
         booked += (stock.dec(products[pid].cost_price) * qty).quantize(Decimal("0.01"))
         stock.move_stock(db, products[pid], t.from_warehouse_id, -qty, "transfer_out", ref, user_id=user.id, reservation_transfer_id=t.id)  # type: ignore
         stock.move_stock(db, products[pid], transit.id, qty, "transfer_in_transit", ref, user_id=user.id)  # type: ignore
@@ -403,8 +403,10 @@ def receive_transfer(
         products[pid] = _locked_product(db, pid)
         transit_qty = stock.available(db, pid, transit.id)
         if transit_qty < resolved[pid]:
-            raise HTTPException(status.HTTP_409_CONFLICT, "Insufficient stock: " + stock.shortage_message(db, products[pid], transit.id, wanted[pid]))
+            raise HTTPException(status.HTTP_409_CONFLICT, "Insufficient stock: " + stock.shortage_message(db, products[pid], transit.id, resolved[pid]))
     ref = f"TR-{t.id}"
+    for pid in sorted(resolved):
+        transfer_tracking.resolve(db, t, transit, pid, wanted.get(pid, Decimal(0)), rejected.get(pid, Decimal(0)))
     for pid, qty in wanted.items():
         stock.move_stock(db, products[pid], transit.id, -qty, "transfer_receipt", ref, user_id=user.id)
         stock.move_stock(db, products[pid], t.to_warehouse_id, qty, "transfer_in", ref, user_id=user.id)  # type: ignore
@@ -492,6 +494,7 @@ def cancel_in_transit_transfer(transfer_id: int, db: Session = Depends(get_db), 
             raise HTTPException(status.HTTP_409_CONFLICT, "Insufficient stock: " + stock.shortage_message(db, p, transit.id, remaining[pid]))
     ref = f"TR-{t.id}"
     for pid, qty in remaining.items():
+        transfer_tracking.resolve(db, t, transit, pid, Decimal(0), qty)
         stock.move_stock(db, products[pid], transit.id, -qty, "transfer_cancel", ref, user_id=user.id)
         stock.move_stock(db, products[pid], t.from_warehouse_id, qty, "transfer_cancel", ref, user_id=user.id)  # type: ignore
     value = _value_share(t, sum(remaining.values()))
@@ -531,7 +534,8 @@ def get_transfer(transfer_id: int, db: Session = Depends(get_db), _: models.User
 @router.delete("/{transfer_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_transfer(transfer_id: int, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
     from ..deps import user_role
-    t = _get(db, transfer_id)
+    t = _get_locked(db, transfer_id)
+    transfer_tracking.protect(db, t)
     if t.status == "pending":  # type: ignore
         if t.created_by != user.id and user_role(user) not in ("admin", "manager"):  # type: ignore
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Not allowed")
@@ -610,6 +614,7 @@ def edit_transfer(transfer_id: int, payload: schemas.TransferEdit, db: Session =
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Transfer {transfer_id} not found")
     if t.status not in ("in_transit", "completed"):  # type: ignore
         raise HTTPException(409, f"Only in-transit or completed transfers can be edited (current: {t.status})")
+    transfer_tracking.protect(db, t)
     was_completed = t.status == "completed"
     if not was_completed and any(
         stock.dec(i.received_quantity) > 0 or stock.dec(i.rejected_quantity) > 0 for i in t.items

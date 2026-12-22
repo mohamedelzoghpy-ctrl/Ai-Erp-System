@@ -8,6 +8,7 @@ from fastapi.responses import Response as FastResponse
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 from .. import exports, models, schemas, deps
+from ..accounting import local_today
 
 router = APIRouter(prefix="/reports/financial", tags=["Financial Reports"])
 
@@ -25,7 +26,7 @@ def _parse_date(value: Optional[str], default: Optional[date] = None) -> date:
             return date.fromisoformat(value)
         except ValueError:
             raise HTTPException(status_code=422, detail=f"Invalid date: {value}")
-    return default or date.today()
+    return default or local_today()
 
 
 def _balances_up_to(db: Session, company_id: int, as_of: date, types: Optional[List[str]] = None) -> dict:
@@ -84,7 +85,7 @@ def get_profit_loss(
     if not company_id:
         raise HTTPException(status_code=400, detail="No active company selected")
     start = _parse_date(date_from, date(1900, 1, 1))
-    end = _parse_date(date_to, date.today())
+    end = _parse_date(date_to, local_today())
 
     # استعلامان مجمّعان بدل حساب لكل حساب
     rev_q = db.query(func.coalesce(func.sum(models.JournalItem.credit - models.JournalItem.debit), 0)).join(
@@ -173,7 +174,7 @@ def get_profit_loss_detail(
     if not company_id:
         raise HTTPException(status_code=400, detail="No active company selected")
     start = _parse_date(date_from, date(1900, 1, 1))
-    end = _parse_date(date_to, date.today())
+    end = _parse_date(date_to, local_today())
 
     # استعلام واحد مجمّع لكل الحسابات (بدل استعلام لكل حساب)
     rows = (
@@ -216,7 +217,7 @@ def get_profit_loss_by_cost_center(
     if not company_id:
         raise HTTPException(status_code=400, detail="No active company selected")
     start = _parse_date(date_from, date(1900, 1, 1))
-    end = _parse_date(date_to, date.today())
+    end = _parse_date(date_to, local_today())
 
     rows = (
         db.query(
@@ -346,8 +347,8 @@ def get_vat_return(
     company_id = user.active_company_id
     if not company_id:
         raise HTTPException(status_code=400, detail="No active company selected")
-    start = _parse_date(date_from, date.today().replace(day=1))
-    end = _parse_date(date_to, date.today())
+    start = _parse_date(date_from, local_today().replace(day=1))
+    end = _parse_date(date_to, local_today())
 
     def period_net(code: str) -> Decimal:
         d, c = db.query(
@@ -442,8 +443,8 @@ def get_cash_flow(
     company_id = user.active_company_id
     if not company_id:
         raise HTTPException(status_code=400, detail="No active company selected")
-    start = _parse_date(date_from, date.today().replace(day=1))
-    end = _parse_date(date_to, date.today())
+    start = _parse_date(date_from, local_today().replace(day=1))
+    end = _parse_date(date_to, local_today())
     if end < start:
         raise HTTPException(status_code=422, detail="نهاية الفترة قبل بدايتها")
 
@@ -558,14 +559,31 @@ def inventory_reconcile(
         raise HTTPException(status_code=400, detail="No active company selected")
     cutoff = _parse_date(as_of)
     P, S = models.Product, models.ProductStock
-    rows_q = (
-        db.query(P.id, P.sku, P.name, P.cost_price, func.coalesce(func.sum(S.quantity), 0))
-        .join(S, S.product_id == P.id, isouter=True)
-        .filter(P.company_id == company_id, P.is_active.is_(True))
-        .group_by(P.id, P.sku, P.name, P.cost_price)
-        .order_by(P.sku)
-        .all()
-    )
+    today = local_today()
+    if cutoff > today:
+        raise HTTPException(422, "لا يمكن تقييم المخزون في تاريخ مستقبلي")
+    if cutoff < today:
+        if db.info.get("company_role") not in (None, "admin", "manager") and not db.info.get("is_platform_admin"):
+            raise HTTPException(403, "المطابقة التاريخية على مستوى الشركة تتطلب صلاحية الإدارة")
+        H = models.InventoryDay
+        history = db.query(H).filter(H.company_id == company_id)
+        if history.filter(H.legacy_start <= cutoff, H.day > cutoff).first():
+            raise HTTPException(409, "لا تتوفر تكلفة تاريخية موثقة قبل بدء سجل التقييم")
+        latest = (db.query(H.product_id, func.max(H.day).label("last_day"))
+                  .filter(H.company_id == company_id, H.day <= cutoff)
+                  .group_by(H.product_id).subquery())
+        rows_q = (db.query(H.product_id, H.sku, H.name, H.cost_price, H.quantity)
+                  .join(latest, (H.product_id == latest.c.product_id) & (H.day == latest.c.last_day))
+                  .filter(H.company_id == company_id, H.active.is_(True))
+                  .order_by(H.sku).all())
+    else:
+        rows_q = (
+            db.query(P.id, P.sku, P.name, P.cost_price, func.coalesce(func.sum(S.quantity), 0))
+            .outerjoin(S, (S.product_id == P.id) & (S.company_id == company_id))
+            .filter(P.company_id == company_id, P.is_active.is_(True))
+            .group_by(P.id, P.sku, P.name, P.cost_price)
+            .order_by(P.sku).all()
+        )
     computed = Decimal("0")
     lines = []
     for pid, sku, name, cost, qty in rows_q:
@@ -573,18 +591,14 @@ def inventory_reconcile(
         computed += value
         lines.append({"product_id": pid, "sku": sku, "name": name,
                       "quantity": float(Decimal(str(qty))), "cost_price": _q(cost), "value": value})
-    inventory_acc = db.query(models.ChartAccount).filter(
-        models.ChartAccount.company_id == company_id, models.ChartAccount.code == "1101"
-    ).first()
-    ledger = _q(_balances_up_to(db, company_id, cutoff).get(inventory_acc.id, Decimal("0")) if inventory_acc else 0)
-    wip_acc = db.query(models.ChartAccount).filter(
-        models.ChartAccount.company_id == company_id, models.ChartAccount.code == "1130"
-    ).first()
-    wip = _q(_balances_up_to(db, company_id, cutoff).get(wip_acc.id, Decimal("0")) if wip_acc else 0)
-    in_transit_acc = db.query(models.ChartAccount).filter(
-        models.ChartAccount.company_id == company_id, models.ChartAccount.code == "1103"
-    ).first()
-    in_transit = _q(_balances_up_to(db, company_id, cutoff).get(in_transit_acc.id, Decimal("0")) if in_transit_acc else 0)
+    balances = _balances_up_to(db, company_id, cutoff)
+    A = models.ChartAccount
+    accounts = dict(db.query(A.code, A.id).filter(
+        A.company_id == company_id, A.code.in_(["1101", "1130", "1103"])
+    ).all())
+    ledger, wip, in_transit = (
+        _q(balances.get(accounts.get(code), Decimal("0"))) for code in ("1101", "1130", "1103")
+    )
     ledger_total = ledger + wip + in_transit
     return {
         "as_of": str(cutoff),
@@ -610,7 +624,7 @@ def inventory_reconcile_xlsx(
     tables = [(
         "مطابقة المخزون مع الدفاتر",
         ["الكود", "الصنف", "الكمية", "التكلفة", "القيمة"],
-        [[("text", l["sku"]), ("text", l["name"]), ("int", l["quantity"]), ("money", l["cost_price"]), ("money", l["value"])] for l in r["lines"]],
+        [[("text", l["sku"]), ("text", l["name"]), ("quantity", l["quantity"]), ("money", l["cost_price"]), ("money", l["value"])] for l in r["lines"]],
     ), (
         "الملخص",
         ["البند", "القيمة"],
@@ -650,7 +664,7 @@ def trial_balance_pdf(
         ["الكود", "الحساب", "النوع", "الرصيد"],
         [[("text", r["code"]), ("text", r["name"]), ("text", r["type"]), ("money", r["balance"])] for r in rows],
     )]
-    return _pdf_response("التقارير المالية", f"ميزان المراجعة حتى {as_of or date.today()}", tables, "trial-balance.pdf")
+    return _pdf_response("التقارير المالية", f"ميزان المراجعة حتى {as_of or local_today()}", tables, "trial-balance.pdf")
 
 
 @router.get("/profit-loss/pdf")
@@ -773,8 +787,8 @@ def _tb_detail(date_from: Optional[str], date_to: Optional[str], db: Session, us
     company_id = user.active_company_id
     if not company_id:
         raise HTTPException(status_code=400, detail="No active company selected")
-    start = _parse_date(date_from, date.today().replace(day=1))
-    end = _parse_date(date_to, date.today())
+    start = _parse_date(date_from, local_today().replace(day=1))
+    end = _parse_date(date_to, local_today())
     rows, groups, totals = _tb_rows(db, company_id, start, end)
     return {"date_from": str(start), "date_to": str(end), "rows": rows, "groups": groups, "totals": totals}
 
@@ -856,7 +870,7 @@ def general_ledger_statement(
     ).first()
     if acc is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Account not found")
-    end = _parse_date(date_to, date.today())
+    end = _parse_date(date_to, local_today())
     start = _parse_date(date_from, None) if date_from else None
     start_eff = start or date(1900, 1, 1)
     opening = _signed(_balances_up_to(db, company_id, start_eff - timedelta(days=1)).get(acc.id, Decimal("0")), acc.type)
@@ -973,8 +987,8 @@ def vat_return_invoices(
     company_id = user.active_company_id
     if not company_id:
         raise HTTPException(status_code=400, detail="No active company selected")
-    start = _parse_date(date_from, date.today().replace(day=1))
-    end = _parse_date(date_to, date.today())
+    start = _parse_date(date_from, local_today().replace(day=1))
+    end = _parse_date(date_to, local_today())
     summary = get_vat_return(str(start), str(end), db, user)
 
     def _rows(code: str, side: str) -> list:

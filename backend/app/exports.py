@@ -735,6 +735,8 @@ def build_tables_xlsx(title: str, subtitle: str, tables: Iterable[Table]) -> byt
             for ci, (kind, value) in enumerate(row, 1):
                 if kind == "money":
                     _number(ws, ri, ci, value, money=True)
+                elif kind == "quantity":
+                    _number(ws, ri, ci, value).number_format = "#,##0.###"
                 elif kind == "int":
                     _number(ws, ri, ci, value)
                 else:

@@ -583,3 +583,64 @@ def test_fractional_transfer_rejection_survives_edit(api):
         item = result["items"][0]
         assert (item["quantity"], item["received_quantity"], item["rejected_quantity"]) == (1.125, 0.875, 0.25)
     assert_books_match(c)
+
+
+def test_past_inventory_uses_stored_cost_and_quantity(api, monkeypatch):
+    from datetime import date, timedelta
+    from app import accounting
+    from app.routers import reports_fin
+    from io import BytesIO
+    from openpyxl import load_workbook
+
+    today = accounting.local_today()
+    day = today - timedelta(days=2)
+    w, _ = make_warehouses(api)
+    monkeypatch.setattr(accounting, "local_today", lambda: day)
+    p = make_product(api, "HIST", 3, w["id"])
+    monkeypatch.setattr(accounting, "local_today", lambda: today)
+    monkeypatch.setattr(reports_fin, "local_today", lambda: today)
+    supplier = ok(api.post("/suppliers", json={"name": "New cost"}), 201)
+    ok(api.post("/purchase-orders", json={
+        "supplier_id": supplier["id"], "warehouse_id": w["id"],
+        "items": [{"product_id": p["id"], "quantity": 3, "unit_cost": "9"}],
+    }), 201)
+    path = "/reports/financial/inventory-reconcile"
+    assert ok(api.get(path, params={"as_of": str(day - timedelta(days=1))}))["lines"] == []
+    past = ok(api.get(path, params={"as_of": str(day + timedelta(days=1))}))
+    assert past["computed_value"] == 15 and past["lines"][0]["quantity"] == 3
+    assert reconcile(api)["computed_value"] == 42
+    assert api.get(path, params={"as_of": str(today + timedelta(days=1))}).status_code == 422
+    sheet = load_workbook(BytesIO(api.get(path + "/xlsx", params={"as_of": str(day)}).content)).active
+    assert sheet.cell(5, 3).value == 3 and sheet.cell(5, 5).value == 15
+
+
+def test_tracked_transfer_partial_return_cancel_and_serial_identity(api):
+    a, b = make_warehouses(api)
+    p = make_product(api, "TRACKED", 0, a["id"], serial_tracking=True)
+    pid = p["id"]
+    supplier = ok(api.post("/suppliers", json={"name": "Tracking"}), 201)
+    po = ok(api.post("/purchase-orders", json={
+        "supplier_id": supplier["id"], "warehouse_id": a["id"],
+        "items": [{"product_id": pid, "quantity": 4, "unit_cost": "5"}],
+        "serials": {str(pid): ["S1", "S2", "S3", "S4"]},
+    }), 201)
+    def ship(n):
+        doc = ok(api.post("/stock-transfers", json={"from_warehouse_id": a["id"],
+                 "to_warehouse_id": b["id"], "items": [{"product_id": pid, "quantity": n}]}), 201)
+        path = f"/stock-transfers/{doc['id']}"
+        flow = ok(api.post(path + "/approve"))
+        assert flow["traces"][0]["allocations"][0]["lot_code"] == f"PO-{po['id']}"
+        return path
+    first = ship(3)
+    second = ship(1)
+    ok(api.post(second + "/receive"))
+    assert api.post(first + "/receive", json={"items": [{"product_id": pid, "quantity": 0.5}]}).status_code == 409
+    ok(api.post(first + "/receive", json={"items": [{"product_id": pid, "quantity": 1, "rejected_quantity": 1}]}))
+    ok(api.post(first + "/cancel"))
+    rows = ok(api.get(f"/products/{pid}/serials"))
+    assert {u["serial"] for u in rows if u["warehouse_id"] == b["id"]} == {"S1", "S4"}
+    assert all(u["status"] == "in_stock" for u in rows)
+    lots = ok(api.get(f"/lots?product_id={pid}"))
+    assert {l["warehouse_id"]: float(l["qty_remaining"]) for l in lots} == {a["id"]: 2, b["id"]: 2}
+    assert api.delete(second).status_code == 409
+    assert_books_match(api)

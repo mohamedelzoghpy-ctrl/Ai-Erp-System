@@ -142,6 +142,9 @@ export interface SerialRow {
 }
 
 export interface StockTransfer {
+  traces?: { product_id: number; allocations: {
+    lot_code: string | null; serials: string[]; outcomes: ("accepted" | "rejected")[]; quantity: string; accepted: string; rejected: string;
+  }[] }[];
   id: number;
   from_warehouse_id: number;
   from_warehouse_name: string | null;

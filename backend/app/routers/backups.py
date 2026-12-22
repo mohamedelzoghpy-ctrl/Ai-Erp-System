@@ -288,6 +288,8 @@ def restore_backup(
         raise HTTPException(422, "الملف ليس نسخة احتياطية صالحة لهذا النظام")
     tables = data.get("tables") or {}
     known = {t.name for t in Base.metadata.sorted_tables}
+    if not {"inventory_days", "transfer_traces"}.issubset(tables):
+        raise HTTPException(422, "نسخة قديمة بلا سجل التكلفة أو تتبع الشحنات. استعدها على إصدارها ثم شغّل الترحيل")
     unknown = set(tables) - known
     if unknown:
         raise HTTPException(422, f"جداول غير معروفة في الملف: {sorted(unknown)[:5]}")

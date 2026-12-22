@@ -2,7 +2,7 @@
 import { api } from "./api";
 import {
   setMeta, getMeta, upsertProducts, upsertCustomers, upsertPriceListItems, upsertLeads, upsertStock,
-  listPendingOrders, removePendingOrder, bumpPendingOrder, recordSyncedOrder,
+  listPendingOrders, bumpPendingOrder, acknowledgeOrder,
   listPendingCrmActivities, removePendingCrmActivity,
   listPendingCrmStages, removePendingCrmStage,
 } from "./db";
@@ -46,12 +46,18 @@ export async function pushPendingOrders(): Promise<PushResult> {
         "/sync/orders",
         { orders: chunk.map((p) => JSON.parse(p.payload)) }
       );
-      for (const r of resp.results) {
+      const replies = new Map(resp.results.map(r => [r.client_ref, r]));
+      for (const original of chunk) {
+        const r = replies.get(original.client_ref);
+        if (!r || ((r.status === "created" || r.status === "duplicate") &&
+          (!Number.isSafeInteger(r.order_id) || Number(r.order_id) <= 0))) {
+          failed++;
+          errors.push(`${original.client_ref}: لم يصل تأكيد صالح، سيعاد الإرسال`);
+          continue;
+        }
         if (r.status === "created" || r.status === "duplicate") {
-          removePendingOrder(r.client_ref);
-          const original = chunk.find((p) => p.client_ref === r.client_ref);
-          const parsed = original ? JSON.parse(original.payload) : null;
-          recordSyncedOrder(r.order_id!, r.client_ref, parsed ? String(parsed.total ?? "") : "", "draft");
+          const parsed = JSON.parse(original.payload);
+          acknowledgeOrder(r.order_id!, original.client_ref, String(parsed.total ?? ""));
           pushed++;
         } else {
           failed++;

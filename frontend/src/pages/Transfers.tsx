@@ -19,7 +19,23 @@ function validQuantity(value: string, rejected = 0) {
   return n > 0 && n + rejected >= 1 && n + rejected < 1e9 && Number(n.toFixed(3)) === n;
 }
 
+function Tracking({ transfer, pid }: { transfer: StockTransfer; pid: number }) {
+  const trace = transfer.traces?.find(x => x.product_id === pid);
+  if (!trace) return null;
+  return <div className="muted" style={{ maxWidth: 320, whiteSpace: "normal", overflowWrap: "anywhere" }}>
+    {trace.allocations.map((part, index) => {
+      return <div key={index}>
+        <bdi>{part.lot_code || "بدون لوط"}</bdi> · {num(Number(part.quantity))}
+        {" · مقبول "}{num(Number(part.accepted))}{" · مرتجع "}{num(Number(part.rejected))}
+        {part.serials.length > 0 && <div>الأرقام حسب ترتيب الاستلام {part.serials.map((sn, n) =>
+          <span key={sn}> <bdi>{sn}</bdi> ({part.outcomes[n] === "accepted" ? "مقبول" : part.outcomes[n] === "rejected" ? "مرتجع" : "بالطريق"}) </span>)}</div>}
+      </div>;
+    })}
+  </div>;
+}
+
 function canEditTransfer(tr: StockTransfer) {
+  if (tr.traces?.length) return false;
   if (tr.status === "completed") return tr.items.some(i => i.quantity > (i.rejected_quantity ?? 0));
   return tr.status === "in_transit" && tr.items.every(i => !i.received_quantity && !i.rejected_quantity);
 }
@@ -313,7 +329,7 @@ function ViewTransfer({ t: trf, onClose, onApprove, onReject, onEdit, onDelete, 
               return (
                 <tr key={i.product_id}>
                   <td dir="ltr">{i.sku}</td>
-                  <td>{i.product_name}</td>
+                  <td>{i.product_name}<Tracking transfer={trf} pid={i.product_id} /></td>
                   <td className="num">{num(i.quantity)}</td>
                   <td className="num" style={{ fontWeight: received > 0 ? 700 : 400 }}>{num(received)}</td>
                   <td className="num">{num(rejected)}</td>
@@ -358,7 +374,7 @@ function ViewTransfer({ t: trf, onClose, onApprove, onReject, onEdit, onDelete, 
         <button className="btn-print pill-lg" disabled={dl.busy} onClick={() => void dl.run(() => api.printPdf(`/stock-transfers/${trf.id}/pdf`))}>
           {t("طباعة")}
         </button>
-        {trf.status === "completed" && onDelete && (
+        {!trf.traces?.length && trf.status === "completed" && onDelete && (
           <button className="btn btn-danger" disabled={dl.busy} onClick={() => onDelete(trf)}>
             {t("common.delete")}
           </button>
@@ -623,7 +639,7 @@ export default function Transfers() {
                         {t("إلغاء")}
                       </button>
                     )}
-                    {((trf.status === "pending" && (isManager || trf.username === user?.username)) || (trf.status !== "pending" && isManager)) && (
+                    {((trf.status === "pending" && (isManager || trf.username === user?.username)) || (trf.status !== "pending" && isManager && !trf.traces?.length)) && (
                       <button className="btn btn-sm btn-danger" disabled={act.busy} onClick={() => remove(trf)}>
                         delete
                       </button>
@@ -696,6 +712,7 @@ function ReceiveTransfer({ t: trf, onClose, onDone }: { t: StockTransfer; onClos
     <Modal title={`${t("استلام التحويل")} TR-${trf.id}`} onClose={onClose}>
       <form onSubmit={submit}>
         <Alert>{error}</Alert>
+        {!!trf.traces?.length && <p>تُحسم اللوطات والأرقام بالترتيب الظاهر، المقبول أولاً ثم المرفوض. طابقها مع الشحنة قبل التأكيد.</p>}
         <p className="muted" style={{ marginTop: 0 }}>
           {t("يُنقل المقبول إلى ")}<b>{trf.to_warehouse_name}</b>{t("، ويعاد المرفوض إلى ")}<b>{trf.from_warehouse_name}</b>{t(". اترك غير المحسوم صفرًا ليبقى في الطريق.")}
         </p>
@@ -714,7 +731,7 @@ function ReceiveTransfer({ t: trf, onClose, onDone }: { t: StockTransfer; onClos
                 const remaining = Number((i.quantity - (i.received_quantity ?? 0) - (i.rejected_quantity ?? 0)).toFixed(3));
                 return (
                   <tr key={i.product_id}>
-                    <td>{i.product_name} <span className="muted" dir="ltr">{i.sku}</span></td>
+                    <td>{i.product_name} <span className="muted" dir="ltr">{i.sku}</span><Tracking transfer={trf} pid={i.product_id} /></td>
                     <td className="num">{num(remaining)}</td>
                     <td className="num">
                       <input
