@@ -158,21 +158,12 @@ _MAX_AUTO_BACKUPS = 10
 
 
 def run_scheduled_json_backup() -> dict:
-    """نسخة JSON تلقائية واحدة + تنظيف الاحتفاظ لأحدث 10 نسخ تلقائية إجمالًا
-    (JSON وSQL)، من دون لمس النسخ اليدوية backup-*)."""
+    """نسخة JSON تلقائية واحدة + تنظيف الاحتفاظ لأحدث 10 نسخ JSON تلقائية، من دون لمس النسخ اليدوية backup-*)."""
     from ..database import SessionLocal
     db = SessionLocal()
     try:
         name, size, tables = _write_json_backup(db, "auto-json")
         removed = 0
-        auto_paths = list(_backup_dir().glob("auto-json-*.json.gz"))
-        auto_paths += list(_backup_dir().glob("auto-erp_db-*.sql.gz"))
-        for old_path in sorted(auto_paths, key=lambda p: p.stat().st_mtime, reverse=True)[_MAX_AUTO_BACKUPS:]:
-            try:
-                old_path.unlink()
-                removed += 1
-            except OSError:
-                pass
         db.commit()
         # تحقق فوري من سلامة ما كُتب — النسخة التالفة تُحذف إن كانت هي الأحدث
         validation = _validate_file(_backup_dir() / name, "json_auto")
@@ -183,6 +174,13 @@ def run_scheduled_json_backup() -> dict:
             except OSError:
                 pass
             return {"ok": False, "error": f"النسخة تالفة: {validation.get('detail')}", "removed": removed}
+        auto_paths = list(_backup_dir().glob("auto-json-*.json.gz"))
+        for old_path in sorted(auto_paths, key=lambda p: p.stat().st_mtime, reverse=True)[_MAX_AUTO_BACKUPS:]:
+            try:
+                old_path.unlink()
+                removed += 1
+            except OSError:
+                pass
         # بلا سجل تدقيق: المهمة نظامية بلا مستخدم/شركة — الطباعة ووجود الملف هما الأثر
         return {"ok": True, "name": name, "size": size, "tables": tables, "removed": removed, "validation": validation}
     except Exception as exc:
@@ -223,9 +221,15 @@ def _auto_json_backup_loop() -> None:
 
 @router.get("/{name}/download")
 def download_backup(name: str, _: models.User = Depends(require_platform_admin)):
-
-    path = _backup_dir() / name
-    if not path.exists():
+    # نفس تحقق الحذف/الاستعادة (ملاحظة مراجعة 2026-11-29): الاسم مقيّد بنمط ملفات
+    # النسخ — ثم احتواء صريح للمسار داخل مجلد النسخ (حتى مع symlink خارجي).
+    if not (_SAFE_NAME.match(name) or _JSON_AUTO_NAME.match(name) or _SQL_NAME.match(name)):
+        raise HTTPException(422, "اسم ملف غير صالح")
+    base = _backup_dir().resolve()
+    path = (base / name).resolve()
+    if base not in path.parents:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "مسار خارج مجلد النسخ")
+    if not path.is_file():
         raise HTTPException(status.HTTP_404_NOT_FOUND, "النسخة غير موجودة")
     return Response(
         content=path.read_bytes(),

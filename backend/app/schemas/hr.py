@@ -66,6 +66,16 @@ class HrGradeOut(ORMModel):
     created_at: datetime
 
 
+
+class HrEmployeeLedgerOut(BaseModel):
+    employee_id: int
+    employee_name: str
+    total_earned: float
+    total_advances_pending: float
+    balance: float
+    payslips: List[dict]
+
+
 class HrEmployeeCreate(BaseModel):
     full_name: str = Field(min_length=1, max_length=200)
     code: Optional[str] = Field(default=None, min_length=1, max_length=50)

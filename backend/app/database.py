@@ -33,12 +33,13 @@ DATABASE_POOL_RECYCLE = _pool_int_setting("DATABASE_POOL_RECYCLE", 3600, 30)
 # صمّام أمان (2026-11-27): أي ترانزاكشن يبقى خاملاً 120 ثانية يُقتل على مستوى قاعدة البيانات —
 # يمنع تسريب الجلسات (انقطاع العميل أثناء الطلب) من استنفاد الـ pool وتجميد الخدمة.
 _PG_SAFETY_OPTIONS = "-c idle_in_transaction_session_timeout=120000"
-_URL_OPTIONS = make_url(DATABASE_URL).query.get("options")
-_CONNECT_ARGS = (
-    {}
-    if DATABASE_URL.startswith("sqlite")
-    else {"options": " ".join(filter(None, (_PG_SAFETY_OPTIONS, _URL_OPTIONS)))}
-)
+# Preserve caller options (notably the schema selected for isolated Alembic runs).
+_CONNECT_ARGS: dict[str, str] = {}
+if DATABASE_URL.startswith("postgresql"):
+    _options = make_url(DATABASE_URL).query.get("options", "")
+    if not isinstance(_options, str):
+        raise ValueError("DATABASE_URL must specify options at most once")
+    _CONNECT_ARGS["options"] = f"{_options} {_PG_SAFETY_OPTIONS}".strip()
 
 engine = create_engine(
     DATABASE_URL,

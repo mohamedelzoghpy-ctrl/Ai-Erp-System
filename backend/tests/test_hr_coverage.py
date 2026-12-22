@@ -305,3 +305,16 @@ def test_wps_csv_content():
     body = resp.text
     assert emp["full_name"] in body
     assert "4500" in body
+
+
+def test_ledger_uses_posted_run_period():
+    c, _engine = _client()
+    emp = _mk_emp(c, "LED-1", "4000")
+    today = dt.date.today()
+    run = _mk_run(c, today.year, today.month)
+    assert c.post(f"/hr/payroll-runs/{run['id']}/post", json={}).status_code == 200
+    ledger = c.get(f"/hr/employees/{emp['id']}/ledger")
+    assert ledger.status_code == 200
+    row = ledger.json()
+    assert row["payslips"][0]["paid"] is False
+    assert row["balance"] == row["total_earned"] == row["payslips"][0]["net"]

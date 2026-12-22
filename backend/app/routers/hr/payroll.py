@@ -372,6 +372,53 @@ def delete_payroll_run(run_id: int, db: Session = Depends(get_db), user: models.
     db.commit()
 
 
+@router.get("/employees/{employee_id}/ledger", response_model=schemas.HrEmployeeLedgerOut)
+def get_employee_ledger(
+    employee_id: int,
+    db: Session = Depends(get_db),
+    _: models.User = Depends(require_permission_or_role("hr.payslip.view", "admin", "manager")),
+):
+    """كشف حساب موظف مجمّع: الرواتب المسجلة، السلف، والمستحقات المتبقية."""
+    company_id = db.info["company_id"]
+    emp = db.query(models.HrEmployee).filter(models.HrEmployee.company_id == company_id, models.HrEmployee.id == employee_id).one_or_none()
+    if emp is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "الموظف غير موجود")
+
+    # الرواتب المستحقة (المُرحّلة)
+    payslips = db.query(models.HrPayslip, models.HrPayrollRun).join(
+        models.HrPayrollRun, models.HrPayslip.run_id == models.HrPayrollRun.id
+    ).filter(
+        models.HrPayslip.employee_id == employee_id,
+        models.HrPayrollRun.company_id == company_id,
+        models.HrPayrollRun.status == "posted",
+    ).order_by(models.HrPayrollRun.year, models.HrPayrollRun.month).all()
+    _attach_paid_payment(db, company_id, [run for _, run in payslips])
+    total_earned = sum((s.net_pay for s, _ in payslips), Decimal("0"))
+    unpaid = sum((s.net_pay for s, run in payslips if not run.paid_payment_id), Decimal("0"))
+    total_advances = Decimal("0")
+    for adv in db.query(models.HrAdvance).filter_by(
+        company_id=company_id, employee_id=employee_id, status="active"
+    ):
+        consumed = db.query(func.sum(models.HrPayslipLine.amount)).join(
+            models.HrPayslip, models.HrPayslip.id == models.HrPayslipLine.payslip_id
+        ).join(models.HrPayrollRun, models.HrPayrollRun.id == models.HrPayslip.run_id).filter(
+            models.HrPayslipLine.advance_id == adv.id,
+            models.HrPayrollRun.company_id == company_id,
+            models.HrPayrollRun.status == "posted",
+        ).scalar() or Decimal("0")
+        total_advances += max(Decimal("0"), Decimal(adv.amount) - consumed)
+
+    return {
+        "employee_id": emp.id,
+        "employee_name": emp.full_name,
+        "total_earned": float(total_earned),
+        "total_advances_pending": float(total_advances),
+        "balance": float(unpaid - total_advances),
+        "payslips": [{"period": run.period_label, "net": float(p.net_pay), "paid": bool(run.paid_payment_id)} for p, run in payslips]
+    }
+
+
+
 @router.get("/payroll-runs/{run_id}/payslips", response_model=List[schemas.HrPayslipOut])
 def list_run_payslips(
     run_id: int,

@@ -235,13 +235,15 @@ def bom_cost_rollup(bom_id: int, db: Session = Depends(get_db), _: models.User =
             raise HTTPException(422, "قوائم المواد دائرية — لا يمكن حساب التكلفة المجمّعة")
         if pid in rollup_cache:
             return rollup_cache[pid]
+
         child = _bom_window_query(db, company_id, pid, date.today()).first()
         if child is not None and child.id != bom_id and child.items:
             cost = _bom_unit_cost(child, chain + (pid,))
             rollup_cache[pid] = cost
             return cost
+
         comp = db.get(models.Product, pid)
-        cost = dec(comp.cost_price) if comp else Decimal("0")
+        cost = dec(comp.cost_price if comp else 0)
         rollup_cache[pid] = cost
         return cost
 
@@ -293,7 +295,7 @@ def simulate_bom_mrp(
     bom = db.get(models.Bom, bom_id)
     if bom is None or bom.company_id != company_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"BOM {bom_id} not found")
-    
+
     out_qty = max(dec(bom.output_qty), Decimal("1"))
     ratio = dec(qty_planned) / out_qty
 
@@ -305,11 +307,11 @@ def simulate_bom_mrp(
         component = db.get(models.Product, item.component_id)
         if component is None:
             continue
-        
+
         # الكمية المطلوبة شاملة نسبة الهالك المتوقعة في الـ BOM
         scrap_mult = 1 + (dec(item.scrap_pct) / Decimal("100"))
         required = q3(dec(item.qty_per_output) * scrap_mult * ratio)
-        
+
         # الرصيد المتاح حالياً
         if raw_warehouse_id is not None:
             avail = stock.available(db, component.id, raw_warehouse_id)

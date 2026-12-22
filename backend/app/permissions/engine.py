@@ -5,7 +5,7 @@ from __future__ import annotations
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
-from typing import Dict, Optional, Set
+from typing import Dict, List, Optional, Set
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.concurrency import run_in_threadpool
@@ -103,6 +103,42 @@ def user_has_permission(perms: Set[str], *needed: str) -> bool:
     return any(p in perms for p in needed)
 
 
+def denied_nav_sections(db: Session, user, company_id: Optional[int] = None) -> List[str]:
+    """مفاتيح أقسام القائمة الجانبية المخفية على المستخدم بسحب (deny) صريح.
+
+    الافتراضي: ظاهر كما كان دائمًا — لا شيء مخفي. السحب الفردي لكود
+    ``nav.<section>.view`` (من شاشة الصلاحيات → سحب) يخفي القسم كاملاً
+    حتى لو كانت للمستخدم صلاحيات عناصر داخله. المديرون ({"*"}) لا يتأثرون —
+    سلوك محفوظ: السحوبات لا تنطبق عليهم أصلًا في effective_permissions.
+    """
+    from .catalog import NAV_SECTION_VISIBILITY
+
+    if company_id is None:
+        company_id = db.info.get("company_id")
+    if user.is_platform_admin or user_role(user) in ("admin", "manager"):
+        return []
+    if company_id is None:
+        return []
+    codes_to_key = {code: key for key, code in NAV_SECTION_VISIBILITY.items()}
+    # سحوبات المستخدم المنطبقة في هذه الشركة (بلا شروط مقارنة صريحة — filter_by).
+    denied_rows = db.query(models.UserPermissionOverride).filter_by(
+        user_id=user.id,
+        company_id=company_id,
+        effect="deny",
+    ).all()
+    if not denied_rows:
+        return []
+    denied_ids: set = {int(row.permission_id) for row in denied_rows}
+    # أكواد وحدة nav من الكتالوج المبذور — التقاطع مع السحوبات يتم في الذاكرة.
+    nav_rows = db.query(models.Permission).filter_by(module="nav").all()
+    hidden: set = set()
+    for row in nav_rows:
+        key = codes_to_key.get(row.code)
+        if key is not None and row.id in denied_ids:
+            hidden.add(key)
+    return sorted(hidden)
+
+
 current_permissions: ContextVar[Optional[Set[str]]] = ContextVar("current_permissions", default=None)
 
 
@@ -183,14 +219,36 @@ def can(*needed: str) -> bool:
 # 4) البوابة المركزية — تُركّب كـ dependency عام على مستوى التطبيق
 # ---------------------------------------------------------------------------
 
-def _gate_core(request: Request, method: str, path: str, token: Optional[str], db: Session):
+def _gate_core(
+    request: Request,
+    method: str,
+    path: str,
+    token: Optional[str],
+    db: Session,
+    image_token: Optional[str] = None,
+):
     """كل أعمال البوابة التي تلمس قاعدة البيانات — تُنفَّذ في threadpool وليس على حلقة الأحداث.
 
     إصلاح تجميد 2026-11-27: تشغيل استعلامات المصادقة على حلقة الأحداث كان يجمّد الخدمة كلها
     عند نفاد الـ pool (الانتظار على اللوب يمنع الـ teardown من إعادة الاتصالات — Deadlock ذاتي).
     يعيد (user, rule, perms) — والقيمة None للقاعدة تعني مسار ذاتي يمر بمصادقة فقط.
     """
-    user = get_current_user(request, token_header=token, db=db)  # يرفع 401/403 ويضبط db.info ويخزن في request.state
+    if image_token is not None:
+        # توكن صور (typ=image, قصير العمر) من itok — لا يصلح جلسة كاملة، ولا يُقبل
+        # بالترويسة (deps يرفضه)؛ هنا يُحلّ إلى ادعاءات ثم يُكمل مسار get_current_user العادي.
+        from ..security import decode_image_token
+
+        claims = decode_image_token(image_token)
+        if claims is None:
+            raise HTTPException(
+                status.HTTP_401_UNAUTHORIZED,
+                "توكن الصور غير صالح أو منتهي",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        request.state._image_token_claims = claims
+        user = get_current_user(request, token_header=None, db=db)
+    else:
+        user = get_current_user(request, token_header=token, db=db)  # يرفع 401/403 ويضبط db.info ويخزن في request.state
 
     if (method, path) in SELF_ENDPOINTS or is_self_route(method, path):
         return user, None, None
@@ -250,14 +308,15 @@ async def permission_gate(
     if (method, path) in PUBLIC_ENDPOINTS:
         return
 
-    # وسوم <img> لا ترسل ترويسات — تسمح بـ token في الاستعلام فقط لطلبات GET
-    # لمسارات الصور (ضيق عمداً؛ التوكن في الـ URL قد يظهر في سجلات البروكسي).
-    token = token or (
-        request.query_params.get("token") if method == "GET" and path.endswith("/image") else None
+    # وسوم <img> لا ترسل ترويسات — توكن صور مخصص قصير العمر (typ=image) في
+    # `itok` فقط لطلبات GET على مسارات الصور. توكن الجلسة الكامل لا يُقبل من
+    # الاستعلام إطلاقاً — كان يُسجَّل كاملاً في سجلات nginx/البروكسي (ملاحظة مراجعة 2026-11-29).
+    image_token = (
+        request.query_params.get("itok") if method == "GET" and path.endswith("/image") else None
     )
 
     # أعمال DB كاملة داخل threadpool — حلقة الأحداث لا تنتظر الاتصالات أبدًا (إصلاح تجميد 2026-11-27)
-    user, rule, perms = await run_in_threadpool(_gate_core, request, method, path, token, db)
+    user, rule, perms = await run_in_threadpool(_gate_core, request, method, path, token, db, image_token)
 
     if rule is None:
         return  # مسار ذاتي — مصادقة فقط

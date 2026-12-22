@@ -6,10 +6,13 @@ test.describe("الجلسة المصادقة", () => {
     await page.goto("/");
     await expect(page.getByRole("heading", { name: /لوحة|Dashboard|نظرة/ })).toBeVisible({ timeout: 10000 });
     // القائمة الجانبية موجودة (مجموعة المستخدمون ظاهرة للمدير)
-    await expect(page.getByRole("button", { name: "المستخدمون ▸" })).toBeVisible();
+    const users = page.getByRole("button", { name: /^المستخدمون/ });
+    await expect(users).toBeVisible();
+    await users.click();
+    await expect(page.locator('a[href="/users"]')).toBeVisible();
   });
 
-  test("صفحة الدخول تعرض النموذج عند إنهاء الجلسة", async ({ page, context }) => {
+  test("صفحة الدخول تعرض النموذج عند إنهاء الجلسة", async ({ page }) => {
     // جلسة غير مسجلة: امسح التوكن ثم افتح /login
     await page.goto("/");
     await page.evaluate(() => localStorage.removeItem("erp_token"));

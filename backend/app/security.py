@@ -124,3 +124,29 @@ def decode_access_token(token: str) -> Optional[dict]:
         return {"id": int(payload["sub"]), "ver": int(payload.get("ver", 1))}
     except (jwt.PyJWTError, KeyError, ValueError):
         return None
+
+
+# ---------------------------------------------------------------------------
+# توكن الصور — قصير العمر خاص بوسوم <img>: يُمرر في سترينغ الاستعلام (itok)
+# ولا يصلح جلسة كاملة (البوابة تقبله فقط لطلبات GET على مسارات الصور، والمصادقة
+# العادية بالترويسة ترفضه). تسريب محتمل في سجلات بروكسي يبقى محدود الأثر والزمن.
+# ---------------------------------------------------------------------------
+IMAGE_TOKEN_MINUTES = int(os.getenv("IMAGE_TOKEN_MINUTES", "10"))
+
+
+def create_image_token(user_id: int, token_version: int = 1, minutes: Optional[int] = None) -> str:
+    expire = datetime.now(timezone.utc) + timedelta(minutes=minutes or IMAGE_TOKEN_MINUTES)
+    return jwt.encode({"sub": str(user_id), "exp": expire, "ver": token_version, "typ": "image"}, SECRET_KEY, algorithm=ALGORITHM)
+
+
+def decode_image_token(token: str) -> Optional[dict]:
+    """Returns {id, ver} for an image token only — access/refresh tokens are rejected here."""
+    return _decode_typed(token, "image")
+
+
+def token_type(token: str) -> Optional[str]:
+    """نوع التوكن من حمولته ("access"/"refresh"/"image") — أو None إن كان غير صالح."""
+    try:
+        return jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM]).get("typ", "access")
+    except jwt.PyJWTError:
+        return None

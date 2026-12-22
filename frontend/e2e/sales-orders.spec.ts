@@ -6,8 +6,8 @@ test.describe("فاتورة البيع", () => {
     await page.goto("/sales-orders");
     await expect(page.getByRole("heading", { name: /مسودة المبيعات|المبيعات/ })).toBeVisible({ timeout: 10000 });
     await expect(page.getByRole("button", { name: /بيع جديد|جديد/ }).first()).toBeVisible();
-    const listState = page.locator("table").or(page.getByText(/لا توجد أوامر/)).first();
-    await expect(listState).toBeVisible();
+    const main = page.getByRole("main");
+    await expect(main.locator("tbody tr").first().or(main.getByText("لا توجد أوامر.", { exact: true }))).toBeVisible();
   });
 
   test("نافذة بيع جديد تفتح بحقل العميل والبنود", async ({ page }) => {

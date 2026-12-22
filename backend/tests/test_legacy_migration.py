@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from alembic.config import Config
 from alembic.script import ScriptDirectory
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import make_url
 
 
@@ -276,6 +276,19 @@ def main() -> None:
         _seed_legacy_data(isolated_url)
         _run_migration(isolated_url, "head")
         _verify_tenant_ownership(isolated_url)
+        schema_engine = create_engine(isolated_url)
+        try:
+            inspector = inspect(schema_engine)
+            assert any(c["name"] == "rep_id" and c["nullable"] for c in inspector.get_columns("sales_returns"))
+            assert any(i["column_names"] == ["rep_id"] for i in inspector.get_indexes("sales_returns"))
+            assert any(
+                fk["constrained_columns"] == ["rep_id"]
+                and fk["referred_table"] == "sales_reps"
+                and fk["options"].get("ondelete") == "SET NULL"
+                for fk in inspector.get_foreign_keys("sales_returns")
+            )
+        finally:
+            schema_engine.dispose()
         print("Legacy PostgreSQL data upgrade from 0008 to head preserved all seeded records.")
     finally:
         with admin_engine.begin() as connection:

@@ -24,6 +24,8 @@ test.describe("نماذج المستندات", () => {
     await page.goto("/doc-templates");
     await page.getByRole("button", { name: "معاينة" }).first().click();
     await expect(page.getByText("معاينة النموذج")).toBeVisible({ timeout: 10000 });
-    await expect(page.getByRole("button", { name: /طباعة/ })).toBeVisible();
+    const printButton = page.getByRole("button", { name: /طباعة/ }).first();
+    await expect(printButton).toBeVisible();
+    await expect(printButton).toBeEnabled();
   });
 });

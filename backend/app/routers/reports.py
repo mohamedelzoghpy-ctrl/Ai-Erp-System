@@ -90,12 +90,17 @@ def _low_stock_rows(db: Session, warehouse_id: Optional[int] = None, branch_id: 
             return p.reorder_level, "product"
         products = [
             p for p in products
-            if compared.get(p.id, 0) <= _effective_min(p)[0]  # type: ignore[union-attr,operator]
+            if _effective_min(p)[0] > 0
+            and compared.get(p.id, 0) <= _effective_min(p)[0]  # type: ignore[union-attr,operator]
         ]
     else:
         products = (
             db.query(models.Product)
-            .filter(models.Product.is_active.is_(True), models.Product.quantity <= models.Product.reorder_level)
+            .filter(
+                models.Product.is_active.is_(True),
+                models.Product.reorder_level > 0,
+                models.Product.quantity <= models.Product.reorder_level,
+            )
             .all()
         )
     if supplier_id:
@@ -1622,7 +1627,9 @@ def dashboard(
         return db.query(func.count(model.id)).scalar() or 0
 
     low = (
-        db.query(func.count(P.id)).filter(P.is_active.is_(True), P.quantity <= P.reorder_level).scalar() or 0
+        db.query(func.count(P.id))
+        .filter(P.is_active.is_(True), P.reorder_level > 0, P.quantity <= P.reorder_level)
+        .scalar() or 0
     )
     cost_value, sale_value = (
         db.query(
@@ -1785,7 +1792,11 @@ def dashboard_alerts(db: Session = Depends(get_db), _: models.User = Depends(req
         add("cheque_due", "warn", f"{due_cnt} شيك يستحق خلال 7 أيام", f"إجمالي {float(due_amt):,.2f} ج.م", count=int(due_cnt))
 
     # 3) المخزون: تحت حد الطلب (warn) + قارب عليه خلال 25% (info)
-    under = db.query(func.count(P.id)).filter(P.is_active.is_(True), P.quantity <= P.reorder_level).scalar() or 0
+    under = (
+        db.query(func.count(P.id))
+        .filter(P.is_active.is_(True), P.reorder_level > 0, P.quantity <= P.reorder_level)
+        .scalar() or 0
+    )
     if under:
         add("low_stock", "warn", f"{under} صنف تحت حد إعادة الطلب", "راجع تنبيهات نقص المخزون", link="/low-stock", count=under)
     near = (

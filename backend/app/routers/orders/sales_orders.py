@@ -36,7 +36,9 @@ def apply_sale_stock(db: Session, order, allow_expired: bool = False) -> None:
     shortages = [
         stock.shortage_message(db, p, order.warehouse_id, needed[pid])
         for pid, p in products.items()
-        if stock.available(db, pid, order.warehouse_id) < needed[pid]
+        if stock.available_to_issue(
+            db, pid, order.warehouse_id, exclude_sales_order_id=order.id
+        ) < needed[pid]
     ]
     if shortages:
         db.rollback()
@@ -49,7 +51,10 @@ def apply_sale_stock(db: Session, order, allow_expired: bool = False) -> None:
         stock.assert_no_pending_qc_lots(db, company_id, products[pid], order.warehouse_id, qty)
 
     for pid, qty in needed.items():
-        stock.move_stock(db, products[pid], order.warehouse_id, -qty, "sale", f"SO-{order.id}", user_id=order.created_by)
+        stock.move_stock(
+            db, products[pid], order.warehouse_id, -qty, "sale", f"SO-{order.id}",
+            user_id=order.created_by, reservation_sales_order_id=order.id,
+        )
         stock.consume_lots(db, products[pid], order.warehouse_id, qty, block_expired=not allow_expired)  # FEFO + حجب المنتهية
 
 
@@ -866,24 +871,13 @@ def reserve_sales_order(order_id: int, db: Session = Depends(get_db), user: mode
     items: dict = {}
     for it in order.items:
         items[it.product_id] = items.get(it.product_id, 0) + it.quantity
-    # المتاح للحجز = الرصيد − حجوزات الأوامر الأخرى على المخزن نفسه
-    reserved_others: dict = {}
-    res_rows = (
-        db.query(models.StockReservation.product_id, func.coalesce(func.sum(models.StockReservation.quantity), 0))
-        .filter(
-            models.StockReservation.warehouse_id == order.warehouse_id,
-            models.StockReservation.sales_order_id != order.id,
-            models.StockReservation.product_id.in_(list(items)),
-        )
-        .group_by(models.StockReservation.product_id)
-        .all()
-    )
-    for pid, q in res_rows:
-        reserved_others[pid] = Decimal(str(q))
+    # المتاح للحجز يطرح حجوزات التحويل وأوامر البيع الأخرى، مع استثناء حجز هذا الأمر للتحديث الذاتي.
     products = {pid: _locked_product(db, pid) for pid in sorted(items)}
     shortages = []
     for pid, qty in items.items():
-        available = stock.available(db, pid, order.warehouse_id) - reserved_others.get(pid, Decimal("0"))
+        available = stock.available_to_issue(
+            db, pid, order.warehouse_id, exclude_sales_order_id=order.id
+        )
         if available < qty:
             shortages.append(stock.shortage_message(db, products[pid], order.warehouse_id, qty))
     if shortages:

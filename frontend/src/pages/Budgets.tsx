@@ -152,7 +152,7 @@ export default function Budgets() {
       </PageHeader>
       <Alert>{list.error || act.error}</Alert>
 
-      <div style={{ display: "grid", gridTemplateColumns: "340px 1fr", gap: 14, alignItems: "start" }}>
+      <div className="budget-layout">
         <div>
           {/* إنشاء موازنة */}
           <div className="card card-pad" style={{ marginBottom: 12 }}>

@@ -285,6 +285,22 @@ def test_stock_document_edit_can_replace_and_add_products(api):
     assert by_wh(api, extra["id"])[warehouse["id"]] == 7
 
 
+def test_outgoing_stock_cannot_consume_pending_transfer_reservation(api):
+    main, shop = make_warehouses(api)
+    product = make_product(api, "ISSUE-TRANSFER-RES", 8, main["id"])
+    transfer = ok(api.post("/stock-transfers", json={
+        "from_warehouse_id": main["id"], "to_warehouse_id": shop["id"],
+        "items": [{"product_id": product["id"], "quantity": 6}],
+    }), 201)
+    response = api.post("/outgoing-stock", json={
+        "branch_id": main["branch_id"], "warehouse_id": main["id"],
+        "product_id": product["id"], "quantity": 3,
+    })
+    assert response.status_code == 409, response.text
+    assert by_wh(api, product["id"])[main["id"]] == 8
+    assert ok(api.get(f"/stock-transfers/{transfer['id']}"))["status"] == "pending"
+
+
 def test_outgoing_stock_rejects_overdraw_invalid_location_and_missing_product(api):
     main, shop = make_warehouses(api)
     product = make_product(api, "ISSUE-02", 2, main["id"])

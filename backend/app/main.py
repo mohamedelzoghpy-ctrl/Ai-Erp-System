@@ -206,7 +206,10 @@ async def _log_request_error(request: Request, *, kind: str, level: str, status_
 @app.exception_handler(StarletteHTTPException)
 async def http_exception_logger(request: Request, exc: StarletteHTTPException):
     """كل خطأ HTTP (4xx) يُسجل كتحذير — الأخطاء المتكررة تُحلل عبر /error-logs/summary."""
-    if request.url.path not in ("/health", "/"):
+    # Model discovery from local AI clients belongs in access logs only.
+    model_probe = (request.method == "GET" and request.url.path == "/v1/models"
+                   and exc.status_code == 404 and request.scope.get("route") is None)
+    if not model_probe and request.url.path not in ("/health", "/"):
         await _log_request_error(
             request,
             kind="http_4xx",

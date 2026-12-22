@@ -260,6 +260,11 @@ def operation_progress(
     op.qty_scrapped = dec(op.qty_scrapped) + qty_scrapped  # type: ignore
     if dec(op.qty_done) + dec(op.qty_scrapped) >= planned:
         op.status = "done"  # type: ignore
+        # التحقق من طاقة مركز العمل (Capacity Check)
+        if op.work_center and op.work_center.capacity_per_hour:
+            total_minutes_needed = op.run_minutes_per_unit * dec(op.qty_done)
+            if total_minutes_needed > (op.work_center.capacity_per_hour * 60 * 0.9):
+                audit(db, user, "warning", "capacity", op.work_center, f"تحذير: تجاوز طاقة مركز العمل {op.work_center.name}")
         op.completed_at = datetime.now(timezone.utc)  # type: ignore
     elif op.status == "pending":
         op.status = "in_progress"  # type: ignore
@@ -537,7 +542,6 @@ def close_production_order(
     # مع أبناء أنتجوا بعد دفعات الأب: نصيب الناتج على الرف يُعاد تقييمه أولًا (متأخرات التكلفة).
     variance = _wip_residual(db, po)
     _finalize_wip(db, po, user, f"Production Order {po.code}: فروق تصنيع")
-    audit(db, user, "update", "production_order", po, f"إنهاء {po.code} — فروق {variance}")
 
     po.status = "completed"  # type: ignore
     po.completed_at = datetime.now(timezone.utc)  # type: ignore

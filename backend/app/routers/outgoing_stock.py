@@ -335,11 +335,11 @@ def issue_outgoing_stock(
     quantity = stock.q3(payload.quantity)
     if quantity < 1:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "الكمية الصادرة يجب ألا تقل عن 1")
-    available = stock.available(db, product.id, warehouse.id)
+    available = stock.available_to_issue(db, product.id, warehouse.id)
     if quantity > available:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
-            f"الكمية المتاحة في مخزن «{warehouse.name}» هي {available} فقط — لا يمكن صرف {quantity}",
+            f"الكمية المتاحة غير المحجوزة في مخزن «{warehouse.name}» هي {available} فقط — لا يمكن صرف {quantity}",
         )
 
     selected_serials: list[models.ProductSerial] = []

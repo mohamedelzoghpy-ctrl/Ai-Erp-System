@@ -151,9 +151,15 @@ def executive_dashboard(
     overdue_amount = _q(aging_report.total_d31_60 + aging_report.total_d61_90 + aging_report.total_d90_plus)
     overdue_count = sum(1 for r in aging_report.rows if (r.d31_60 + r.d61_90 + r.d90_plus) > 0)
 
+    # إجمالي قيمة الإنتاج الجاري (WIP)
+    company_id = db.info["company_id"]
+    wip_val = db.query(func.sum(models.ProductionOrder.qty_planned * models.Product.cost_price)).join(models.Product, models.Product.id == models.ProductionOrder.product_id).filter(
+        models.ProductionOrder.company_id == company_id, models.ProductionOrder.status == 'in_progress').scalar() or ZERO
+
     return {
         "generated_at": now.isoformat(),
         "liquidity": {"cash": cash, "banks": banks, "total": cash + banks},
+        "manufacturing": {"wip_value": _q(wip_val)}, # قسم التصنيع المدمج
         "sales": {
             "today": sales_today, "yesterday": sales_yday, "today_delta_pct": _pct(sales_today, sales_yday),
             "month": sales_month, "prev_month": sales_prev, "month_delta_pct": _pct(sales_month, sales_prev),

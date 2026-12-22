@@ -46,6 +46,15 @@ class UserOut(ORMModel):
     branch_ids: List[int] = []
     warehouse_ids: List[int] = []
     permissions: List[str] = []
+    #: مفاتيح أقسام القائمة الجانبية المخفية بسحب صريح لكود nav.<section>.view
+    hidden_nav_sections: List[str] = []
+
+
+class ImageTokenOut(BaseModel):
+    """توكن صور قصير العمر لوسوم <img> — يُمرر في itok ولا يصلح جلسة كاملة."""
+
+    image_token: str
+    expires_minutes: int
 
 
 class CompanyCreate(BaseModel):

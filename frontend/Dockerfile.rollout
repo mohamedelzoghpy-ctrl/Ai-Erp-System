@@ -1,0 +1,17 @@
+# Use clean builds for all three inputs so old hashed chunks expire after two releases.
+# Existing tabs may lazy-load an earlier route after the frontend is replaced.
+ARG CURRENT
+ARG PREVIOUS
+ARG OLDER
+FROM ${OLDER} AS older
+FROM ${PREVIOUS} AS previous
+FROM ${CURRENT}
+USER root
+RUN --mount=type=bind,from=previous,source=/usr/share/nginx/html/assets,target=/prev \
+    --mount=type=bind,from=older,source=/usr/share/nginx/html/assets,target=/old \
+    set -eu; for file in /prev/* /old/*; do \
+      case "$file" in *-*.js|*-*.css|*-*.mjs|*-*.woff2|*-*.svg) \
+        target="/usr/share/nginx/html/assets/${file##*/}"; \
+        if [ ! -e "$target" ]; then cp "$file" "$target"; chmod 644 "$target"; fi ;; \
+      esac; done
+USER nginx

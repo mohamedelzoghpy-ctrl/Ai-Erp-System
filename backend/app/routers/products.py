@@ -132,15 +132,23 @@ def create_product(payload: schemas.ProductCreate, db: Session = Depends(get_db)
 
 
 def _availability_map(db: Session, product_ids: list) -> dict:
-    """حسابات التوفر (م3) — استعلامان مجمّعان للصفحة بلا N+1:
-    reserved: مجموع الحجوزات الصريحة لمسودات البيع · awaiting: المؤكدة غير المسلّمة.
-    متاح للبيع = الرصيد − الحجوزات (التأكيد يخصم المخزون فورًا في هذا النظام)."""
+    """حسابات التوفر — حجز مسودات البيع والتحويلات المعلقة، والتسليمات المؤكدة غير المسلمة."""
     if not product_ids:
         return {}
     reserved = dict(
         db.query(models.StockReservation.product_id, func.coalesce(func.sum(models.StockReservation.quantity), 0))
         .filter(models.StockReservation.product_id.in_(product_ids))
         .group_by(models.StockReservation.product_id)
+        .all()
+    )
+    transfer_reserved = dict(
+        db.query(models.StockTransferItem.product_id, func.coalesce(func.sum(models.StockTransferItem.quantity), 0))
+        .join(models.StockTransfer, models.StockTransfer.id == models.StockTransferItem.transfer_id)
+        .filter(
+            models.StockTransfer.status == "pending",
+            models.StockTransferItem.product_id.in_(product_ids),
+        )
+        .group_by(models.StockTransferItem.product_id)
         .all()
     )
     awaiting = dict(
@@ -155,7 +163,10 @@ def _availability_map(db: Session, product_ids: list) -> dict:
     )
     return {
         pid: {
-            "reserved": float(reserved.get(pid, 0) or 0),
+            "reserved": float(
+                (reserved.get(pid, 0) or 0)
+                + (transfer_reserved.get(pid, 0) or 0)
+            ),
             "awaiting_delivery": float(awaiting.get(pid, 0) or 0),
         }
         for pid in product_ids
@@ -222,6 +233,9 @@ def list_products(
         maxs = {pid: float(mx) for pid, _q, _mn, mx in pairs if mx is not None}
         for p in rows:
             p.warehouse_quantity = have.get(p.id, 0)
+            p.warehouse_available_to_issue = float(
+                stock.available_to_issue(db, p.id, stock_warehouse_id)
+            )
             p.warehouse_min_level = mins.get(p.id)
             p.warehouse_max_level = maxs.get(p.id)
     if stock_warehouse_id is not None:

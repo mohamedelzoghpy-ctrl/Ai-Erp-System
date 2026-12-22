@@ -65,9 +65,13 @@ def test_self_leave_request_and_own_scopes():
         client.patch(f"/hr/employees/{emp['id']}", json={"user_id": 1})
 
         lt = client.post("/hr/leave-types", json={"name": "سنوية إس", "days_per_year": "20"}).json()
+        # تواريخ نسبية: الموظف يُنشأ بتاريخ مباشرة اليوم، فأي تاريخ ثابت قد يصبح
+        # «قبل المباشرة» مع مرور الزمن (كان 2026-12-01/02 يفشل بعد 2026-12-03).
+        leave_start = date.today() + timedelta(days=30)
+        leave_end = leave_start + timedelta(days=1)
         req = client.post("/hr/me/leave-requests", json={
             "leave_type_id": lt["id"],
-            "from_date": "2026-12-01", "to_date": "2026-12-02",
+            "from_date": str(leave_start), "to_date": str(leave_end),
             "reason": "ظروف خاصة",
         })
         assert req.status_code == 201, req.text
@@ -80,11 +84,11 @@ def test_self_leave_request_and_own_scopes():
         # المدير يوافق من المسار المديري — الرصيد ينقص ويسيطل بطلب التقاطع
         rid = req.json()["id"]
         assert client.post(f"/hr/leave-requests/{rid}/approve", json={}).status_code == 200
-        bal = client.get("/hr/me/leave-balances?year=2026").json()
+        bal = client.get(f"/hr/me/leave-balances?year={leave_start.year}").json()
         assert len(bal) == 1 and bal[0]["used_days"] == "2.0" and bal[0]["remaining_days"] == "18.0"
 
         overlap = client.post("/hr/me/leave-requests", json={
-            "leave_type_id": lt["id"], "from_date": "2026-12-01", "to_date": "2026-12-01",
+            "leave_type_id": lt["id"], "from_date": str(leave_start), "to_date": str(leave_start),
         })
         assert overlap.status_code == 409
 
@@ -97,10 +101,11 @@ def test_self_leave_request_and_own_scopes():
 
         # قسائمي: فارغة قبل أي مسير؛ تظهر بعد إنشاء مسير وترحيل؟ ترحيل يحتاج راتب مبين بلا غياب
         assert client.get("/hr/me/payslips").json() == []
-        run = client.post("/hr/payroll-runs", json={"year": 2026, "month": 1}).json()
+        pay_year = date.today().year
+        run = client.post("/hr/payroll-runs", json={"year": pay_year, "month": 1}).json()
         assert client.post(f"/hr/payroll-runs/{run['id']}/post", json={}).status_code == 200
         slips = client.get("/hr/me/payslips").json()
-        assert len(slips) == 1 and slips[0]["year"] == 2026 and slips[0]["month"] == 1
+        assert len(slips) == 1 and slips[0]["year"] == pay_year and slips[0]["month"] == 1
         assert slips[0]["run_status"] == "posted" and slips[0]["base_salary"] == "7000.00"
     finally:
         app.dependency_overrides.pop(get_db, None)

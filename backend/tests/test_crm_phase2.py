@@ -119,6 +119,9 @@ def test_funnel_and_sources_analytics(api):
     make_lead(c, "مفتوح 1", "01000000034", source="social", expected_value="15000", status="contacted")
     make_lead(c, "مفتوح 2", "01000000035", source="exhibition", expected_value="25000")
 
+    comparisons = ok(c.get("/crm/reports/conversion-vs-actual"))["data"]
+    assert len(comparisons) == 2
+    assert all(row["actual_sales"] == 0 for row in comparisons)
     funnel = ok(c.get("/crm/reports/funnel"))
     stages = {s["stage"]: s for s in funnel["stages"]}
     assert stages["won"]["count"] == 2 and float(stages["won"]["expected_value"]) == 80000.0

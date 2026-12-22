@@ -101,7 +101,7 @@ function RecruitingCard({ setError }: { setError: (e: string | null) => void }) 
   const [pf, setPf] = useState({ title: "", openings: "1", dept: "", desc: "" });
   const [af, setAf] = useState({ posting: "", name: "", email: "", phone: "", source: "" });
 
-  const departments = useFetch(() => api.get<Department[]>("/departments"), "hr6-depts");
+  const departments = useFetch(() => api.get<Department[]>("/company/departments"), "hr6-depts");
   const [busy, setBusy] = useState(false);
 
   const submitPosting = async (e: FormEvent) => {
@@ -221,12 +221,16 @@ function RecruitingCard({ setError }: { setError: (e: string | null) => void }) 
       {openPosting && (
         <Modal title={t("إعلان وظيفة جديد")} onClose={() => setOpenPosting(false)}>
           <form onSubmit={submitPosting}>
-            <Alert>{null}</Alert>
+            {departments.error && (
+              <Alert>{t("تعذر تحميل الإدارات")} — {departments.error}
+                <button type="button" className="btn btn-sm" onClick={departments.reload}>{t("إعادة المحاولة")}</button>
+              </Alert>
+            )}
             <div className="form-grid">
               <Field label={t("المسمى*")}><input value={pf.title} onChange={(e) => setPf({ ...pf, title: e.target.value })} required minLength={3} /></Field>
               <Field label={t("عدد المناصب*")}><input type="number" min={1} max={100} value={pf.openings} onChange={(e) => setPf({ ...pf, openings: e.target.value })} required /></Field>
               <Field label={t("الإدارة")}>
-                <select value={pf.dept} onChange={(e) => setPf({ ...pf, dept: e.target.value })}>
+                <select disabled={departments.loading || !!departments.error} value={pf.dept} onChange={(e) => setPf({ ...pf, dept: e.target.value })}>
                   <option value="">—</option>
                   {(departments.data ?? []).map((d) => (<option key={d.id} value={d.id}>{d.name}</option>))}
                 </select>

@@ -1,6 +1,6 @@
 """Login, first-run setup and user management."""
 
-from typing import List, Optional
+from typing import List, Optional, cast
 
 import os
 import threading
@@ -22,7 +22,8 @@ from ..accounting import seed_default_coa, seed_default_cost_centers, seed_defau
 from ..audit import audit
 from ..database import get_db
 from ..deps import get_current_user, require_permission_or_role, require_admin
-from ..permissions import effective_permissions
+from ..permissions import denied_nav_sections, effective_permissions
+from ..security import IMAGE_TOKEN_MINUTES, create_image_token
 from ..security import (
     DUMMY_HASH,
     create_access_token,
@@ -207,7 +208,7 @@ def login(request: Request, form: OAuth2PasswordRequestForm = Depends(), db: Ses
         _failures.pop(key, None)
     audit(db, user, "login", "user", user.id, None)
     db.commit()
-    ver = int(user.token_version or 1)  # type: ignore
+    ver = int(cast(Optional[int], user.token_version) or 1)
     return schemas.Token(
         access_token=create_access_token(user.id, token_version=ver),
         refresh_token=create_refresh_token(user.id, token_version=ver),
@@ -228,7 +229,7 @@ def refresh_session(payload: RefreshIn, db: Session = Depends(get_db)):
     user = db.get(models.User, data["id"])
     if user is None or not user.is_active or int(user.token_version or 1) != data["ver"]:  # type: ignore
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "توكن التجديد غير صالح أو منتهي")
-    ver = int(user.token_version or 1)  # type: ignore
+    ver = int(cast(Optional[int], user.token_version) or 1)
     return schemas.Token(
         access_token=create_access_token(user.id, token_version=ver),
         refresh_token=create_refresh_token(user.id, token_version=ver),
@@ -239,6 +240,7 @@ def refresh_session(payload: RefreshIn, db: Session = Depends(get_db)):
 def me(user: models.User = Depends(get_current_user), db: Session = Depends(get_db)):
     out = schemas.UserOut.model_validate(user)
     out.permissions = sorted(effective_permissions(db, user))
+    out.hidden_nav_sections = denied_nav_sections(db, user)
     out.accounting_read_only = bool(db.info.get("accounting_read_only", False))
     return out
 
@@ -249,6 +251,18 @@ def my_companies(user: models.User = Depends(get_current_user), db: Session = De
     memberships = db.query(models.UserCompanyMembership).filter(models.UserCompanyMembership.user_id == user.id).all()
     ids = [m.company_id for m in memberships]
     return db.query(models.Company).filter(models.Company.id.in_(ids), models.Company.is_active.is_(True)).all()
+
+
+@router.post("/image-token", response_model=schemas.ImageTokenOut)
+def issue_image_token(user: models.User = Depends(get_current_user)):
+    """توكن صور قصير العمر (typ=image) لوسوم <img> — يُمرر في itok ولا يصلح جلسة كاملة.
+
+    بدل تمرير توكن الجلسة الكامل في سترينغ الاستعلام الذي يُسجَّل في سجلات البروكسي."""
+    ver = int(cast(Optional[int], user.token_version) or 1)
+    return schemas.ImageTokenOut(
+        image_token=create_image_token(user.id, token_version=ver),
+        expires_minutes=IMAGE_TOKEN_MINUTES,
+    )
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
@@ -313,6 +327,7 @@ def switch_company(payload: schemas.SwitchCompany, db: Session = Depends(get_db)
     db.refresh(user)
     out = schemas.UserOut.model_validate(user)
     out.permissions = sorted(effective_permissions(db, user, company_id=payload.company_id))
+    out.hidden_nav_sections = denied_nav_sections(db, user, company_id=payload.company_id)
     out.accounting_read_only = bool(membership.accounting_read_only)
     return out
 

@@ -191,8 +191,8 @@ def test_lot_write_off_posts_variance_journal(api):
     assert items[inv.id] == (Decimal("0"), Decimal("10.00"))
 
 
-def test_stock_import_posts_variance_journal(api):
-    """رفع أرصدة المخزون من ملف: قيمة الرفع تُرحَّل على الدفاتر بمرجع الدفعة."""
+def test_stock_import_posts_opening_journal(api):
+    """رفع أرصدة بداية المدة: قيمة المخزون تقابل حقوق الأرصدة الافتتاحية لا الأرباح."""
     c, factory = api
     company_id = _company_id(factory)
     w = c.post("/warehouses", json={"name": "Main", "code": "W1"}).json()
@@ -211,9 +211,25 @@ def test_stock_import_posts_variance_journal(api):
     assert len(entries) == 1, "الاستيراد يجب أن يرحّل قيمة الرفع"
     items = {i.account_id: (i.debit, i.credit) for i in entries[0].items}
     inv = _account(factory, company_id, "1101")
-    var = _account(factory, company_id, "5295")
+    opening = _account(factory, company_id, "3900")
+    variance = _account(factory, company_id, "5295")
     assert items[inv.id] == (Decimal("40.00"), Decimal("0"))    # 10 × 4
-    assert items[var.id] == (Decimal("0"), Decimal("40.00"))
+    assert items[opening.id] == (Decimal("0"), Decimal("40.00"))
+    assert variance.id not in items
+
+    undone = c.post(f"/data-io/warehouses/stock/undo?warehouse_id={w['id']}")
+    assert undone.status_code == 200, undone.text
+    db = factory()
+    try:
+        undo_entry = db.query(models.JournalEntry).filter(
+            models.JournalEntry.company_id == company_id,
+            models.JournalEntry.reference.like("stock-undo:%"),
+        ).one()
+        undo_items = {i.account_id: (i.debit, i.credit) for i in undo_entry.items}
+        assert undo_items[inv.id] == (Decimal("0"), Decimal("40.00"))
+        assert undo_items[opening.id] == (Decimal("40.00"), Decimal("0"))
+    finally:
+        db.close()
 
 
 # ---------------------------------------------------------------- القيد الافتتاحي للمخزون (إغلاق G1 بالكامل)

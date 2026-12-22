@@ -284,8 +284,19 @@ def convert_lead(
         email=lead.email,
         address=lead.address,
     )
+    # ترحيل القيمة المتوقعة كحد ائتماني مبدئي للعميل
+    customer.credit_limit = lead.expected_value
+
     db.add(customer)
     db.flush()
+
+    # أتمتة: إنشاء مهمة متابعة تلقائية لإرسال عرض سعر
+    db.add(models.CrmActivity(
+        company_id=lead.company_id, lead_id=lead.id, kind="task",
+        body="مهمة تلقائية: إرسال عرض سعر بعد التحويل لعميل",
+        due_at=datetime.now(timezone.utc) + timedelta(days=1),
+        created_by=user.id,
+    ))
     lead.converted_customer_id = customer.id
     lead.status = "won"
     db.add(models.CrmActivity(
@@ -372,6 +383,34 @@ def crm_funnel(db: Session = Depends(get_db)):
         lost_count=len(lost), win_rate_pct=win_rate,
         avg_won_value=avg_won, avg_days_to_win=avg_days,
     )
+
+
+@router.get("/reports/conversion-vs-actual")
+def crm_conversion_actual(db: Session = Depends(get_db)):
+    """مقارنة القيمة المتوقعة للقادة (عند التحويل) مقابل المبيعات الفعلية للعملاء الناتجة عنهم."""
+    company_id = db.info["company_id"]
+    leads = db.query(models.CrmLead).filter(
+        models.CrmLead.company_id == company_id,
+        models.CrmLead.converted_customer_id.isnot(None)
+    ).all()
+
+    report_data = []
+    for l in leads:
+        # Sum sales orders for the customer converted from this lead
+        actual_sales = db.query(func.sum(models.SalesOrder.total_amount)).filter(
+            models.SalesOrder.company_id == company_id,
+            models.SalesOrder.customer_id == l.converted_customer_id,
+            models.SalesOrder.status == 'confirmed'
+        ).scalar() or Decimal("0")
+
+        report_data.append({
+            "lead_code": l.code,
+            "lead_name": l.name,
+            "expected_value": float(l.expected_value or 0),
+            "actual_sales": float(actual_sales),
+            "variance": float(actual_sales - (l.expected_value or 0))
+        })
+    return {"data": report_data}
 
 
 @router.get("/reports/sources", response_model=List[schemas.CrmSourceRow])

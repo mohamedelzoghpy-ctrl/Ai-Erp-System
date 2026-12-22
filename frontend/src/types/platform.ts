@@ -17,6 +17,8 @@ export interface User {
   all_branches?: boolean;
   permissions?: string[];
   active_company_id?: number | null;
+  /** أقسام القائمة الجانبية المخفية بسحب صريح لكود nav.<section>.view */
+  hidden_nav_sections?: string[];
 }
 
 export interface Company {

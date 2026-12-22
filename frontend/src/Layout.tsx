@@ -12,6 +12,8 @@ export default function Layout() {
   const { user, logout, isPlatformAdmin, can } = useAuth();
   const { t, lang, setLang } = useI18n();
   const navigate = useNavigate();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuButton = useRef<HTMLButtonElement>(null);
   const companies = useFetch(() => (isPlatformAdmin ? api.get<Company[]>("/platform/companies") : api.get<Company[]>("/auth/companies")), "my-companies");
   const pending = useFetch(() => (can("inventory.transfer.view") ? api.get<{ count: number }>("/stock-transfers/pending-count") : Promise.resolve({ count: 0 })), "pending-transfers");
   const link = ({ isActive }: { isActive: boolean }) => (isActive ? "active" : undefined);
@@ -210,17 +212,25 @@ export default function Layout() {
     ],
   });
 
+  // ==== الأقسام المخفية: سحب فردي لكود nav.<section>.view يخفي القسم كاملاً ====
+  // الافتراضي ظاهر كما كان — القائمة المحفوظة من /auth/me (hidden_nav_sections)
+  // تُلغي ظهور المجموعة بأكملها من القائمة ومن لوحة البحث السريع معًا.
+  const hiddenNavKeys: string[] = user?.hidden_nav_sections ?? [];
+  // navSections يُعاد بناؤها كل رسم من الصلاحيات، فاستخدام useMemo هنا بلا فائدة
+  // وكان يفرض اعتمادًا محسوبًا (join) يخالف react-hooks/use-memo. الفلترة رخيصة.
+  const visibleNavSections = navSections.filter((sec) => !hiddenNavKeys.includes(sec.key));
+
   // ==== عناصر لوحة البحث السريع: كل الشاشات المسموح بها لصلاحيات المستخدم ====
   const paletteItems = useMemo(
     () =>
-      navSections.flatMap((sec) =>
+      visibleNavSections.flatMap((sec) =>
         sec.items
           .filter((it) => can(it.perm))
           .map((it) => ({ to: it.to, label: it.label, section: sec.title })),
       ),
     // navSections تُبنى من الصلاحيات — إعادة الحساب مع تغيّرها مقصود
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [can, t, lang],
+    [visibleNavSections, can, t, lang],
   );
   const pq = paletteQuery.trim().toLowerCase();
   const paletteResults = pq
@@ -247,7 +257,24 @@ export default function Layout() {
           <div className="welcome-sub">{t("welcome.title")} — {t("welcome.sub")}</div>
         </div>
       )}
-      <aside className="sidebar">
+      <button type="button" className="mobile-menu" ref={menuButton}
+        aria-expanded={menuOpen} aria-controls="main-sidebar"
+        onKeyDown={event => { if (event.key === "Escape") setMenuOpen(false); }}
+        onClick={() => setMenuOpen(value => !value)}>
+        <span aria-hidden="true">{menuOpen ? "×" : "☰"}</span>
+        {lang === "ar" ? (menuOpen ? "إغلاق القائمة" : "القائمة") : (menuOpen ? "Close menu" : "Menu")}
+        <b dir="ltr">MOZAD</b>
+      </button>
+      <aside id="main-sidebar" className="sidebar" data-open={menuOpen}
+        onKeyDown={event => {
+          if (event.key === "Escape" && menuOpen) {
+            setMenuOpen(false);
+            menuButton.current?.focus();
+          }
+        }}
+        onClick={event => {
+          if ((event.target as Element).closest("a, .nav-company-admin")) setMenuOpen(false);
+        }}>
         <div className="brand">
           <div className="brand-mark" aria-hidden="true">MZ</div>
           <div className="brand-text">
@@ -263,7 +290,7 @@ export default function Layout() {
         </div>
         <nav className="nav">
           <NavLink to="/" end className={link}>{t("nav.dashboard")}</NavLink>
-          {navSections.map((sec) => {
+          {visibleNavSections.map((sec) => {
             // إعدادات الشركة تُخفى عن مدير المنصة (يديرها من "إدارة الشركات") —
             // والاستثناء على مستوى العنصر لا المجموعة كي تظهر بقية عناصر المجموعة (نماذج المستندات)
             const visible = sec.items.filter(

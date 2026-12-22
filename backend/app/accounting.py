@@ -368,10 +368,27 @@ def post_stock_variance(
     description: str,
     date=None,
 ) -> Optional["models.JournalEntry"]:
-    """ترحيل فرق قيمة مخزون (تسوية/جرد/هالك/استيراد) — المقعد فروقات الجرد 5295."""
+    """ترحيل فرق قيمة مخزون (تسوية/جرد/هالك) — المقعد فروقات الجرد 5295."""
     return post_inventory_value_change(
         db, company_id, user_id, value_delta,
         counter_code=STOCK_VARIANCE_ACCOUNT_CODE,
+        reference=reference, description=description, date=date,
+    )
+
+
+def post_opening_stock(
+    db: Session,
+    company_id: int,
+    user_id: Optional[int],
+    value_delta: Decimal,
+    reference: str,
+    description: str,
+    date=None,
+) -> Optional["models.JournalEntry"]:
+    """ترحيل رصيد مخزون افتتاحي (استيراد/تراجع) مقابل حقوق الأرصدة الافتتاحية 3900."""
+    return post_inventory_value_change(
+        db, company_id, user_id, value_delta,
+        counter_code=OPENING_BALANCE_ACCOUNT_CODE,
         reference=reference, description=description, date=date,
     )
 

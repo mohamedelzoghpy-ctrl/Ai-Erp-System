@@ -35,6 +35,8 @@ SELF_ENDPOINTS: Set[Tuple[str, str]] = {
     ("POST", "/auth/logout"),
     ("POST", "/auth/logout-all"),
     ("POST", "/auth/change-password"),
+    # توكن الصور القصير — خاص بالمستخدم: مصادقة فقط (وسوم <img> لا ترسل ترويسات)
+    ("POST", "/auth/image-token"),
     # صندوق الإشعارات الشخصي (جرس الواجهة) — خاص بالمستخدم: مصادقة فقط
     ("GET", "/notifications"),
     ("GET", "/notifications/export"),
@@ -385,6 +387,7 @@ ROUTE_RULES: List[RouteRule] = [
     _rule("POST", "/hr/payroll-runs", "hr.payroll.create"),
     _rule("DELETE", "/hr/payroll-runs/{run_id}", "hr.payroll.delete"),
     _rule("GET", "/hr/payroll-runs/{run_id}/payslips", "hr.payslip.view"),
+    _rule("GET", "/hr/employees/{employee_id}/ledger", "hr.payslip.view"),
     _rule("POST", "/hr/payroll-runs/{run_id}/post", "hr.payroll.post"),
     _rule("POST", "/hr/payroll-runs/{run_id}/pay", "hr.payroll.post"),
     _rule("POST", "/sales-orders/{order_id}/convert", "sales.order.create"),
@@ -836,6 +839,7 @@ ROUTE_RULES: List[RouteRule] = [
     _rule("POST", "/crm/activities/{activity_id}/complete", "crm.lead.update"),
     _rule("GET", "/crm/tasks", "crm.lead.view"),
     _rule("GET", "/crm/reports/funnel", "crm.lead.view"),
+    _rule("GET", "/crm/reports/conversion-vs-actual", "crm.lead.view"),
     _rule("GET", "/crm/reports/sources", "crm.lead.view"),
     _rule("GET", "/crm/reports/reps-performance", "crm.lead.view"),
     _rule("GET", "/crm/reports/stale", "crm.lead.view"),

@@ -2,9 +2,9 @@ name: ERP CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, feat/free-render-neon-staging]
   pull_request:
-    branches: [main]
+    branches: [main, feat/free-render-neon-staging]
   workflow_dispatch:
 
 permissions:

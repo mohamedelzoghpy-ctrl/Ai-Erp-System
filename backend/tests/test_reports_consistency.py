@@ -105,6 +105,29 @@ def test_balance_sheet_equation_and_pl_cross_check(api):
     assert Decimal(str(bs["total_assets"])) == Decimal(str(bs["total_liabilities"])) + Decimal(str(bs["total_equity"]))
 
 
+def test_zero_reorder_level_is_not_a_low_stock_alert(api):
+    """حد الطلب غير المضبوط (صفر) لا يُعامل كنقص مخزون ولا كتوصية إعادة طلب."""
+    warehouse = ok(api.post("/warehouses", json={"name": "Main", "code": "W1"}), 201)
+    unconfigured = ok(api.post("/products", json={
+        "sku": "NO-ROP", "name": "بدون حد إعادة طلب", "sale_price": "10",
+        "cost_price": "5", "quantity": 0, "reorder_level": 0,
+    }), 201)
+    configured = ok(api.post("/products", json={
+        "sku": "HAS-ROP", "name": "له حد إعادة طلب", "sale_price": "10",
+        "cost_price": "5", "quantity": 2, "reorder_level": 5, "warehouse_id": warehouse["id"],
+    }), 201)
+
+    low_stock = ok(api.get("/reports/low-stock"))
+    assert [row["id"] for row in low_stock] == [configured["id"]]
+    assert unconfigured["id"] not in {row["id"] for row in low_stock}
+
+    dashboard = ok(api.get("/reports/dashboard"))
+    assert dashboard["low_stock_products"] == 1
+    alerts = ok(api.get("/reports/dashboard/alerts"))
+    low_alert = next(alert for alert in alerts if alert["kind"] == "low_stock")
+    assert low_alert["count"] == 1
+
+
 def test_date_windows_zero_out_correctly(api):
     """النطاق الزمني يعمل: فترة قبل العمليات = أصفار، وبعدها = القيم كاملة."""
     _seed_operations(api)

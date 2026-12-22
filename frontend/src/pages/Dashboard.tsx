@@ -164,7 +164,7 @@ export default function Dashboard() {
     () => (isManager ? api.get<InventoryValuationRow[]>("/reports/inventory-valuation") : Promise.resolve(null)),
     `v${isManager}`,
   );
-  const pnl = useFetch(() => (isManager ? api.get<{ total_revenue: string; total_expenses: string; net_profit: string }>(`/reports/financial/profit-loss`) : Promise.resolve(null)), `pnl${isManager}`);
+  const pnl = useFetch(() => (isManager ? api.get<{ total_revenue: string; total_expenses: string; net_profit: string }>(`/reports/financial/profit-loss?date_from=${dateFrom}&date_to=${dateTo}`) : Promise.resolve(null)), `pnl${rangeKey}${isManager}`);
   const bs = useFetch(() => (isManager ? api.get<{ total_assets: string; total_liabilities: string; total_equity: string; is_balanced: boolean }>(`/reports/financial/balance-sheet`) : Promise.resolve(null)), `bs${isManager}`);
   const cashflow = useFetch(() => (isManager ? api.get<any>("/reports/financial/cash-flow-forecast?days=30") : Promise.resolve(null)), `cf${isManager}`);
   const alerts = useFetch(() => (isManager ? api.get<SmartAlert[]>("/reports/dashboard/alerts") : Promise.resolve([])), `alerts${isManager}`);

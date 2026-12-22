@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { useAuth } from "../auth";
@@ -14,26 +14,35 @@ interface Line {
   quantity: string;
 }
 
+function validQuantity(value: string, rejected = 0) {
+  const n = Number(value);
+  return n > 0 && n + rejected >= 1 && n + rejected < 1e9 && Number(n.toFixed(3)) === n;
+}
+
+function canEditTransfer(tr: StockTransfer) {
+  if (tr.status === "completed") return tr.items.some(i => i.quantity > (i.rejected_quantity ?? 0));
+  return tr.status === "in_transit" && tr.items.every(i => !i.received_quantity && !i.rejected_quantity);
+}
+
 function NewTransfer({ onClose, onDone }: { onClose: () => void; onDone: (t: StockTransfer) => void }) {
   const warehouses = useFetch(() => api.get<Warehouse[]>("/warehouses?is_active=true&limit=500"), "tr-wh");
   const { t } = useI18n();
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [notes, setNotes] = useState("");
-  const [valuation, setValuation] = useState("cost");
   const [lines, setLines] = useState<Line[]>([]);
   const [picked, setPicked] = useState<Product | null>(null);
   const act = useAction();
   const opsWarehouses = (warehouses.data ?? []).filter((w) => !w.is_transit); // العابر ليس مصدرًا أو هدفًا
 
-  const have = (p: Product) => p.warehouse_quantity ?? 0;
+  const have = (p: Product) => p.warehouse_available_to_issue ?? p.warehouse_quantity ?? 0;
   const over = lines.filter((l) => Number(l.quantity) > have(l.product));
   const valid =
     !!from &&
     !!to &&
     from !== to &&
     lines.length > 0 &&
-    lines.every((l) => Number.isInteger(Number(l.quantity)) && Number(l.quantity) > 0) &&
+    lines.every((l) => validQuantity(l.quantity)) &&
     over.length === 0;
 
   const addPicked = (p: Product | null) => {
@@ -52,7 +61,6 @@ function NewTransfer({ onClose, onDone }: { onClose: () => void; onDone: (t: Sto
         from_warehouse_id: Number(from),
         to_warehouse_id: Number(to),
         notes: notes || null,
-        valuation,
         items: lines.map((l) => ({ product_id: l.product.id, quantity: Number(l.quantity) })),
       });
       onDone(t);
@@ -126,7 +134,7 @@ function NewTransfer({ onClose, onDone }: { onClose: () => void; onDone: (t: Sto
                       <input
                         type="number"
                         min="1"
-                        step="1"
+                        step="0.001"
                         style={{ width: 90 }}
                         value={l.quantity}
                         aria-label={`${t("كمية ")}${l.product.name}`}
@@ -148,12 +156,7 @@ function NewTransfer({ onClose, onDone }: { onClose: () => void; onDone: (t: Sto
         <Field label={t("ملاحظات")}>
           <input value={notes} onChange={(e) => setNotes(e.target.value)} />
         </Field>
-        <Field label={t("تقييم التحويل")}>
-          <select value={valuation} onChange={(e) => setValuation(e.target.value as "cost" | "sale")} aria-label={t("تقييم التحويل")}>
-            <option value="cost">{t("سعر التكلفة")}</option>
-            <option value="sale">{t("سعر البيع")}</option>
-          </select>
-        </Field>
+        <p className="muted">{t("تُحوّل القيمة الدفترية بالتكلفة، دون تغيير صافي قيمة المخزون.")}</p>
         <div className="actions">
           <button type="submit" className="btn btn-primary" disabled={!valid || act.busy}>
             {t("تنفيذ التحويل")}
@@ -170,46 +173,44 @@ function NewTransfer({ onClose, onDone }: { onClose: () => void; onDone: (t: Sto
 function EditTransfer({ t: trf, onClose, onDone }: { t: StockTransfer; onClose: () => void; onDone: () => void }) {
   const { t } = useI18n();
   const warehouses = useFetch(() => api.get<Warehouse[]>("warehouses?is_active=true&limit=500"), "edit-tr-wh");
-  const products = useFetch(() => api.get<Product[]>("products?limit=1000&is_active=true"), "edit-tr-prod");
   const [from, setFrom] = useState(String(trf.from_warehouse_id));
   const [to, setTo] = useState(String(trf.to_warehouse_id));
   const [notes, setNotes] = useState(trf.notes ?? "");
-  const [valuation, setValuation] = useState(trf.valuation ?? "cost");
-  const [lines, setLines] = useState<Line[]>([]);
+  const returned = new Map(trf.items.map(i => [i.product_id, i.rejected_quantity ?? 0]));
+  const hasReturns = trf.items.some(i => (i.rejected_quantity ?? 0) > 0);
+  // Use the document itself, including inactive products and items outside the lookup page.
+  const [lines, setLines] = useState<{ product: Pick<Product, "id" | "name" | "sku">; quantity: string }[]>(() =>
+    trf.items.flatMap(i => {
+      const qty = Number((i.quantity - (i.rejected_quantity ?? 0)).toFixed(3));
+      return qty > 0 ? [{
+        product: { id: i.product_id, name: i.product_name ?? String(i.product_id), sku: i.sku ?? "" },
+        quantity: String(qty),
+      }] : [];
+    }),
+  );
   const [picked, setPicked] = useState<Product | null>(null);
   const act = useAction();
-  const initialized = useRef(false);
   const opsWarehouses = (warehouses.data ?? []).filter((w) => !w.is_transit);
-
-  useEffect(() => {
-    if (!products.data || initialized.current) return;
-    const byId = new Map(products.data.map((p) => [p.id, p]));
-    setLines(trf.items.flatMap((it) => {
-      const product = byId.get(it.product_id);
-      return product ? [{ product, quantity: String(it.quantity) }] : [];
-    }));
-    initialized.current = true;
-  }, [products.data, trf.items]);
 
   const valid =
     !!from && !!to && from !== to && lines.length > 0 &&
-    lines.every((l) => Number.isInteger(Number(l.quantity)) && Number(l.quantity) > 0);
+    lines.every((l) => validQuantity(l.quantity, returned.get(l.product.id)));
 
   const addPicked = (p: Product | null) => {
     setPicked(null);
     if (!p) return;
     setLines((ls) => (ls.some((l) => l.product.id === p.id) ? ls : [...ls, { product: p, quantity: "1" }]));
   };
-  const changeFrom = (v: string) => { setFrom(v); setLines([]); };
+  const changeFrom = (v: string) => { setFrom(v); };
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    if (!valid) return;
     void act.run(async () => {
       await api.put(`/stock-transfers/${trf.id}/edit`, {
         from_warehouse_id: Number(from),
         to_warehouse_id: Number(to),
         notes: notes || null,
-        valuation,
         items: lines.map((l) => ({ product_id: l.product.id, quantity: Number(l.quantity) })),
       });
       toast(`${t("تم تحديث التحويل")} TR-${trf.id} ${t("بنفس الرقم")}`);
@@ -220,22 +221,21 @@ function EditTransfer({ t: trf, onClose, onDone }: { t: StockTransfer; onClose: 
   return (
     <Modal title={`✏️ ${t("تحويل ")}TR-${trf.id}`} onClose={onClose} wide>
       <form onSubmit={submit}>
-        <Alert>{act.error || warehouses.error || products.error}</Alert>
+        <Alert>{act.error || warehouses.error}</Alert>
         {/* شارة وضع التعديل — الحفظ يحدّث نفس التحويل ولا ينشئ جديدًا */}
         <Alert kind="info">
           ✏️ {t("وضع تعديل التحويل")} TR-{trf.id} — {t("الحفظ يحدّثه بنفس الرقم")}
         </Alert>
-        {products.loading && !products.data ? <Loading /> : (
-          <>
+        {hasReturns && <Alert kind="info">{t("عدّل المقبول فقط. يحتفظ التحويل بالكميات المرفوضة ومخازنها.")}</Alert>}
             <div className="grid-2">
               <Field label={t("من مخزن")}>
-                <select value={from} onChange={(e) => changeFrom(e.target.value)} required>
+                <select disabled={hasReturns} value={from} onChange={(e) => changeFrom(e.target.value)} required>
                   <option value="">{t("— اختر —")}</option>
                   {opsWarehouses.map((w) => (<option key={w.id} value={w.id}>{w.name}</option>))}
                 </select>
               </Field>
               <Field label={t("إلى مخزن")}>
-                <select value={to} onChange={(e) => setTo(e.target.value)} required>
+                <select disabled={hasReturns} value={to} onChange={(e) => setTo(e.target.value)} required>
                   <option value="">{t("— اختر —")}</option>
                   {opsWarehouses.filter((w) => String(w.id) !== from).map((w) => (<option key={w.id} value={w.id}>{w.name}</option>))}
                 </select>
@@ -256,13 +256,13 @@ function EditTransfer({ t: trf, onClose, onDone }: { t: StockTransfer; onClose: 
             {lines.length > 0 && (
               <div className="table-wrap">
                 <table>
-                  <thead><tr><th>{t("الصنف")}</th><th className="num">{t("الكمية")}</th><th /></tr></thead>
+                  <thead><tr><th>{t("الصنف")}</th><th className="num">{hasReturns ? t("المقبول") : t("الكمية")}</th><th /></tr></thead>
                   <tbody>
                     {lines.map((l) => (
                       <tr key={l.product.id}>
                         <td>{l.product.name} ({l.product.sku})</td>
                         <td className="num">
-                          <input type="number" min="1" step="1" style={{ width: 90 }} value={l.quantity}
+                          <input type="number" min="0.001" step="0.001" style={{ width: 90 }} value={l.quantity}
                             onChange={(e) => setLines((ls) => ls.map((x) => x.product.id === l.product.id ? { ...x, quantity: e.target.value } : x))} />
                         </td>
                         <td className="actions">
@@ -275,18 +275,10 @@ function EditTransfer({ t: trf, onClose, onDone }: { t: StockTransfer; onClose: 
               </div>
             )}
             <Field label={t("ملاحظات")}><input value={notes} onChange={(e) => setNotes(e.target.value)} /></Field>
-            <Field label={t("تقييم التحويل")}>
-              <select value={valuation} onChange={(e) => setValuation(e.target.value as "cost" | "sale")}>
-                <option value="cost">{t("سعر التكلفة")}</option>
-                <option value="sale">{t("سعر البيع")}</option>
-              </select>
-            </Field>
             <div className="actions">
               <button type="submit" className="btn btn-primary" disabled={!valid || act.busy}>{t("transfers.saveEdits")}</button>
               <button type="button" className="btn" onClick={onClose}>إلغاء</button>
             </div>
-          </>
-        )}
       </form>
     </Modal>
   );
@@ -301,7 +293,7 @@ function ViewTransfer({ t: trf, onClose, onApprove, onReject, onEdit, onDelete, 
       <p>
         {t("من ")}<b>{trf.from_warehouse_name}</b>{t(" إلى ")}<b>{trf.to_warehouse_name}</b> · {dateTime(trf.created_at)} · {trf.username ?? "—"}
       </p>
-      <p className="muted">{t("تقييم التحويل: ")}{trf.valuation === "sale" ? t("سعر البيع") : t("سعر التكلفة")}{trf.booked_value != null && trf.status === "in_transit" ? ` · ${t("مخزون تحت النقل: ")}${num(Number(trf.booked_value))}` : ""}</p>
+      <p className="muted">{t("التقييم المحاسبي بالتكلفة الدفترية")}{trf.booked_value != null && trf.status === "in_transit" ? ` · ${t("مخزون تحت النقل: ")}${num(Number(trf.booked_value))}` : ""}</p>
       <div className="table-wrap">
         <table>
           <thead>
@@ -310,19 +302,22 @@ function ViewTransfer({ t: trf, onClose, onApprove, onReject, onEdit, onDelete, 
               <th>{t("الصنف")}</th>
               <th className="num">{t("الكمية")}</th>
               <th className="num">{t("المُستلم")}</th>
+              <th className="num">{t("المرفوض")}</th>
               <th className="num">{t("في الطريق")}</th>
             </tr>
           </thead>
           <tbody>
             {trf.items.map((i) => {
               const received = i.received_quantity ?? 0;
+              const rejected = i.rejected_quantity ?? 0;
               return (
                 <tr key={i.product_id}>
                   <td dir="ltr">{i.sku}</td>
                   <td>{i.product_name}</td>
                   <td className="num">{num(i.quantity)}</td>
                   <td className="num" style={{ fontWeight: received > 0 ? 700 : 400 }}>{num(received)}</td>
-                  <td className="num">{num(Number((i.quantity - received).toFixed(3)))}</td>
+                  <td className="num">{num(rejected)}</td>
+                  <td className="num">{num(Number((i.quantity - received - rejected).toFixed(3)))}</td>
                 </tr>
               );
             })}
@@ -352,7 +347,7 @@ function ViewTransfer({ t: trf, onClose, onApprove, onReject, onEdit, onDelete, 
             {t("إلغاء وإرجاع للمصدر")}
           </button>
         )}
-        {(trf.status === "in_transit" || trf.status === "completed") && onEdit && (
+        {canEditTransfer(trf) && onEdit && (
           <button className="btn-edit pill-lg" onClick={() => onEdit(trf)}>
             {t("تعديل")}
           </button>
@@ -612,8 +607,8 @@ export default function Transfers() {
                     </button>
                     <button
                       className="btn-edit"
-                      disabled={!(isManager && (trf.status === "in_transit" || trf.status === "completed")) || act.busy}
-                      title={isManager && (trf.status === "in_transit" || trf.status === "completed") ? undefined : t("تعديل التحويل متاح للمدير فقط")}
+                      disabled={!(isManager && canEditTransfer(trf)) || act.busy}
+                      title={isManager && canEditTransfer(trf) ? undefined : t("تعديل التحويل متاح للمدير فقط")}
                       onClick={() => setEditing(trf)}
                     >
                       {t("تعديل")}
@@ -663,7 +658,7 @@ export default function Transfers() {
           }}
         />
       )}
-      {view && <ViewTransfer t={view} onClose={() => setView(null)} onApprove={isManager ? approve : undefined} onReject={isManager ? reject : undefined} onEdit={isManager && (view.status === "completed" || (view.status === "in_transit" && view.items.every((i) => (i.received_quantity ?? 0) === 0))) ? (t) => { setView(null); setEditing(t); } : undefined} onDelete={isManager && view.status === "completed" ? (t) => { remove(t); setView(null); } : undefined} onReceive={isManager ? (t) => { setView(null); setReceiving(t); } : undefined} onCancelTransit={isManager ? cancelTransit : undefined} />}
+      {view && <ViewTransfer t={view} onClose={() => setView(null)} onApprove={isManager ? approve : undefined} onReject={isManager ? reject : undefined} onEdit={isManager && canEditTransfer(view) ? (t) => { setView(null); setEditing(t); } : undefined} onDelete={isManager && view.status === "completed" ? (t) => { remove(t); setView(null); } : undefined} onReceive={isManager ? (t) => { setView(null); setReceiving(t); } : undefined} onCancelTransit={isManager ? cancelTransit : undefined} />}
       {editing && <EditTransfer t={editing} onClose={() => setEditing(null)} onDone={() => { setEditing(null); list.reload(); }} />}
       {receiving && <ReceiveTransfer t={receiving} onClose={() => setReceiving(null)} onDone={() => { setReceiving(null); list.reload(); }} />}
     </>
@@ -673,14 +668,20 @@ export default function Transfers() {
 function ReceiveTransfer({ t: trf, onClose, onDone }: { t: StockTransfer; onClose: () => void; onDone: () => void }) {
   const { t } = useI18n();
   const { busy, error, run } = useAction();
-  const [qtys, setQtys] = useState<Record<number, string>>(() =>
-    Object.fromEntries(trf.items.map((i) => [i.product_id, String(Number((i.quantity - (i.received_quantity ?? 0)).toFixed(3)))])),
+  const [accepted, setAccepted] = useState<Record<number, string>>(() =>
+    Object.fromEntries(trf.items.map((i) => [i.product_id, String(Number((i.quantity - (i.received_quantity ?? 0) - (i.rejected_quantity ?? 0)).toFixed(3)))])),
+  );
+  const [rejected, setRejected] = useState<Record<number, string>>(() =>
+    Object.fromEntries(trf.items.map((i) => [i.product_id, "0"])),
   );
   const lines = trf.items
-    .map((i) => ({ i, qty: Number(qtys[i.product_id] ?? "0") }))
-    .filter((l) => l.qty > 0)
-    .map((l) => ({ product_id: l.i.product_id, quantity: l.qty }));
-  const over = trf.items.some((i) => Number(qtys[i.product_id] ?? "0") > Number((i.quantity - (i.received_quantity ?? 0)).toFixed(3)));
+    .map((i) => ({ i, accepted: Number(accepted[i.product_id] ?? "0"), rejected: Number(rejected[i.product_id] ?? "0") }))
+    .filter((l) => l.accepted > 0 || l.rejected > 0)
+    .map((l) => ({ product_id: l.i.product_id, quantity: l.accepted, rejected_quantity: l.rejected }));
+  const over = trf.items.some((i) =>
+    Number((Number(accepted[i.product_id] ?? "0") + Number(rejected[i.product_id] ?? "0")).toFixed(3)) >
+      Number((i.quantity - (i.received_quantity ?? 0) - (i.rejected_quantity ?? 0)).toFixed(3)),
+  );
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -696,7 +697,7 @@ function ReceiveTransfer({ t: trf, onClose, onDone }: { t: StockTransfer; onClos
       <form onSubmit={submit}>
         <Alert>{error}</Alert>
         <p className="muted" style={{ marginTop: 0 }}>
-          {t("من المخزن العابر إلى ")}<b>{trf.to_warehouse_name}</b> — {t("استلم الكمية الواصلة فعليًا؛ يمكن تكرار الاستلام حتى اكتمال التحويل.")}
+          {t("يُنقل المقبول إلى ")}<b>{trf.to_warehouse_name}</b>{t("، ويعاد المرفوض إلى ")}<b>{trf.from_warehouse_name}</b>{t(". اترك غير المحسوم صفرًا ليبقى في الطريق.")}
         </p>
         <div className="table-wrap">
           <table>
@@ -704,12 +705,13 @@ function ReceiveTransfer({ t: trf, onClose, onDone }: { t: StockTransfer; onClos
               <tr>
                 <th>{t("الصنف")}</th>
                 <th className="num">{t("في الطريق")}</th>
-                <th className="num">{t("كمية الاستلام")}</th>
+                <th className="num">{t("المقبول")}</th>
+                <th className="num">{t("المرفوض")}</th>
               </tr>
             </thead>
             <tbody>
               {trf.items.map((i) => {
-                const remaining = Number((i.quantity - (i.received_quantity ?? 0)).toFixed(3));
+                const remaining = Number((i.quantity - (i.received_quantity ?? 0) - (i.rejected_quantity ?? 0)).toFixed(3));
                 return (
                   <tr key={i.product_id}>
                     <td>{i.product_name} <span className="muted" dir="ltr">{i.sku}</span></td>
@@ -717,14 +719,25 @@ function ReceiveTransfer({ t: trf, onClose, onDone }: { t: StockTransfer; onClos
                     <td className="num">
                       <input
                         type="number"
-                        min="1"
+                        min="0"
                         step="0.001"
                         style={{ width: 100 }}
-                        value={qtys[i.product_id] ?? ""}
-                        aria-label={`${t("كمية الاستلام ")}${i.product_name ?? i.product_id}`}
-                        onChange={(e) => setQtys((q) => ({ ...q, [i.product_id]: e.target.value }))}
+                        value={accepted[i.product_id] ?? ""}
+                        aria-label={`${t("الكمية المقبولة ")}${i.product_name ?? i.product_id}`}
+                        onChange={(e) => setAccepted((q) => ({ ...q, [i.product_id]: e.target.value }))}
                       />
-                      {Number(qtys[i.product_id] ?? "0") > remaining && (
+                    </td>
+                    <td className="num">
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.001"
+                        style={{ width: 100 }}
+                        value={rejected[i.product_id] ?? "0"}
+                        aria-label={`${t("الكمية المرفوضة ")}${i.product_name ?? i.product_id}`}
+                        onChange={(e) => setRejected((q) => ({ ...q, [i.product_id]: e.target.value }))}
+                      />
+                      {Number((Number(accepted[i.product_id] ?? "0") + Number(rejected[i.product_id] ?? "0")).toFixed(3)) > remaining && (
                         <div className="muted" style={{ color: "var(--danger)" }}>
                           {t("المتبقي ")}{num(remaining)}{t(" فقط")}
                         </div>

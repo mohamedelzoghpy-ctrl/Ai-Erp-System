@@ -86,6 +86,36 @@ def test_reservation_deducts_from_available_to_promise(api):
     assert card(c, p["id"])["available_to_promise"] == 10.0
 
 
+def test_pending_transfer_blocks_sales_reservation_and_confirmation(api):
+    c = api
+    w1, w2 = make_warehouses(c)
+    p = make_product(c, "RSV-TRANSFER", 10, w1["id"])
+    cust = ok(c.post("/customers", json={"name": "Transfer reservation conflict"}), 201)
+    transfer = ok(c.post("/stock-transfers", json={
+        "from_warehouse_id": w1["id"], "to_warehouse_id": w2["id"],
+        "items": [{"product_id": p["id"], "quantity": 6}],
+    }), 201)
+
+    # نقل أو حجز أمر بيع لا يستطيع الاستيلاء على كمية التحويل.
+    so = draft_so(c, cust["id"], w1["id"], p["id"], 5)
+    reserve = c.post(f"/sales-orders/{so['id']}/reserve")
+    assert reserve.status_code == 409, reserve.text
+    confirm = c.post(f"/sales-orders/{so['id']}/confirm")
+    assert confirm.status_code == 409, confirm.text
+    assert card(c, p["id"])["quantity"] == 10
+
+    ok(c.post(f"/stock-transfers/{transfer['id']}/reject", params={"reason": "cancel reservation"}))
+    ok(c.post(f"/sales-orders/{so['id']}/reserve"))
+    assert card(c, p["id"])["available_to_promise"] == 5
+
+    # حجز أمر البيع قائم الآن؛ لا يُسمح بحجز الكمية نفسها لتحويل جديد.
+    duplicate = c.post("/stock-transfers", json={
+        "from_warehouse_id": w1["id"], "to_warehouse_id": w2["id"],
+        "items": [{"product_id": p["id"], "quantity": 6}],
+    })
+    assert duplicate.status_code == 409, duplicate.text
+
+
 def test_reservation_conflicts_and_lifecycle(api):
     c = api
     w1, _ = make_warehouses(c)

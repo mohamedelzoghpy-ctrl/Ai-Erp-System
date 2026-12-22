@@ -1,5 +1,6 @@
-import { useState, type FormEvent } from "react";
-import { api, getToken } from "../api";
+import { useEffect, useState, type FormEvent } from "react";
+import { api } from "../api";
+import { productImageUrl } from "../imageToken";
 import { useAuth } from "../auth";
 import { useI18n } from "../i18n";
 import { dateTime, money, num, reasonLabel } from "../format";
@@ -522,11 +523,22 @@ function ProductForm({
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [imageNote, setImageNote] = useState<string | null>(null);
   const imageUrl = f.image_url.trim() || null;
-  const _tok = getToken();
+  // صورة مرفوعة على الخادم → رابط بتوكن صور قصير العمر (itok) بدل توكن الجلسة الكامل
+  const [uploadedPreview, setUploadedPreview] = useState<string | null>(null);
+  useEffect(() => {
+    if (!initial?.image_uploaded) return;
+    let alive = true;
+    productImageUrl(initial.id).then((url) => {
+      if (alive) setUploadedPreview(url);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [initial?.image_uploaded, initial?.id]);
   const previewSrc = imageFile
     ? URL.createObjectURL(imageFile)
     : initial?.image_uploaded
-      ? `/api/products/${initial.id}/image${_tok ? `?token=${encodeURIComponent(_tok)}` : ""}`
+      ? uploadedPreview
       : imageUrl;
   const currentImageTitle = initial?.image_uploaded ? t("صورة مرفوعة من الجهاز") : imageUrl ? t("صورة من رابط") : t("لا صورة بعد");
 

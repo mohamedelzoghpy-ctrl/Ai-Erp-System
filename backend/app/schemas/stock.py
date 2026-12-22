@@ -195,24 +195,38 @@ class StocktakeOut(BaseModel):
 
 class TransferItemIn(BaseModel):
     product_id: int
-    quantity: float = Field(ge=1)
+    quantity: Decimal = Field(ge=1, max_digits=12, decimal_places=3)
 
 
-class TransferCreate(BaseModel):
+class _TransferFields(BaseModel):
     from_warehouse_id: int
     to_warehouse_id: int
     notes: Optional[str] = None
     valuation: Optional[str] = "cost"  # cost / sale
+
+
+class TransferCreate(_TransferFields):
     items: List[TransferItemIn] = Field(min_length=1, max_length=500)
+
+
+class TransferEditItemIn(BaseModel):
+    product_id: int
+    quantity: Decimal = Field(gt=0, max_digits=12, decimal_places=3)
+
+
+class TransferEdit(_TransferFields):
+    # Accepted amount can be below one after a partial return.
+    items: List[TransferEditItemIn] = Field(min_length=1, max_length=500)
 
 
 class TransferReceiveItemIn(BaseModel):
     product_id: int
-    quantity: float = Field(ge=1)
+    quantity: Decimal = Field(default=Decimal("0"), ge=0, max_digits=12, decimal_places=3)  # المقبول ويضاف إلى مخزن الوجهة
+    rejected_quantity: Decimal = Field(default=Decimal("0"), ge=0, max_digits=12, decimal_places=3)  # المرفوض ويعاد إلى المصدر
 
 
 class TransferReceiveIn(BaseModel):
-    """استلام تحويل قائم في الطريق — حذف البنود يعني استلام كل المتبقي."""
+    """استلام تحويل قائم في الطريق — ما لم يبت فيه يبقى في الطريق."""
     items: Optional[List[TransferReceiveItemIn]] = None
 
 
@@ -221,7 +235,8 @@ class TransferItemOut(ORMModel):
     sku: Optional[str] = None
     product_name: Optional[str] = None
     quantity: float
-    received_quantity: float = 0  # ما وصل مخزن الهدف (الباقي عابر)
+    received_quantity: float = 0  # ما وصل مخزن الهدف
+    rejected_quantity: float = 0  # ما رُفض وأُعيد للمصدر
 
 
 class TransferOut(ORMModel):
