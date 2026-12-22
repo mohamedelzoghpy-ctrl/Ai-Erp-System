@@ -149,7 +149,7 @@ export function ComparisonCard() {
     <div className="card card-pad">
       <div style={{ display: "flex", gap: 10, alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", marginBottom: 8 }}>
         <h3>{t("مقارنة الفترات")}</h3>
-        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", minWidth: 0, alignItems: "center" }}>
           <input type="month" value={ym} onChange={(e) => setYm(e.target.value)} />
           <button className="btn btn-sm" disabled={download.busy}
             onClick={() => void download.run(() => api.download(`/reports/comparison/xlsx?year=${y}&month=${m}`, `comparison-${ym}.xlsx`))}>

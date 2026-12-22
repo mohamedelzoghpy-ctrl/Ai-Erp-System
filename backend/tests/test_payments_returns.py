@@ -113,6 +113,10 @@ def test_staff_sees_own_branch_vouchers_not_others(api):
     assert own["id"] in ids       # vouchers the staff member recorded
     assert theirs["id"] not in ids  # other branches' money is manager-only
 
+    assert staff.get(f"/payments/{own['id']}").status_code == 200
+    assert staff.get(f"/payments/{theirs['id']}").status_code == 404
+    assert api.get(f"/payments/{theirs['id']}").status_code == 200
+
     manager_ids = [p["id"] for p in api.get("/payments").json()]
     assert own["id"] in manager_ids and theirs["id"] in manager_ids
 
