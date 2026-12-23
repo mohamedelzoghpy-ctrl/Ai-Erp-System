@@ -178,7 +178,8 @@ async def _log_request_error(request: Request, *, kind: str, level: str, status_
     user = getattr(request.state, "_current_user", None)
     body = None
     try:
-        body = sanitize_body(await request.body(), request.headers.get("content-type", ""))
+        if kind != "validation":
+            body = sanitize_body(await request.body(), request.headers.get("content-type", ""))
     except Exception:  # noqa: BLE001 — الجسم قد يكون مستهلكًا (نماذج) أو تالفًا
         body = None
     db = SessionLocal()
@@ -225,15 +226,18 @@ async def http_exception_logger(request: Request, exc: StarletteHTTPException):
 @app.exception_handler(RequestValidationError)
 async def validation_error_logger(request: Request, exc: RequestValidationError):
     """أخطاء التحقق 422: أكثر ما يواجهه المستخدم عمليًا — تُسجل بأسبابها التفصيلية."""
+    # Pydantic includes the submitted object for missing fields. Never echo or log it.
+    details = [{key: error[key] for key in ("type", "loc", "msg") if key in error}
+               for error in exc.errors()]
     await _log_request_error(
         request,
         kind="validation",
         level="warning",
         status_code=422,
         exc_type="RequestValidationError",
-        message=str(exc.errors())[:1000],
+        message=str(details)[:1000],
     )
-    return JSONResponse({"detail": jsonable_encoder(exc.errors())}, status_code=422)
+    return JSONResponse({"detail": jsonable_encoder(details)}, status_code=422)
 
 
 @app.exception_handler(Exception)

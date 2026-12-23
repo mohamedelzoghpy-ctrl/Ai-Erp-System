@@ -254,3 +254,16 @@ def test_model_discovery_only_skips_unmatched_get(api):
     assert not _logs(api, status_code=404)
     assert api.post("/v1/models").status_code == 404
     assert len(_logs(api, status_code=404)) == 1
+
+
+def test_validation_error_does_not_echo_input_or_persist_body(api):
+    marker = "synthetic-private-value"
+    response = api.post("/payments", json={"kind": "receipt", "password": marker,
+                                            "nested": {"token": marker}})
+    assert response.status_code == 422
+    assert marker not in response.text
+    details = response.json()["detail"]
+    assert details and all(set(issue) <= {"type", "loc", "msg"} for issue in details)
+    row = next(r for r in _logs(api, kind="validation") if r["request_id"] == response.headers["X-Request-ID"])
+    assert marker not in str(row)
+    assert row["request_body"] is None
