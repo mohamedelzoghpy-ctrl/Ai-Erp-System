@@ -567,8 +567,10 @@ def inventory_reconcile(
             raise HTTPException(403, "المطابقة التاريخية على مستوى الشركة تتطلب صلاحية الإدارة")
         H = models.InventoryDay
         history = db.query(H).filter(H.company_id == company_id)
-        if history.filter(H.legacy_start <= cutoff, H.day > cutoff).first():
-            raise HTTPException(409, "لا تتوفر تكلفة تاريخية موثقة قبل بدء سجل التقييم")
+        boundary = (history.filter(H.legacy_start <= cutoff, H.day > cutoff)
+                    .with_entities(func.max(H.day)).scalar())
+        if boundary:
+            raise HTTPException(409, f"لا تتوفر تكلفة تاريخية موثقة قبل {boundary}")
         latest = (db.query(H.product_id, func.max(H.day).label("last_day"))
                   .filter(H.company_id == company_id, H.day <= cutoff)
                   .group_by(H.product_id).subquery())

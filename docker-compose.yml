@@ -58,6 +58,24 @@ services:
           sleep 60
         done
 
+  backup-verify:
+    image: postgres:16-alpine
+    user: postgres
+    restart: unless-stopped
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+    volumes:
+      - ./backups:/backups:ro
+      - ./scripts/verify-auto-backup.sh:/verify.sh:ro
+    entrypoint: ["sh", "/verify.sh"]
+    healthcheck:
+      test: ["CMD-SHELL", "test -n \"$$(find /tmp/verified -mmin -150 2>/dev/null)\""]
+      interval: 60s
+      start_period: 30s
+      retries: 2
+
   backend:
     build: ./backend
     restart: unless-stopped

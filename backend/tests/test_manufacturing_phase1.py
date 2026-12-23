@@ -183,3 +183,26 @@ def test_production_priority_sort(api):
     ids = [r["id"] for r in rows]
     assert ids.index(high["id"]) < ids.index(low["id"]), "الأولوية الأعلى لم تُقدَّم"
     assert rows[ids.index(high["id"])]["priority"] == 1
+
+
+def test_mrp_two_orders_share_component(api):
+    c, _ = api
+    warehouse = c.post("/warehouses", json={"name": "Shared", "code": "MRP"}).json()["id"]
+    raw = _product(c, "SHARED-RAW", "3", 0, warehouse)
+    sub = _product(c, "COMMON-SUB", "0", 0, warehouse, min_order_qty="4")
+    _bom(c, sub["id"], [{"component_id": raw["id"], "qty_per_output": 2}])
+    customer = c.post("/customers", json={"name": "Planning"}).json()
+    need_by = (date.today() + timedelta(days=20)).isoformat()
+    for qty in (2, 3):
+        item = _product(c, f"FIN-{qty}", "0", qty, warehouse)
+        _bom(c, item["id"], [{"component_id": sub["id"], "qty_per_output": 1}])
+        order = c.post("/sales-orders", json={
+            "customer_id": customer["id"], "warehouse_id": warehouse, "required_date": need_by,
+            "items": [{"product_id": item["id"], "quantity": qty}],
+        }).json()
+        assert c.post(f"/sales-orders/{order['id']}/confirm", json={}).status_code == 200
+    for path in ("/mrp/time-phased", "/mrp?demand=confirmed"):
+        rows = {row["sku"]: row for row in c.get(path).json()["rows"]}
+        assert rows["COMMON-SUB"]["net"] == 5
+        assert rows["SHARED-RAW"]["net"] == 10
+        assert rows["SHARED-RAW"]["action"] == "purchase"

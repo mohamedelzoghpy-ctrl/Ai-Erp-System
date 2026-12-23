@@ -88,3 +88,22 @@ def test_gate_never_blocks_manager_when_disabled_by_default(api):
     product = make_product(api, "P2C", 10, w1["id"])
     r = _checkout(api, product["id"])
     assert r.status_code == 201, r.text
+
+
+def test_cash_sale_refund_stock_and_short_shift(api):
+    warehouse, _ = make_warehouses(api)
+    pid = make_product(api, "POS-CYCLE", 10, warehouse["id"])["id"]
+    shift = api.post("/shifts/open", json={"opening_cash": "100"}).json()
+    receipt = _checkout(api, pid).json()
+    order = api.get(f"/sales-orders/{receipt['order_id']}").json()
+    assert api.get(f"/products/{pid}").json()["quantity"] == 8
+    result = api.post("/sales-returns", json={
+        "order_id": order["id"], "method": "cash", "refund_amount": "50",
+        "items": [{"order_item_id": order["items"][0]["id"], "quantity": 1}],
+    })
+    assert result.status_code == 201, result.text
+    assert api.get(f"/products/{pid}").json()["quantity"] == 9
+    closed = api.post(f"/shifts/{shift['id']}/close", json={"counted_cash": "145"}).json()
+    assert closed["expected_cash"] == "150.00"
+    assert closed["difference"] == "-5.00"
+    assert api.get("/reports/financial/balance-sheet").json()["is_balanced"]

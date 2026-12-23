@@ -148,6 +148,7 @@ export function ReportsTab() {
         <button className="btn btn-sm btn-primary" onClick={() => { tb.reload(); pnlDetail.reload(); bs.reload(); cf.reload(); }}>تحديث</button>
       </div>
 
+      <InventoryCheck key={to} day={to} />
       <div className="card card-pad" style={{ marginBottom: 20 }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
           <h3 style={{ margin: 0 }}>🧾 إقرار ضريبة القيمة المضافة{from || to ? ` — ${from || "…"} إلى ${to || "…"}` : ""}</h3>
@@ -494,5 +495,50 @@ export function ReportsTab() {
       </Modal>
     )}
     </>
+  );
+}
+
+type InventoryTotals = {
+  as_of: string;
+  computed_value: number;
+  ledger_total: number;
+  difference: number;
+};
+
+function InventoryCheck({ day }: { day: string }) {
+  const [result, setResult] = useState<InventoryTotals | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const path = "/reports/financial/inventory-reconcile";
+  async function check(excel: boolean) {
+    setBusy(true);
+    setError("");
+    try {
+      if (excel && result) {
+        await api.download(path + "/xlsx?as_of=" + result.as_of, "inventory-" + result.as_of + ".xlsx");
+      } else {
+        setResult(null);
+        setResult(await api.get<InventoryTotals>(path + (day ? "?as_of=" + day : "")));
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذرت مطابقة المخزون");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <section className="card card-pad" style={{ marginBottom: 20 }}>
+      <h3>مطابقة المخزون مع الدفاتر</h3>
+      <p>تاريخ التقييم حسب نهاية الفترة المحددة أعلاه، ويشمل رصيد تحت التشغيل والبضاعة في الطريق.</p>
+      <button className="btn btn-sm btn-primary" disabled={busy} onClick={() => void check(false)}>
+        {busy ? "جارٍ التحميل…" : "مطابقة المخزون"}
+      </button>
+      {error && <p role="alert">{error}</p>}
+      {result && <div aria-live="polite">
+        <p>التاريخ {result.as_of} · قيمة المخزون {money(result.computed_value)} · إجمالي الدفاتر {money(result.ledger_total)}</p>
+        <strong>الفرق {money(result.difference)}</strong>{" "}
+        <button className="btn btn-sm" disabled={busy} onClick={() => void check(true)}>تصدير المطابقة Excel</button>
+      </div>}
+    </section>
   );
 }

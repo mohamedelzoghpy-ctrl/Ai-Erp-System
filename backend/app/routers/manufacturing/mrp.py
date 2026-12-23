@@ -140,7 +140,7 @@ def mrp_plan(
         path = path | {pid}
         rec = info[pid]
         available = on_hand.get(pid, 0.0)
-        on_hand[pid] = available - gross
+        on_hand[pid] = max(0.0, available - gross)
         net = max(0.0, gross - available)
         bom = bom_by_product.get(pid)
         action = "produce" if (net > 0 and bom) else ("purchase" if net > 0 else "none")
@@ -150,27 +150,31 @@ def mrp_plan(
             existing.gross = round(existing.gross + gross, 3)
             existing.net = round(existing.net + net, 3)
             existing.suggested_qty = existing.net
+            if action == "purchase":
+                existing.action = "purchase"
+                existing.supplier_id = rec["supplier_id"]
+                existing.supplier_name = sup_names.get(rec["supplier_id"])
             if action == "produce":
                 existing.action = "produce"
                 existing.bom_id = bom.id if bom else None
                 existing.supplier_id = None
                 existing.supplier_name = None
-            return
-        row = schemas.MrpRow(
-            product_id=pid,
-            sku=rec["sku"],
-            name=rec["name"],
-            level=level,
-            gross=round(gross, 3),
-            on_hand=round(available, 3),
-            net=round(net, 3),
-            action=action,
-            suggested_qty=round(net, 3),
-            supplier_id=rec["supplier_id"] if action == "purchase" else None,
-            supplier_name=sup_names.get(rec["supplier_id"]) if (action == "purchase" and rec["supplier_id"]) else None,
-            bom_id=bom.id if bom else None,
-        )
-        rows_by_key[key] = row
+        else:
+            row = schemas.MrpRow(
+                product_id=pid,
+                sku=rec["sku"],
+                name=rec["name"],
+                level=level,
+                gross=round(gross, 3),
+                on_hand=round(available, 3),
+                net=round(net, 3),
+                action=action,
+                suggested_qty=round(net, 3),
+                supplier_id=rec["supplier_id"] if action == "purchase" else None,
+                supplier_name=sup_names.get(rec["supplier_id"]) if (action == "purchase" and rec["supplier_id"]) else None,
+                bom_id=bom.id if bom else None,
+            )
+            rows_by_key[key] = row
         if net > 0 and bom:
             batches = net / float(bom.output_qty or 1)
             for it in bom_items.get(bom.id, []):
@@ -279,7 +283,7 @@ def mrp_time_phased(
         path = path | {pid}
         rec = info[pid]
         available = on_hand.get(pid, 0.0)
-        on_hand[pid] = available - gross
+        on_hand[pid] = max(0.0, available - gross)
         net = max(0.0, gross - available)
         # أرضية الكمية ترفع كمية الطلب المرتبة (suggested) — الصافي يظل المتطلب الحقيقي
         sugg = max(net, rec["floor"]) if net > 0 else 0.0
@@ -295,7 +299,14 @@ def mrp_time_phased(
         if existing is not None:
             existing.gross = round(existing.gross + gross, 3)
             existing.net = round(existing.net + net, 3)
-            existing.suggested_qty = round(max(existing.net, rec["floor"]), 3)
+            # Expand only the extra batches required above the previous weekly floor.
+            previous = existing.suggested_qty
+            existing.suggested_qty = round(max(existing.net, rec["floor"]), 3) if existing.net > 0 else 0.0
+            sugg = max(0.0, existing.suggested_qty - previous)
+            if action == "purchase":
+                existing.action = "purchase"
+                existing.supplier_id = rec["supplier_id"]
+                existing.supplier_name = sup_names.get(rec["supplier_id"])
             if action == "produce":
                 existing.action = "produce"
                 existing.bom_id = bom.id if bom else None
@@ -303,17 +314,17 @@ def mrp_time_phased(
                 existing.supplier_name = None
             existing.need_by = min(existing.need_by, need_by)
             existing.order_by = min(existing.order_by, order_by)
-            return
-        rows_by_key[key] = schemas.MrpTimeBucketRow(
-            product_id=pid, sku=rec["sku"], name=rec["name"], level=level,
-            gross=round(gross, 3), on_hand=round(available, 3), net=round(net, 3),
-            action=action, suggested_qty=round(sugg, 3),
-            need_by=need_by, order_by=order_by, week_start=week,
-            lead_time_days=lead,
-            supplier_id=rec["supplier_id"] if action == "purchase" else None,
-            supplier_name=sup_names.get(rec["supplier_id"]) if (action == "purchase" and rec["supplier_id"]) else None,
-            bom_id=bom.id if bom else None,
-        )
+        else:
+            rows_by_key[key] = schemas.MrpTimeBucketRow(
+                product_id=pid, sku=rec["sku"], name=rec["name"], level=level,
+                gross=round(gross, 3), on_hand=round(available, 3), net=round(net, 3),
+                action=action, suggested_qty=round(sugg, 3),
+                need_by=need_by, order_by=order_by, week_start=week,
+                lead_time_days=lead,
+                supplier_id=rec["supplier_id"] if action == "purchase" else None,
+                supplier_name=sup_names.get(rec["supplier_id"]) if (action == "purchase" and rec["supplier_id"]) else None,
+                bom_id=bom.id if bom else None,
+            )
         if sugg > 0 and bom:
             batches = sugg / float(bom.output_qty or 1)
             for it in bom_items.get(bom.id, []):

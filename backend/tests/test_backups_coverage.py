@@ -105,3 +105,54 @@ def test_download_delete_and_restore_guards(env):
     fresh = ok(client.post("/admin/backups"), 201)["name"]
     ok(client.post(f"/admin/backups/{fresh}/restore", json={"confirm": "خطأ"}), 422)
     ok(client.post("/admin/backups/missing-file.json.gz/restore", json={"confirm": "استعادة"}), 422)  # اسم غير صالح
+
+
+def test_incomplete_backup_cannot_mix_with_live_tables(env):
+    import gzip
+    import json
+
+    client, folder, _ = env
+    name = ok(client.post("/admin/backups"), 201)["name"]
+    path = folder / name
+    with gzip.open(path, "rt") as stream:
+        data = json.load(stream)
+    del data["tables"]["products"]
+    data["tables"]["users"] = []
+    with gzip.open(path, "wt") as stream:
+        json.dump(data, stream)
+    response = client.post(f"/admin/backups/{name}/restore", json={"confirm": "استعادة"})
+    assert response.status_code == 422
+    assert client.get("/auth/me").status_code == 200
+
+
+def test_explicit_confirmation_and_offline_upgrade(env):
+    import gzip
+    import json
+    from app.upgrade_backup import upgrade
+
+    client, folder, _ = env
+    name = ok(client.post("/admin/backups"), 201)["name"]
+    endpoint = f"/admin/backups/{name}/restore"
+    ok(client.post(endpoint, json={}), 422)
+    with gzip.open(folder / name, "rt") as src:
+        data = json.load(src)
+    with pytest.raises(ValueError):
+        upgrade(data)
+    for table in ("inventory_days", "transfer_traces"):
+        del data["tables"][table]
+    converted = upgrade(data)
+    assert "inventory_days" not in data["tables"]
+    with gzip.open(folder / name, "wt") as dst:
+        json.dump(converted, dst)
+    assert ok(client.post(endpoint, json={"confirm": "استعادة"}))["restored"]
+
+
+def test_backup_attachment_formats():
+    from app.routers.backups import _decode_blob, _encode_value
+
+    for raw in (b"", b"'quoted'\n", bytes(range(256))):
+        assert _decode_blob(str(raw)) == raw
+        assert _decode_blob(_encode_value(memoryview(raw))) == raw
+    for malformed in ("base64:??", "b'abc'junk'", "None"):
+        with pytest.raises(ValueError):
+            _decode_blob(malformed)

@@ -6,6 +6,8 @@
 
 المسار الافتراضي: env BACKUP_DIR (افتراضي /app/backups داخل الحاوية).
 """
+import base64
+import codecs
 import gzip
 import json
 import os
@@ -73,6 +75,24 @@ def _backup_dir() -> Path:
     return d
 
 
+def _encode_value(value):
+    from decimal import Decimal
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return "base64:" + base64.b64encode(value).decode("ascii")
+    return str(value) if hasattr(value, "isoformat") or isinstance(value, Decimal) else value
+
+
+def _decode_blob(value: str) -> bytes:
+    if value.startswith("base64:"):
+        return base64.b64decode(value[7:], validate=True)
+    # Old JSON dumps used str(bytes). Accept only the canonical representation.
+    if value.startswith(("b'", 'b"')) and value.endswith(value[1]):
+        raw, _ = codecs.escape_decode(value[2:-1].encode("ascii"))
+        if repr(raw) == value:
+            return raw
+    raise ValueError("Invalid binary backup field")
+
+
 def _dump_payload(db: Session) -> dict:
     """لقطة كاملة: كل جدول في metadata بصفوفه (تواريخ/عشري كنص)."""
     tables: dict = {}
@@ -80,7 +100,7 @@ def _dump_payload(db: Session) -> dict:
         cols = [c.name for c in table.columns]
         rows = db.execute(table.select()).mappings().all()
         tables[table.name] = [
-            {c: (str(v) if hasattr(v, "isoformat") or isinstance(v, __import__("decimal").Decimal) else v) for c, v in row.items()}
+            {c: _encode_value(v) for c, v in row.items()}
             for row in rows
         ]
         _ = cols
@@ -126,7 +146,14 @@ def list_backups(_: models.User = Depends(require_platform_admin)):
 
 def _write_json_backup(db: Session, prefix: str) -> tuple:
     """كتابة نسخة JSON على القرص — يستخدمها اليدوي والمجدول معًا. يعيد (الاسم، الحجم)."""
-    payload = _dump_payload(db)
+    # Authentication may already have read from the request transaction.
+    # Take all table reads from one independent PostgreSQL snapshot.
+    if db.get_bind().dialect.name == "postgresql":
+        with Session(db.get_bind()) as snapshot:
+            snapshot.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+            payload = _dump_payload(snapshot)
+    else:
+        payload = _dump_payload(db)
     stamp = datetime.now(timezone.utc)
     name = f"{prefix}-{stamp.strftime('%Y%m%d-%H%M%S')}.json.gz"
     path = _backup_dir() / name
@@ -256,7 +283,7 @@ def delete_backup(
 
 
 class RestoreIn(BaseModel):
-    confirm: str = "استعادة"
+    confirm: str
 
 
 @router.post("/{name}/restore")
@@ -288,8 +315,16 @@ def restore_backup(
         raise HTTPException(422, "الملف ليس نسخة احتياطية صالحة لهذا النظام")
     tables = data.get("tables") or {}
     known = {t.name for t in Base.metadata.sorted_tables}
+    if not isinstance(tables, dict):
+        raise HTTPException(422, "بنية الجداول غير صالحة")
     if not {"inventory_days", "transfer_traces"}.issubset(tables):
         raise HTTPException(422, "نسخة قديمة بلا سجل التكلفة أو تتبع الشحنات. استعدها على إصدارها ثم شغّل الترحيل")
+    missing = known - set(tables)
+    if missing:
+        raise HTTPException(422, f"نسخة غير مكتملة. جداول مفقودة: {sorted(missing)[:5]}")
+    if any(not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows)
+           for rows in tables.values()):
+        raise HTTPException(422, "بنية الصفوف غير صالحة")
     unknown = set(tables) - known
     if unknown:
         raise HTTPException(422, f"جداول غير معروفة في الملف: {sorted(unknown)[:5]}")
@@ -307,6 +342,9 @@ def restore_backup(
                     fixed[c.name] = None
                     continue
                 py = c.type.python_type if hasattr(c.type, "python_type") else None
+                if py is bytes:
+                    fixed[c.name] = _decode_blob(v)
+                    continue
                 try:
                     if py in (_dt,):
                         fixed[c.name] = _dt.fromisoformat(str(v).replace("Z", "+00:00"))
@@ -345,5 +383,5 @@ def restore_backup(
         db.commit()
     except Exception as exc:
         db.rollback()
-        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"فشلت الاستعادة وتم التراجع كاملًا: {exc}") from exc
+        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "فشلت الاستعادة. راجع توافق النسخة وسلامة الحقول") from exc
     return {"restored": True, "tables": sum(1 for v in tables.values() if v), "rows": sum(len(v) for v in tables.values())}
