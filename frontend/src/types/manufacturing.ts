@@ -1,4 +1,12 @@
 export interface MrpRow {
+  warehouse_id?: number;
+  warehouse_name?: string;
+  company_stock?: number;
+  local_shortage?: number;
+  incoming?: number;
+  incoming_used?: number;
+  draft_purchases?: number;
+  transfers?: { warehouse_id: number; warehouse_name: string; quantity: number }[];
   product_id: number;
   sku: string;
   name: string;
@@ -6,7 +14,7 @@ export interface MrpRow {
   gross: number;
   on_hand: number;
   net: number;
-  action: "produce" | "purchase" | "none";
+  action: "produce" | "purchase" | "transfer" | "none";
   suggested_qty: number;
   supplier_id?: number | null;
   supplier_name?: string | null;

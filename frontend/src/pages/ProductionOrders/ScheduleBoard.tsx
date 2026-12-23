@@ -1,3 +1,22 @@
+// The grid and its waiting list must cover every page, including older priority orders.
+async function schedulePages(query: string) {
+  const orders = new Map<number, ProductionOrder>();
+  const limit = 300;
+  let skip = 0;
+  for (;;) {
+    const page = await api.getPage<ProductionOrder>(
+      "/production-orders?" + query + "&sort=priority&limit=" + limit + "&skip=" + skip
+    );
+    for (const order of page.items) orders.set(order.id, order);
+    skip += page.items.length;
+    if (skip >= page.total) {
+      if (orders.size !== page.total) throw new Error("تغيّرت الأوامر أثناء التحميل. حدّث الجدول.");
+      return Array.from(orders.values());
+    }
+    if (!page.items.length) throw new Error("تعذّر تحميل كل الأوامر. حدّث الجدول.");
+  }
+}
+
 /** لوحة الجدولة الأسبوعية — سحب وإفلات الأوامر على الأيام وخطوط الإنتاج مع مؤشر الحمل (مقسّم من ProductionOrders.tsx). */
 import { ShiftPlanner, SlotTable } from "./ShiftPlanner";
 import { Fragment, useState } from "react";
@@ -24,8 +43,8 @@ export function ScheduleBoard() {
   const todayIso = iso(new Date());
   const dayNames = [t("السبت"), t("الأحد"), t("الاثنين"), t("الثلاثاء"), t("الأربعاء"), t("الخميس"), t("الجمعة")];
 
-  const week = useFetch(() => api.get<ProductionOrder[]>(`/production-orders?scheduled_from=${from}&scheduled_to=${to}&limit=1000`), `sched-week-${from}`);
-  const pool = useFetch(() => api.get<ProductionOrder[]>("/production-orders?scheduled=false&limit=300"), "sched-pool");
+  const week = useFetch(() => schedulePages(`scheduled_from=${from}&scheduled_to=${to}`), `sched-week-${from}`);
+  const pool = useFetch(() => schedulePages("scheduled=false&schedulable=true"), "sched-pool");
   const lines = useFetch(() => api.get<ProductionLine[]>("/production-lines"), "sched-lines");
 
   const { busy, error, run } = useAction();
@@ -58,6 +77,7 @@ export function ScheduleBoard() {
       title={`${o.code} · ${PRODUCTION_STATUS_LABEL[o.status]}${o.production_line_name ? ` · ${o.production_line_name}` : ""}`}
     >
       <b dir="ltr">{o.code}</b>
+      {o.priority === 1 && <small>أولوية ١</small>}
       <span>{o.product_name ?? `#${o.product_id}`}</span>
       {!!o.shift_plan?.length && <small>وردية · {o.shift_plan[0].start.slice(11,16)}</small>}
       <span className="sched-qty">{num(o.qty_planned)}</span>
@@ -65,7 +85,11 @@ export function ScheduleBoard() {
   );
 
   const linesList = lines.data ?? [];
-  const poolList = (pool.data ?? []).filter(schedulable);
+  const [search, setSearch] = useState("");
+  const waiting = (pool.data ?? []).filter(schedulable);
+  const poolList = waiting.filter(o => [o.code, o.product_name].some(
+    field => field?.toLowerCase().includes(search.trim().toLowerCase())
+  ));
   const rows: { label: string; lineId: number | null }[] = [
     { label: t("بدون خط"), lineId: null },
     ...linesList.map((l) => ({ label: l.name, lineId: l.id })),
@@ -85,10 +109,13 @@ export function ScheduleBoard() {
         <b dir="ltr">{from} — {to}</b>
         <button type="button" className="btn btn-sm" onClick={() => setWeekStart(weekStartOf(new Date()))}>{t("هذا الأسبوع")}</button>
         <button type="button" className="btn btn-sm" onClick={() => { const d = new Date(weekStart); d.setDate(d.getDate() + 7); setWeekStart(d); }}>›</button>
-        {pool.loading && !pool.data ? <Loading /> : (
+        <button type="button" className="btn btn-sm" onClick={() => { pool.reload(); week.reload(); setRefreshKey(k=>k+1); }}>تحديث الجدول</button>
+        {(pool.error || week.error) && <Alert kind="error">{pool.error || week.error}</Alert>}
+        {pool.loading && !pool.data ? <Loading /> : pool.error ? null : (
           <span className="sched-pool">
-            <b>{t("بانتظار الجدولة")}</b>
-            {poolList.length ? poolList.map(chip) : <small>{t("لا أوامر بانتظار الجدولة ✓")}</small>}
+            <b>{t("بانتظار الجدولة")} ({poolList.length} / {waiting.length})</b>
+            <input aria-label="بحث في انتظار الجدولة" type="search" placeholder="رقم الأمر أو المنتج" value={search} onChange={e=>setSearch(e.target.value)} />
+            {poolList.length ? poolList.map(chip) : waiting.length ? <small>لا توجد نتائج مطابقة</small> : <small>{t("لا أوامر بانتظار الجدولة ✓")}</small>}
           </span>
         )}
         {!canSchedule && <small className="hint">{t("عرض فقط — لا تملك صلاحية الجدولة")}</small>}

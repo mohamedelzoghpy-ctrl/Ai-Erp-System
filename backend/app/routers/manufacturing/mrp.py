@@ -1,5 +1,6 @@
 """تخطيط احتياجات المواد (MRP) الكلي والزمني — مقسّم من manufacturing.py (تدقيق 2026-11-20)."""
 
+from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import List, Optional
@@ -56,6 +57,7 @@ mrp = APIRouter(prefix="/mrp", tags=["manufacturing"], dependencies=[Depends(get
 # ==== تخطيط احتياجات المواد (MRP): طلب مؤكد − متاح → تفجير قوائم المواد → مقترحات إنتاج/شراء ====
 @mrp.get("", response_model=schemas.MrpReport)
 def mrp_plan(
+    include_draft_purchases: bool = False,
     include_safety: bool = False,
     demand: str = Query("confirmed", pattern="^(confirmed|draft|all)$",
                         description="أساس الطلب المعلن: confirmed (مؤكدة غير مسلّمة) / draft (مسودات) / all (كل الطلب المفتوح)"),
@@ -69,33 +71,40 @@ def mrp_plan(
     company_id = db.info["company_id"]
     MAX_LEVEL = 6
 
-    # 1) الطلب الإجمالي حسب الأساس المعلن
-    demand_map: dict[int, float] = {}
-    if demand in ("confirmed", "all"):
-        demand_rows = (
-            db.query(
-                models.SalesOrderItem.product_id,
-                models.SalesOrderItem.quantity,
-                models.SalesOrderItem.delivered_quantity,
-            )
-            .join(models.SalesOrder, models.SalesOrder.id == models.SalesOrderItem.order_id)
-            .filter(models.SalesOrder.company_id == company_id, models.SalesOrder.status == "confirmed")
-            .all()
-        )
-        for pid, qty, delivered in demand_rows:
-            pending = float(qty) - float(delivered)
-            if pending > 0:
-                demand_map[pid] = demand_map.get(pid, 0.0) + pending
-    if demand in ("draft", "all"):
-        draft_rows = (
-            db.query(models.SalesOrderItem.product_id, func.sum(models.SalesOrderItem.quantity))
-            .join(models.SalesOrder, models.SalesOrderItem.order_id == models.SalesOrder.id)
-            .filter(models.SalesOrder.company_id == company_id, models.SalesOrder.status == "draft")
-            .group_by(models.SalesOrderItem.product_id)
-            .all()
-        )
-        for pid, qty in draft_rows:
-            demand_map[pid] = demand_map.get(pid, 0.0) + float(qty or 0)
+    sale, item = models.SalesOrder, models.SalesOrderItem
+    states = ["draft", "confirmed"] if demand == "all" else [demand]
+    demand_map = defaultdict(float)
+    for wh, pid, state, qty, delivered in (
+        db.query(sale.warehouse_id, item.product_id, sale.status, item.quantity, item.delivered_quantity)
+        .join(sale, sale.id == item.order_id)
+        .filter(sale.company_id == company_id, sale.status.in_(states))
+    ):
+        demand_map[wh, pid] += max(0, float(qty) - (float(delivered or 0) if state == "confirmed" else 0))
+    warehouses = {w.id: w for w in db.query(models.Warehouse).filter_by(company_id=company_id)}
+    balances = defaultdict(float)
+    minimum = {}
+    for st in db.query(models.ProductStock).filter_by(company_id=company_id):
+        balances[st.warehouse_id, st.product_id] = float(st.quantity)
+        if st.min_level is not None:
+            minimum[st.warehouse_id, st.product_id] = float(st.min_level)
+    transfer, line = models.StockTransfer, models.StockTransferItem
+    for wh, pid, qty in (db.query(transfer.from_warehouse_id, line.product_id, line.quantity)
+                         .join(transfer, transfer.id == line.transfer_id)
+                         .filter(transfer.company_id == company_id, transfer.status == "pending")):
+        balances[wh, pid] -= float(qty)
+    # Reservations for drafts already counted as demand must not be deducted twice.
+    if demand == "confirmed":
+        for hold in db.query(models.StockReservation).filter_by(company_id=company_id):
+            balances[hold.warehouse_id, hold.product_id] -= float(hold.quantity)
+    purchase, part = models.PurchaseOrder, models.PurchaseOrderItem
+    incoming, drafts = defaultdict(float), defaultdict(float)
+    for wh, pid, state, qty, received in (
+        db.query(purchase.warehouse_id, part.product_id, purchase.status, part.quantity, part.received_quantity)
+        .join(purchase, purchase.id == part.order_id)
+        .filter(purchase.company_id == company_id, purchase.status.in_(["draft", "partial"]))
+    ):
+        target = drafts if state == "draft" else incoming
+        target[wh, pid] += max(0, float(qty) - float(received or 0))
 
     # 2) الأصناف النشطة: المتاح + حد الطلب + المورد
     sup_names = {s.id: s.name for s in db.query(models.Supplier).filter(models.Supplier.company_id == company_id).all()}
@@ -130,64 +139,84 @@ def mrp_plan(
         ):
             bom_items.setdefault(it.bom_id, []).append(it)
 
-    # 4) التفجير: صافي الاحتياج يخصم من المتاح، ويُفجَّر للمكونات عند وجود BOM
-    on_hand = {pid: v["on_hand"] for pid, v in info.items()}
-    rows_by_key: dict[tuple[int, int], schemas.MrpRow] = {}
+    # Plan twice. Protect each site's own direct and component demand before allocating surplus.
+    def calculate(surplus):
+        remaining = {k: max(0, v) for k, v in balances.items()}
+        supply = incoming.copy()
+        if include_draft_purchases:
+            for key, qty in drafts.items():
+                supply[key] += qty
+        rows = {}
+        requirements = defaultdict(float)
 
-    def process(pid: int, gross: float, level: int, path: frozenset) -> None:
-        if level > MAX_LEVEL or pid in path or pid not in info or gross <= 0:
-            return
-        path = path | {pid}
-        rec = info[pid]
-        available = on_hand.get(pid, 0.0)
-        on_hand[pid] = max(0.0, available - gross)
-        net = max(0.0, gross - available)
-        bom = bom_by_product.get(pid)
-        action = "produce" if (net > 0 and bom) else ("purchase" if net > 0 else "none")
-        key = (pid, level)
-        existing = rows_by_key.get(key)
-        if existing is not None:
-            existing.gross = round(existing.gross + gross, 3)
-            existing.net = round(existing.net + net, 3)
-            existing.suggested_qty = existing.net
-            if action == "purchase":
-                existing.action = "purchase"
-                existing.supplier_id = rec["supplier_id"]
-                existing.supplier_name = sup_names.get(rec["supplier_id"])
-            if action == "produce":
-                existing.action = "produce"
-                existing.bom_id = bom.id if bom else None
-                existing.supplier_id = None
-                existing.supplier_name = None
-        else:
-            row = schemas.MrpRow(
-                product_id=pid,
-                sku=rec["sku"],
-                name=rec["name"],
-                level=level,
-                gross=round(gross, 3),
-                on_hand=round(available, 3),
-                net=round(net, 3),
-                action=action,
-                suggested_qty=round(net, 3),
-                supplier_id=rec["supplier_id"] if action == "purchase" else None,
-                supplier_name=sup_names.get(rec["supplier_id"]) if (action == "purchase" and rec["supplier_id"]) else None,
-                bom_id=bom.id if bom else None,
-            )
-            rows_by_key[key] = row
-        if net > 0 and bom:
-            batches = net / float(bom.output_qty or 1)
-            for it in bom_items.get(bom.id, []):
-                comp_gross = batches * float(it.qty_per_output) * (1 + float(it.scrap_pct or 0) / 100.0)
-                process(it.component_id, comp_gross, level + 1, path)
+        def process(wh, pid, gross, level, path):
+            if level > MAX_LEVEL or pid in path or pid not in info or gross <= 0:
+                return
+            key = wh, pid
+            requirements[key] += gross
+            rec = info[pid]
+            available = remaining.get(key, 0)
+            remaining[key] = max(0, available - gross)
+            shortage = max(0, gross - available)
+            used = min(shortage, supply[key])
+            supply[key] -= used
+            shortage -= used
+            row_key = wh, pid, level
+            if row_key not in rows:
+                rows[row_key] = schemas.MrpRow(
+                    product_id=pid, sku=rec["sku"], name=rec["name"], level=level,
+                    warehouse_id=wh, warehouse_name=warehouses[wh].name, company_stock=rec["on_hand"],
+                    on_hand=round(available, 3), gross=0, net=0, suggested_qty=0, action="none",
+                    incoming=round(incoming[key], 3), draft_purchases=round(drafts[key], 3))
+            row = rows[row_key]
+            row.gross = round(row.gross + gross, 3)
+            row.local_shortage = round(row.local_shortage + used + shortage, 3)
+            row.incoming_used = round(row.incoming_used + used, 3)
+            for source in surplus.get(pid, {}):
+                if shortage <= 0 or source == wh:
+                    continue
+                moved = min(shortage, surplus[pid][source])
+                if moved > 0:
+                    surplus[pid][source] -= moved
+                    shortage -= moved
+                    row.transfers.append(schemas.MrpTransfer(warehouse_id=source,
+                        warehouse_name=warehouses[source].name, quantity=round(moved, 3)))
+            net = round(shortage, 3)
+            row.net = row.suggested_qty = round(row.net + net, 3)
+            bom = bom_by_product.get(pid)
+            if row.net:
+                row.action = "produce" if bom else "purchase"
+                if bom:
+                    row.bom_id = bom.id
+                else:
+                    row.supplier_id = rec["supplier_id"]
+                    row.supplier_name = sup_names.get(rec["supplier_id"])
+            elif row.transfers:
+                row.action = "transfer"
+            if net > 0 and bom:
+                for it in bom_items.get(bom.id, []):
+                    qty = net / float(bom.output_qty or 1) * float(it.qty_per_output)
+                    process(wh, it.component_id, qty * (1 + float(it.scrap_pct or 0) / 100), level + 1, path | {pid})
 
-    for pid, gross in list(demand_map.items()):
-        # خيار الأمان: ضم حد إعادة الطلب إلى الطلب المباشر كرصيد احتياطي مستهدف
-        safety = info[pid]["reorder"] if (include_safety and pid in info) else 0.0
-        process(pid, gross + safety, 0, frozenset())
+        for (wh, pid), gross in sorted(demand_map.items()):
+            if gross > 0 and pid in info:
+                floor = minimum.get((wh, pid), info[pid]["reorder"]) if include_safety else 0
+                process(wh, pid, gross + floor, 0, frozenset())
+        return list(rows.values()), requirements
 
-    rows = list(rows_by_key.values())
-    rows.sort(key=lambda r: (r.level, -r.net))
+    _, local = calculate({})
+    surplus = defaultdict(dict)
+    for key, qty in sorted(balances.items()):
+        wh, pid = key
+        site = warehouses.get(wh)
+        if not site or not site.is_active or site.is_transit or pid not in info:
+            continue
+        floor = minimum.get(key, info[pid]["reorder"]) if include_safety and not demand_map.get(key) else 0
+        free = qty - local[key] - floor
+        if free > 0:
+            surplus[pid][wh] = free
+    rows, _ = calculate(surplus)
+    rows.sort(key=lambda r: (r.level, -r.net, r.warehouse_id, r.product_id))
     summary = schemas.MrpSummary(
         direct_shortages=sum(1 for r in rows if r.level == 0 and r.net > 0),
         component_shortages=sum(1 for r in rows if r.level > 0 and r.net > 0),

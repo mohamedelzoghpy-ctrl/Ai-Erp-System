@@ -8,7 +8,21 @@ from pydantic import BaseModel, Field
 
 from .common import ORMModel
 
+class MrpTransfer(BaseModel):
+    warehouse_id: int
+    warehouse_name: str
+    quantity: float
+
+
 class MrpRow(BaseModel):
+    local_shortage: float = 0
+    warehouse_id: Optional[int] = None
+    warehouse_name: Optional[str] = None
+    company_stock: float = 0
+    incoming: float = 0
+    draft_purchases: float = 0
+    incoming_used: float = 0
+    transfers: List[MrpTransfer] = Field(default_factory=list)
     product_id: int
     sku: str
     name: str

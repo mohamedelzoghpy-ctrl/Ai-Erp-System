@@ -83,6 +83,7 @@ def list_production_orders(
     product_id: Optional[int] = None,
     status_filter: Optional[str] = Query(None, alias="status", pattern="^(draft|in_progress|completed|cancelled)$"),
     search: Optional[str] = Query(None, max_length=100, description="بحث برقم الأمر أو اسم المنتج"),
+    schedulable: bool = False,
     scheduled: Optional[bool] = Query(None, description="حسب وجود تاريخ جدولة — true: مجدولة، false: غير مجدولة"),
     scheduled_from: Optional[date] = Query(None, description="جدولة من تاريخ"),
     scheduled_to: Optional[date] = Query(None, description="جدولة إلى تاريخ"),
@@ -98,6 +99,8 @@ def list_production_orders(
         q = q.filter(models.ProductionOrder.product_id == product_id)
     if status_filter:
         q = q.filter(models.ProductionOrder.status == status_filter)
+    if schedulable:
+        q = q.filter(models.ProductionOrder.status.in_(("draft", "in_progress")))
     if scheduled is True:
         q = q.filter(models.ProductionOrder.scheduled_date.isnot(None))
     elif scheduled is False:

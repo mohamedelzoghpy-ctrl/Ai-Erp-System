@@ -199,6 +199,7 @@ from .accounting import (
 )
 from .manufacturing import (
     MrpRow,
+    MrpTransfer,
     MrpSummary,
     MrpTimeBucketRow,
     MrpTimePhasedReport,
