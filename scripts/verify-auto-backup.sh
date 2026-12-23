@@ -25,13 +25,25 @@ if [ "${1:-}" = check ]; then
     verify
     exit
 fi
+# A long container sleep can outlast the health window when Docker Desktop resumes.
+# Recheck wall time every minute, including when the host clock moves backwards.
+wait_for_next_check() {
+    started=$(date +%s)
+    while :; do
+        elapsed=$(( $(date +%s) - started ))
+        if [ "$elapsed" -lt 0 ] || [ "$elapsed" -ge "$1" ]; then
+            return
+        fi
+        sleep 60
+    done
+}
 while :; do
     if sh "$0" check; then
         touch /tmp/verified
-        sleep 7200
+        wait_for_next_check 7200
     else
         rm -f /tmp/verified
         echo "Restore check failed or no recent dump. Retrying in 10 minutes." >&2
-        sleep 600
+        wait_for_next_check 600
     fi
 done
