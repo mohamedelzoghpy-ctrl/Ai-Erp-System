@@ -130,6 +130,7 @@ class ProductionOrder(TenantOwned, Base):
     output_warehouse_id = Column(Integer, ForeignKey("warehouses.id"), nullable=False)  # مخزن المنتج التام
     subcontractor_id = Column(Integer, ForeignKey("suppliers.id"), nullable=True, index=True)  # مورد التصنيع الخارجي
     scheduled_date = Column(Date, nullable=True)
+    shift_plan = Column(JSON(none_as_null=True), nullable=True)
     notes = Column(Text, nullable=True)
     # مركز التكلفة: يُختم على كل قيود الأمر (صرف/إنتاج/سكراب/فروق) للتحليل المحاسبي
     cost_center_id = Column(Integer, ForeignKey("cost_centers.id", ondelete="SET NULL"), nullable=True)

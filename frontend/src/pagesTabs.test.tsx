@@ -51,6 +51,7 @@ function makeHybrid(): unknown {
 const hybrid = makeHybrid();
 
 function smartDefault(path: string): unknown {
+  if (path.startsWith("/production-orders/planning/week")) return [{order_id:1,code:"WO-1",start:"2026-12-24T08:00",end:"2026-12-24T09:00",minutes:60,resource:"Machine A",operation:"Cut",shift:"Morning"}];
   if (path === "/auth/me") {
     return {
       id: 1,

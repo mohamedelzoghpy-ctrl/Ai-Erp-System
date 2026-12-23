@@ -48,6 +48,7 @@ from .common import (
     unique_code,
 )
 
+from . import planning as _planning  # noqa: F401
 from .crud import (
     list_production_orders,
     schedule_production_order,

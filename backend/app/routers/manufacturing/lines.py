@@ -136,6 +136,14 @@ def create_downtime(
     line = db.get(models.ProductionLine, line_id)
     if line is None or line.company_id != company_id:
         raise HTTPException(404, "خط الإنتاج غير موجود")
+    # Keep SQLite and PostgreSQL on the same UTC timeline for shift reservations.
+    from ...exports import LOCAL_TZ
+    for field in ("started_at", "ended_at"):
+        value = getattr(payload, field)
+        if value is not None:
+            if value.tzinfo is None:
+                value = value.replace(tzinfo=LOCAL_TZ)
+            setattr(payload, field, value.astimezone(timezone.utc))
     if payload.ended_at is not None and payload.ended_at <= payload.started_at:
         raise HTTPException(422, "نهاية التوقف قبل بدايته")
     if payload.ended_at is None and payload.minutes is None:

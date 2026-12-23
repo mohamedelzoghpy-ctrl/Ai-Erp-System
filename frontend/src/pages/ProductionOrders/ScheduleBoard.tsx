@@ -1,4 +1,5 @@
 /** لوحة الجدولة الأسبوعية — سحب وإفلات الأوامر على الأيام وخطوط الإنتاج مع مؤشر الحمل (مقسّم من ProductionOrders.tsx). */
+import { ShiftPlanner, SlotTable } from "./ShiftPlanner";
 import { Fragment, useState } from "react";
 import { api } from "../../api";
 import { useAuth } from "../../auth";
@@ -28,6 +29,7 @@ export function ScheduleBoard() {
   const lines = useFetch(() => api.get<ProductionLine[]>("/production-lines"), "sched-lines");
 
   const { busy, error, run } = useAction();
+  const [refreshKey, setRefreshKey] = useState(0);
   const [dragId, setDragId] = useState<number | null>(null);
   const [dragOver, setDragOver] = useState<string | null>(null);
   const [editing, setEditing] = useState<ProductionOrder | null>(null);
@@ -41,6 +43,7 @@ export function ScheduleBoard() {
       await api.put(`/production-orders/${orderId}/schedule`, { scheduled_date: date, production_line_id: lineId });
       week.reload();
       pool.reload();
+      setRefreshKey(k=>k+1);
       setEditing(null);
     });
 
@@ -48,7 +51,7 @@ export function ScheduleBoard() {
     <div
       key={o.id}
       className={`sched-chip sched-${o.status}${dragId === o.id ? " dragging" : ""}`}
-      draggable={canSchedule && schedulable(o)}
+      draggable={canSchedule && schedulable(o) && !o.shift_plan?.length}
       onDragStart={() => setDragId(o.id)}
       onDragEnd={() => { setDragId(null); setDragOver(null); }}
       onClick={() => { setEditing(o); setEditDate(o.scheduled_date ?? ""); setEditLine(o.production_line_id ? String(o.production_line_id) : ""); }}
@@ -56,6 +59,7 @@ export function ScheduleBoard() {
     >
       <b dir="ltr">{o.code}</b>
       <span>{o.product_name ?? `#${o.product_id}`}</span>
+      {!!o.shift_plan?.length && <small>وردية · {o.shift_plan[0].start.slice(11,16)}</small>}
       <span className="sched-qty">{num(o.qty_planned)}</span>
     </div>
   );
@@ -69,6 +73,12 @@ export function ScheduleBoard() {
 
   return (
     <div className="sched-board">
+      {canSchedule && <ShiftPlanner lines={linesList} from={from} refreshKey={refreshKey} onApplied={day=>{
+        setWeekStart(weekStartOf(new Date(day+"T12:00:00")));
+        setRefreshKey(k=>k+1);
+        pool.reload();
+        week.reload();
+      }}/>}
       {error && <Alert kind="error">{error}</Alert>}
       <div className="sched-controls">
         <button type="button" className="btn btn-sm" onClick={() => { const d = new Date(weekStart); d.setDate(d.getDate() - 7); setWeekStart(d); }}>‹</button>
@@ -99,11 +109,9 @@ export function ScheduleBoard() {
                 const cellDate = iso(d);
                 const cellId = `${row.lineId ?? "x"}-${cellDate}`;
                 const cellOrders = (week.data ?? []).filter((o) => o.scheduled_date === cellDate && (o.production_line_id ?? null) === row.lineId);
-                // مؤشر الحمل: دقائق الأوامر المقدرة ÷ سعة الخط باليوم (شيفت 8 ساعات)
-                const minutes = cellOrders.reduce((s, o) => s + Number(o.estimated_minutes ?? 0), 0);
-                const lineCap = linesList.find((l) => l.id === row.lineId)?.capacity_per_hour ?? null;
-                const capMin = lineCap ? Number(lineCap) * 60 * 8 : 0;
-                const loadPct = capMin > 0 ? Math.round((minutes / capMin) * 100) : null;
+                // The board marks order starts. Multi-day bookings are detailed in the weekly agenda.
+                const minutes = cellOrders.reduce((total,o) => total + (o.shift_plan?.length
+                  ? o.shift_plan.reduce((n,s)=>n+s.minutes,0) : Number(o.estimated_minutes ?? 0)),0);
                 return (
                   <div
                     key={cellId}
@@ -113,8 +121,8 @@ export function ScheduleBoard() {
                     onDrop={(e) => { e.preventDefault(); setDragOver(null); const id = dragId; setDragId(null); if (id != null) void schedule(id, cellDate, row.lineId); }}
                   >
                     {cellOrders.length > 0 && (
-                      <div className={`sched-load${loadPct == null ? "" : loadPct > 110 ? " over" : loadPct > 80 ? " warn" : " ok"}`}>
-                        {loadPct != null ? `⚡ ${loadPct}%` : `⏱ ${Math.round(minutes)} د`}
+                      <div className="sched-load" title="إجمالي مدد الأوامر التي تبدأ في اليوم">
+                        {minutes > 0 ? "⏱ " + Math.round(minutes) + " د" : "مدة غير محددة"}
                       </div>
                     )}
                     {cellOrders.map(chip)}
@@ -128,8 +136,10 @@ export function ScheduleBoard() {
 
       {editing && (
         <Modal title={`${t("جدولة")} ${editing.code}`} onClose={() => setEditing(null)}>
+          {!!editing.shift_plan?.length && <SlotTable slots={editing.shift_plan.map(s=>({...s,code:editing.code,order_id:editing.id}))}/>}
           <form onSubmit={(e) => { e.preventDefault(); void schedule(editing.id, editDate || null, editLine ? Number(editLine) : null); }}>
             {error && <Alert kind="error">{error}</Alert>}
+            {!editing.shift_plan?.length && <>
             <Field label={t("تاريخ التشغيل")}>
               <input type="date" dir="ltr" value={editDate} onChange={(e) => setEditDate(e.target.value)} />
             </Field>
@@ -139,10 +149,11 @@ export function ScheduleBoard() {
                 {linesList.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
               </select>
             </Field>
+            </>}
             <div className="form-actions">
-              <button type="submit" className="btn btn-primary" disabled={busy}>{t("حفظ")}</button>
-              {editing.scheduled_date && (
-                <button type="button" className="btn-delete" disabled={busy} onClick={() => void schedule(editing.id, null, null)}>{t("إزالة الجدولة")}</button>
+              {canSchedule && !editing.shift_plan?.length && <button type="submit" className="btn btn-primary" disabled={busy}>{t("حفظ")}</button>}
+              {canSchedule && editing.scheduled_date && (!editing.shift_plan?.length || editing.status==="draft") && (
+                <button type="button" className="btn-delete" disabled={busy} onClick={() => { if (!editing.shift_plan?.length || window.confirm("إلغاء جميع ورديات هذا الأمر وإعادته إلى قائمة الانتظار؟")) void schedule(editing.id, null, null); }}>{t("إزالة الجدولة")}</button>
               )}
               <button type="button" className="btn" onClick={() => setEditing(null)}>{t("إلغاء")}</button>
             </div>

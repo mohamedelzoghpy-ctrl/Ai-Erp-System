@@ -223,6 +223,7 @@ class ByProductOut(ORMModel):
 
 
 class ProductionOrderOut(ORMModel):
+    shift_plan: Optional[List[dict]] = None
     id: int
     code: str
     product_id: int

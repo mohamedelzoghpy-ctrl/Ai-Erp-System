@@ -28,6 +28,8 @@ def upgrade(data):
         raise ValueError("Expected a complete pre-history backup")
     for name, rows in tables.items():
         keys = set(Base.metadata.tables[name].columns.keys())
+        if name == "production_orders":
+            keys.discard("shift_plan")
         if not isinstance(rows, list) or any(not isinstance(r, dict) or set(r) != keys for r in rows):
             raise ValueError(f"Unexpected schema: {name}")
     if any(r["status"] == "in_transit" for r in tables["stock_transfers"]):

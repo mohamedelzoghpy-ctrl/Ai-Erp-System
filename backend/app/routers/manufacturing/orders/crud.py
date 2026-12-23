@@ -182,6 +182,13 @@ def schedule_production_order(
         line = db.get(models.ProductionLine, payload.production_line_id)
         if line is None or line.company_id != db.info["company_id"]:
             raise HTTPException(422, "خط الإنتاج غير موجود")
+    if po.shift_plan and payload.scheduled_date is not None:
+        raise HTTPException(409, "ألغِ الجدولة الآلية أولًا قبل تغيير الموعد")
+    if po.shift_plan and po.status != "draft":
+        raise HTTPException(409, "لا يمكن إلغاء ورديات أمر بدأ تنفيذه")
+    if po.shift_plan:
+        payload.production_line_id = po.shift_plan[0].get("original_line_id")
+        po.shift_plan = None
     po.scheduled_date = payload.scheduled_date  # type: ignore
     po.production_line_id = payload.production_line_id  # type: ignore
     audit(

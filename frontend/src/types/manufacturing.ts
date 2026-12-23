@@ -127,6 +127,7 @@ export interface ProductionOperation {
 }
 
 export interface ProductionOrder {
+  shift_plan?: { start: string; end: string; minutes: number; shift: string; operation: string; resource: string }[] | null;
   id: number;
   code: string;
   product_id: number;
