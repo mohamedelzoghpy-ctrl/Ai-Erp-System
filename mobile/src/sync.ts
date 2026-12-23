@@ -1,7 +1,7 @@
 /** المزامنة: سحب دلتا (bootstrap?since) + دفع طوابير الأوفلاين (أوردرات + CRM) — idempotent. */
 import { api } from "./api";
 import {
-  setMeta, getMeta, upsertProducts, upsertCustomers, upsertPriceListItems, upsertLeads, upsertStock,
+  setMeta, getMeta, upsertProducts, upsertCustomers, replacePriceListItems, upsertLeads, replaceStock,
   listPendingOrders, bumpPendingOrder, acknowledgeOrder,
   listPendingCrmActivities, removePendingCrmActivity,
   listPendingCrmStages, removePendingCrmStage,
@@ -14,15 +14,21 @@ export async function pullBootstrap(): Promise<{ products: number; customers: nu
   const since = getMeta("last_sync");
   const qs = since ? `?since=${encodeURIComponent(since)}` : "";
   const data = await api.get<any>(`/sync/bootstrap${qs}`);
-  upsertProducts(data.products ?? []);
-  upsertStock(data.stock ?? []); // كميات المتاح بمخزن المندوب — كاملة كل مزامنة
-  upsertCustomers(data.customers ?? []);
-  upsertLeads(data.crm_leads ?? []);
-  for (const pl of data.price_lists ?? []) {
-    upsertPriceListItems((pl.items ?? []).map((it: any) => ({ ...it, price_list_id: pl.id })));
+  const warehouse = data.default_warehouse_id;
+  if (![data.products, data.customers, data.stock, data.price_lists, data.crm_leads].every(Array.isArray)
+      || !data.server_time || !Number.isFinite(Date.parse(data.server_time))
+      || (warehouse !== null && (!Number.isSafeInteger(warehouse) || warehouse <= 0))
+      || (warehouse === null && data.stock.length)
+      || data.price_lists.some((pl: any) => !Array.isArray(pl.items))) {
+    throw new Error("بيانات المزامنة غير مكتملة");
   }
+  upsertProducts(data.products);
+  replaceStock(data.stock, warehouse);
+  upsertCustomers(data.customers);
+  upsertLeads(data.crm_leads);
+  replacePriceListItems(data.price_lists.flatMap((pl: any) =>
+    pl.items.map((it: any) => ({ ...it, price_list_id: pl.id }))));
   setMeta("last_sync", data.server_time);
-  if (data.default_warehouse_id) setMeta("default_warehouse_id", String(data.default_warehouse_id));
   return { products: data.products?.length ?? 0, customers: data.customers?.length ?? 0, leads: data.crm_leads?.length ?? 0 };
 }
 
@@ -80,45 +86,68 @@ export async function fullSync(): Promise<{ push: PushResult; pull: { products: 
   const crm = await pushPendingCrm();
   const push = await pushPendingOrders();
   const pull = await pullBootstrap();
-  return { push, pull };
+  return { push: { pushed: push.pushed + crm.pushed, failed: push.failed + crm.failed, errors: [...crm.errors, ...push.errors] }, pull };
 }
 
 /** دفع أنشطة المتابعة وتغييرات المراحل المسجلة أوفلاين (idempotent بالـclient_ref / آخر حالة). */
-export async function pushPendingCrm(): Promise<{ pushed: number; failed: number; errors: string[] }> {
+let activeCrm: Promise<PushResult> | undefined;
+export function pushPendingCrm(): Promise<PushResult> {
+  return activeCrm ??= flushCrm().finally(() => { activeCrm = undefined; });
+}
+
+async function flushCrm(): Promise<PushResult> {
   const errors: string[] = [];
-  let pushed = 0, failed = 0;
-
   const activities = listPendingCrmActivities();
-  if (activities.length > 0) {
+  const stages = listPendingCrmStages();
+  let pushed = 0;
+  for (let i = 0; i < activities.length; i += PUSH_CHUNK) {
+    const batch = activities.slice(i, i + PUSH_CHUNK);
     try {
-      const r = await api.post<any>("/sync/crm/activities", {
-        activities: activities.map((a) => ({ client_ref: a.client_ref, lead_id: a.lead_id, kind: a.kind, body: a.body })),
-      });
-      for (const res of r.results ?? []) {
-        const row = activities.find((x) => x.client_ref === res.client_ref);
-        if (res.ok) { if (row) removePendingCrmActivity(res.client_ref); pushed++; }
-        else { failed++; errors.push(`${res.client_ref}: ${res.reason ?? "فشل"}`); }
+      const res = await api.post<any>("/sync/crm/activities", { activities: batch.map(
+        ({ client_ref, lead_id, kind, body }) => ({ client_ref, lead_id, kind, body })) });
+      for (const row of batch) {
+        const matches = res.results.filter((x: any) => x.client_ref === row.client_ref);
+        const ack = matches[0];
+        if (matches.length === 1 && ack.ok === true && Number.isSafeInteger(ack.id) && ack.id > 0) {
+          removePendingCrmActivity(row.client_ref);
+          pushed++;
+        } else errors.push(ack?.reason ?? "تعذر تأكيد النشاط");
       }
-    } catch (e: any) {
-      failed += activities.length;
-      errors.push(`رفع الأنشطة فشل: ${e.message}`);
+    } catch {
+      errors.push("تعذر رفع الأنشطة، ستبقى في الطابور");
+      break;
     }
   }
 
-  const stages = listPendingCrmStages();
-  if (stages.length > 0) {
+  // The server acknowledges by lead, so send only one transition per lead per round.
+  const queues = new Map<number, typeof stages>();
+  for (const row of stages) {
+    if (!queues.has(row.lead_id)) queues.set(row.lead_id, []);
+    queues.get(row.lead_id)!.push(row);
+  }
+  while (queues.size) {
+    const batch = Array.from(queues.values()).slice(0, PUSH_CHUNK).map(q => q[0]);
     try {
-      const r = await api.post<any>("/sync/crm/stages", {
-        updates: stages.map((s) => ({ lead_id: s.lead_id, status: s.status, lost_reason: s.lost_reason ?? undefined })),
-      });
-      for (const res of r.results ?? []) {
-        if (res.ok) { removePendingCrmStage(res.lead_id); pushed++; }
-        else { failed++; errors.push(`قائد ${res.lead_id}: ${res.reason ?? "فشل"}`); }
+      const res = await api.post<any>("/sync/crm/stages", { updates: batch.map(
+        ({ lead_id, status, lost_reason }) => ({ lead_id, status, lost_reason: lost_reason ?? undefined })) });
+      for (const row of batch) {
+        const matches = res.results.filter((x: any) => x.lead_id === row.lead_id);
+        const ack = matches[0];
+        if (matches.length !== 1 || ack.ok !== true || ack.status !== row.status) {
+          errors.push(ack?.reason ?? "تعذر تأكيد مرحلة العميل " + row.lead_id);
+          queues.delete(row.lead_id);
+          continue;
+        }
+        removePendingCrmStage(row.id);
+        pushed++;
+        const queue = queues.get(row.lead_id)!;
+        queue.shift();
+        if (!queue.length) queues.delete(row.lead_id);
       }
-    } catch (e: any) {
-      failed += stages.length;
-      errors.push(`رفع المراحل فشل: ${e.message}`);
+    } catch {
+      errors.push("تعذر رفع المراحل، ستبقى في الطابور");
+      break;
     }
   }
-  return { pushed, failed, errors };
+  return { pushed, failed: activities.length + stages.length - pushed, errors };
 }

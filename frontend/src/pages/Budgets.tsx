@@ -27,6 +27,9 @@ function Variance({ v }: { v: number }) {
 
 function ReportView({ rep }: { rep: BudgetReport }) {
   const { t } = useI18n();
+  const [exceptions, setExceptions] = useState(false);
+  const adverse = rep.accounts.filter(a => Number(a.total_variance) < 0)
+    .sort((a,b) => Number(a.total_variance) - Number(b.total_variance));
   return (
     <>
       <div className="grid kpis" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(200px,1fr))", gap: 12, margin: "12px 0" }}>
@@ -35,6 +38,9 @@ function ReportView({ rep }: { rep: BudgetReport }) {
         <div className="card kpi"><div className="label">{t("الانحراف")}</div>
           <div className="value"><Variance v={rep.total_variance} /></div></div>
       </div>
+      <label><input type="checkbox" checked={exceptions} onChange={e => setExceptions(e.target.checked)} />
+        عرض الحسابات ذات الانحراف السلبي فقط، الأكبر أولًا ({adverse.length})</label>
+      {exceptions && <p>إجمالي الانحرافات السلبية {money(adverse.reduce((n,a) => n - Number(a.total_variance), 0))} · مؤشرات الأعلى لكل الحسابات</p>}
       <div className="card card-pad">
         <h3>{t("الموازنة مقابل الفعلي")} — {rep.year}</h3>
         {rep.accounts.length === 0 ? <Empty>{t("لا بنود في هذه الموازنة")}</Empty> : (
@@ -48,7 +54,7 @@ function ReportView({ rep }: { rep: BudgetReport }) {
                 <th className="num">{t("الانحراف")}</th>
               </tr></thead>
               <tbody>
-                {rep.accounts.map((a) => (
+                {(exceptions ? adverse : rep.accounts).map((a) => (
                   <tr key={a.account_id}>
                     <td><b dir="ltr">{a.code}</b> {a.name}</td>
                     {a.months.map((m, i) => (

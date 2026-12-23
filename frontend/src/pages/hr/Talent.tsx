@@ -315,6 +315,10 @@ function PerformanceCard({ setError }: { setError: (e: string | null) => void })
         </select>
         <button className="btn btn-sm btn-primary" style={{ marginInlineStart: "auto" }} onClick={() => setOpen(true)}>{t("+ دورة تقييم")}</button>
       </div>
+      {!!reviews.data?.length && <p className="muted">
+        عدد التقييمات {reviews.data.length} · الموظفون المشمولون {new Set(reviews.data.map(r => r.employee_id)).size}
+        {" · "}متوسط درجات التقييمات {(reviews.data.reduce((sum, r) => sum + Number(r.score), 0) / reviews.data.length).toFixed(2)}
+      </p>}
       <div className="table-wrap">
         {(reviews.data ?? []).length > 0 ? (
           <table>

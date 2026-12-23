@@ -36,10 +36,16 @@ def _line(db: Session, bank_id: int, line_id: int) -> models.BankStatementLine:
         models.BankStatementLine.id == line_id,
         models.BankStatementLine.bank_id == bank_id,
         models.BankStatementLine.company_id == db.info["company_id"],
-    ).first()
+    ).with_for_update().first()
     if line is None:
         raise HTTPException(404, "سطر الكشف غير موجود")
+    if line.posted_in_entry_id is not None:
+        raise HTTPException(409, "السطر مُرحّل بقيد تسوية ولا يمكن تغييره")
     return line
+
+
+def _direction_matches(line, payment):
+    return (line.amount > 0 and payment.kind == "receipt") or (line.amount < 0 and payment.kind == "payment")
 
 
 def _out(line: models.BankStatementLine) -> schemas.BankStatementLineOut:
@@ -60,7 +66,7 @@ def list_lines(
         models.BankStatementLine.bank_id == bank_id,
     )
     if unmatched_only:
-        q = q.filter(models.BankStatementLine.matched_payment_id.is_(None))
+        q = q.filter(models.BankStatementLine.matched_payment_id.is_(None), models.BankStatementLine.posted_in_entry_id.is_(None))
     return [_out(l) for l in q.order_by(models.BankStatementLine.value_date, models.BankStatementLine.id).all()]
 
 
@@ -293,13 +299,13 @@ def match_line(
     line = _line(db, bank_id, line_id)
     if payload.payment_id is None:
         line.matched_payment_id = None
-        db.commit()
         audit(db, user, "update", "bank_statement", line.id, f"فك مطابقة سطر {line.id}")
+        db.commit()
         return _out(line)
     payment = db.query(models.Payment).filter(
         models.Payment.id == payload.payment_id,
         models.Payment.company_id == db.info["company_id"],
-    ).first()
+    ).with_for_update().first()
     if payment is None:
         raise HTTPException(404, "السند غير موجود")
     if payment.bank_id != bank_id:
@@ -309,11 +315,13 @@ def match_line(
     ).first()
     if already is not None:
         raise HTTPException(409, f"السند مطابق مسبقًا لسطر الكشف #{already.id}")
+    if payment.status != "posted" or not _direction_matches(line, payment):
+        raise HTTPException(422, "يلزم سند مرحّل بنفس اتجاه حركة البنك")
     if abs(Decimal(str(payment.amount)) - abs(Decimal(str(line.amount)))) > Decimal("0.01"):
         raise HTTPException(422, f"المبلغ لا يطابق: سند {payment.amount} ↔ كشف {line.amount}")
     line.matched_payment_id = payment.id
-    db.commit()
     audit(db, user, "update", "bank_statement", line.id, f"مطابقة سطر {line.id} مع سند {payment.id}")
+    db.commit()
     return _out(line)
 
 
@@ -333,7 +341,8 @@ def auto_match(
         models.BankStatementLine.company_id == company_id,
         models.BankStatementLine.bank_id == bank_id,
         models.BankStatementLine.matched_payment_id.is_(None),
-    ).all()
+        models.BankStatementLine.posted_in_entry_id.is_(None),
+    ).order_by(models.BankStatementLine.id).with_for_update().all()
     taken = {row.matched_payment_id for row in db.query(models.BankStatementLine).filter(
         models.BankStatementLine.company_id == company_id,
         models.BankStatementLine.bank_id == bank_id,
@@ -346,24 +355,31 @@ def auto_match(
     ).all()
     matched = 0
     skipped_ambiguous = 0
+    from collections import Counter
+    uses = Counter()
+    possible = {}
     for line in unmatched:
         lo = line.value_date - timedelta(days=30)
         hi = line.value_date + timedelta(days=5)
         candidates = [
             p for p in payments
-            if p.id not in taken
+            if p.id not in taken and _direction_matches(line, p)
             and p.paid_on is not None and lo <= p.paid_on <= hi
             and abs(Decimal(str(p.amount)) - abs(Decimal(str(line.amount)))) <= Decimal("0.01")
         ]
-        if len(candidates) == 1:
+        uses.update(p.id for p in candidates)
+        possible[line.id] = candidates
+    for line in unmatched:
+        candidates = possible[line.id]
+        if len(candidates) == 1 and uses[candidates[0].id] == 1:
             line.matched_payment_id = candidates[0].id  # type: ignore
             taken.add(candidates[0].id)  # type: ignore
             matched += 1
-        elif len(candidates) > 1:
+        elif candidates:
             skipped_ambiguous += 1
-    db.commit()
     audit(db, user, "update", "bank_statement", bank.id,
           f"مطابقة آلية «{bank.name}»: {matched} مطابق · {skipped_ambiguous} غامض · {len(unmatched) - matched - skipped_ambiguous} بلا مرشح")
+    db.commit()
     return {"matched": matched, "ambiguous": skipped_ambiguous, "unmatched_left": len(unmatched) - matched - skipped_ambiguous}
 
 
@@ -386,7 +402,7 @@ def reconciliation_summary(bank_id: int, db: Session = Depends(get_db), _: model
         statement_balance=statement_balance.quantize(Decimal("0.01")),
         ledger_balance=ledger_balance.quantize(Decimal("0.01")),
         matched_total=matched_total.quantize(Decimal("0.01")),
-        unmatched_count=sum(1 for l in lines if not l.matched_payment_id),
+        unmatched_count=sum(1 for l in lines if not l.matched_payment_id and l.posted_in_entry_id is None),
         difference=(statement_balance - ledger_balance).quantize(Decimal("0.01")),
     )
 
@@ -438,9 +454,11 @@ def post_unmatched(
             models.BankStatementLine.matched_payment_id.is_(None),
             models.BankStatementLine.posted_in_entry_id.is_(None),
         )
-        .order_by(models.BankStatementLine.value_date, models.BankStatementLine.id)
+        .order_by(models.BankStatementLine.id)
+        .with_for_update()
         .all()
     )
+    lines.sort(key=lambda row: (row.value_date, row.id))
     if not lines:
         return {"posted": 0, "entry_ids": [], "message": "لا فروق غير مُرحَّلة — الكشف متطابق"}
 

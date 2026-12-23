@@ -543,6 +543,12 @@ function EtaSettings({ cfg, busy, run, saved, setSaved, csr, setCsr }: {
     <div className="card card-pad">
       <h3 style={{ marginTop: 0 }}>⚙️ إعداد المنظومة</h3>
       <Alert>{cfg.error}</Alert>
+      {cfg.data && <div role="status" style={{ marginBottom: 12 }}>
+        {cfg.data.env === "mock" && <p>المحاكاة محلية ولا تُرسل مستندات للضرائب.</p>}
+        {cfg.data.missing_setup?.length > 0
+          ? <p>ينقص الإعداد المحفوظ قبل اختبار الاتصال: {cfg.data.missing_setup.join("، ")}</p>
+          : <p>حقول الاتصال مكتملة. اختبر الاتصال للتحقق من التوقيع وبيانات الدخول.</p>}
+      </div>}
       {saved && <Alert kind="info">{saved}</Alert>}
       {cfg.loading ? <Loading /> : (
         <form onSubmit={submit}>
@@ -592,7 +598,7 @@ function EtaSettings({ cfg, busy, run, saved, setSaved, csr, setCsr }: {
             <button type="button" className="btn" onClick={() => {
               void run(async () => {
                 const r: any = await api.post("/eta/config/test-connection", {});
-                setSaved(`الاتصال سليم ✓ — بيئة ${r?.env} · توقيع يعمل`);
+                setSaved(r.env === "mock" ? "نجح اختبار التوقيع المحلي فقط" : `نجح الاتصال ببيئة ${r.env} واختبار التوقيع المحلي`);
                 cfg.reload();
               });
             }} disabled={busy}>🔌 اختبار الاتصال</button>

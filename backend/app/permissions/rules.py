@@ -442,6 +442,7 @@ ROUTE_RULES: List[RouteRule] = [
     # ---------- المنصة (is_platform_admin فقط عملياً) ----------
     _rule("GET", "/admin/backups", "admin.backup.view"),
     _rule("POST", "/admin/backups", "admin.backup.create"),
+    _rule("GET", "/admin/backups/{name}/inventory.xlsx", "admin.backup.view"),
     _rule("GET", "/admin/backups/{name}/download", "admin.backup.view"),
     _rule("DELETE", "/admin/backups/{name}", "admin.backup.delete"),
     _rule("POST", "/admin/backups/{name}/restore", "admin.backup.restore"),

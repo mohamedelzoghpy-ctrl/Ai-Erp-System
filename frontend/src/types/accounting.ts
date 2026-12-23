@@ -193,6 +193,7 @@ export interface BankStatementLine {
   amount: string;
   reference: string | null;
   matched_payment_id: number | null;
+  posted_in_entry_id?: number | null;
   matched_payment_reference?: string | null;
 }
 

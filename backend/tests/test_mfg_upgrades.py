@@ -381,6 +381,10 @@ def test_efficiency_features(api):
     assert float(wcr["planned_minutes"]) == 120.0
     assert float(wcr["actual_minutes"]) == 60.0
     assert wcr["utilization"] == 50.0
+    load = next(r for r in rep["loads"] if r["work_center_id"] == wc["id"])
+    assert load["remaining_minutes"] == 60
+    assert load["unknown_durations"] == 0
+    assert len(load["order_codes"]) == 1
 
     # فلترة بالتاريخ: المستقبل فقط → صفر بيانات
     from datetime import date, timedelta

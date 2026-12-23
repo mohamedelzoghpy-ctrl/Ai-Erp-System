@@ -161,6 +161,7 @@ class BankStatementLineOut(ORMModel):
     amount: Decimal
     reference: Optional[str] = None
     matched_payment_id: Optional[int] = None
+    posted_in_entry_id: Optional[int] = None
     matched_payment_reference: Optional[str] = None
 
 

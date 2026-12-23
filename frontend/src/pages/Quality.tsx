@@ -20,7 +20,10 @@ const emptyParam = (): ParamDraft => ({ name: "", unit: "", param_type: "number"
 export default function Quality() {
   const { t } = useI18n();
   const templates = useFetch(() => api.get<QcTemplate[]>("/qc/templates"), "qc-templates");
-  const products = useFetch(() => api.get<Product[]>("/products?limit=1000"), "qc-products");
+  const [search, setSearch] = useState("");
+  const [term, setTerm] = useState("");
+  const products = useFetch(() => api.get<Product[]>("/products?limit=1000" +
+    (term ? "&search=" + encodeURIComponent(term) : "")), "qc-products-" + term);
   const { busy, error, run } = useAction();
   const [msg, setMsg] = useState<string | null>(null);
 
@@ -83,11 +86,13 @@ export default function Quality() {
     });
   };
 
+  const readyToBind = !bindInfo.loading && !bindInfo.error && !templates.loading && !templates.error
+    && String(bindInfo.data?.product_id) === bindProduct;
   const saveBinding = (e: FormEvent) => {
     e.preventDefault();
-    if (!bindProduct) return;
+    if (!bindProduct || !readyToBind || bound === null || busy) return;
     void run(async () => {
-      const saved = await api.put<{ template_ids: number[] }>(`/qc/products/${bindProduct}`, { template_ids: bound ?? [] });
+      const saved = await api.put<{ template_ids: number[] }>(`/qc/products/${bindProduct}`, { template_ids: bound });
       setMsg(`✅ ${t("حُفظت نماذج فحص المنتج")}: ${saved.template_ids.length}`);
     });
   };
@@ -112,23 +117,40 @@ export default function Quality() {
           </div>
           <span className="quality-binding-count">{templatesList.filter((tp) => tp.is_active).length} {t("نموذج نشط")}</span>
         </div>
+        <form style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 12 }} onSubmit={e => {
+          e.preventDefault();
+          if (busy) return;
+          setBindProduct("");
+          setBound(null);
+          setTerm(search.trim());
+        }}>
+          <input type="search" aria-label="بحث أصناف الجودة" placeholder="اسم الصنف أو الكود"
+            value={search} onChange={e => setSearch(e.target.value)} />
+          <button type="submit" disabled={busy} className="btn btn-sm">بحث الأصناف</button>
+        </form>
+        {products.error && <Alert kind="error">{products.error}</Alert>}
+        {productsList.length >= 1000 && <p>تظهر أول 1000 نتيجة. ابحث بالكود للوصول إلى الصنف المطلوب.</p>}
         <form onSubmit={saveBinding} className="quality-binding-form">
           <Field label={t("المنتج")}>
             <select
+              disabled={busy || products.loading || !!products.error}
               value={bindProduct}
               onChange={(e) => { setBindProduct(e.target.value); setBound(null); }}
             >
               <option value="">— {t("اختر المنتج")} —</option>
-              {productsList.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              {productsList.map((p) => <option key={p.id} value={p.id}>{p.sku} · {p.name}</option>)}
             </select>
           </Field>
-          {bindProduct && (
+          {bindProduct && bindInfo.error && <Alert kind="error">{bindInfo.error}</Alert>}
+          {bindProduct && bindInfo.loading && <Loading />}
+          {readyToBind && bindProduct && (
             <Field label={t("نماذج الفحص المطلوبة قبل اعتماد الدفعات")}>
               <div className="quality-template-checks">
                 {templatesList.filter((tp) => tp.is_active).map((tp) => (
                   <label key={tp.id} className="quality-template-check">
                     <input
                       type="checkbox"
+                      disabled={busy}
                       checked={bound ? bound.includes(tp.id) : (bindInfo.data?.template_ids ?? []).includes(tp.id)}
                       onChange={(e) => {
                         const current = bound ?? bindInfo.data?.template_ids ?? [];
@@ -142,7 +164,7 @@ export default function Quality() {
               </div>
             </Field>
           )}
-          {bindProduct && <button type="submit" className="btn btn-primary quality-save-binding" disabled={busy}>{t("حفظ الربط")}</button>}
+          {bindProduct && <button type="submit" className="btn btn-primary quality-save-binding" disabled={busy || !readyToBind || bound === null}>{t("حفظ الربط")}</button>}
         </form>
       </div>
 

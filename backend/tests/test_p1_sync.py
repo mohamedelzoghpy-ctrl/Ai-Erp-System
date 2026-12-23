@@ -105,7 +105,17 @@ def test_push_orders_creates_drafts_idempotently():
             "notes": "أوردر من الميدان",
             "items": [{"product_id": product["id"], "quantity": 3, "unit_price": 25}],
         }]}
-        r1 = client.post("/sync/orders", json=batch)
+        from sqlalchemy import event
+        from app.models import SalesOrder
+        refs = []
+        def capture(mapper, connection, row):
+            refs.append(row.client_ref)
+        event.listen(SalesOrder, "before_insert", capture)
+        try:
+            r1 = client.post("/sync/orders", json=batch)
+        finally:
+            event.remove(SalesOrder, "before_insert", capture)
+        assert refs == [batch["orders"][0]["client_ref"]]
         assert r1.status_code == 200, r1.text
         res1 = r1.json()["results"][0]
         assert res1["status"] == "created" and res1["order_id"]

@@ -226,7 +226,37 @@ def work_centers_performance(
                 utilization=round(actual / planned * 100, 1) if planned > 0 else 0.0,
             )
         )
-    return schemas.WorkCenterPerfOut(date_from=date_from, date_to=date_to, rows=out)
+    # Group the remaining work by the planned day, not the order creation day.
+    op, order = models.ProductionOrderOperation, models.ProductionOrder
+    operations = (db.query(op.work_center_id, op.qty_done, op.qty_scrapped, op.run_minutes_per_unit,
+                           order.code, order.scheduled_date, order.qty_planned)
+                  .join(order, order.id == op.order_id)
+                  .filter(op.company_id == company_id, order.company_id == company_id,
+                          order.status.in_(("draft", "in_progress")), op.status != "done",
+                          op.work_center_id.isnot(None)))
+    if date_from:
+        operations = operations.filter(order.scheduled_date >= date_from)
+    if date_to:
+        operations = operations.filter(order.scheduled_date <= date_to)
+    centers_by_id = {c.id: c for c in centers}
+    loads = {}
+    for item in operations.order_by(order.scheduled_date, op.work_center_id, order.code):
+        center = centers_by_id.get(item.work_center_id)
+        remaining = item.qty_planned - item.qty_done - item.qty_scrapped
+        if not center or remaining <= 0:
+            continue
+        key = (item.work_center_id, item.scheduled_date)
+        if key not in loads:
+            loads[key] = dict(work_center_id=center.id, name=center.name, active=center.is_active,
+                              day=item.scheduled_date, remaining_minutes=0, unknown_durations=0, order_codes=[])
+        bucket = loads[key]
+        if not bucket["order_codes"] or bucket["order_codes"][-1] != item.code:
+            bucket["order_codes"].append(item.code)
+        if item.run_minutes_per_unit > 0:
+            bucket["remaining_minutes"] += remaining * item.run_minutes_per_unit
+        else:
+            bucket["unknown_durations"] += 1
+    return schemas.WorkCenterPerfOut(date_from=date_from, date_to=date_to, rows=out, loads=list(loads.values()))
 
 
 @production_orders.get("/{order_id}/lots", response_model=List[schemas.ConsumptionLotRow])

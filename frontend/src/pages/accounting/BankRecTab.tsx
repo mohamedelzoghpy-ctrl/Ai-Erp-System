@@ -190,12 +190,12 @@ export function BankRecTab() {
             <thead><tr><th>التاريخ</th><th>الوصف</th><th>المبلغ</th><th>السند المطابق</th><th></th></tr></thead>
             <tbody>
               {rows.map((l) => (
-                <tr key={l.id} style={!l.matched_payment_id ? { background: "rgba(245,158,11,.06)" } : undefined}>
+                <tr key={l.id} style={!l.posted_in_entry_id && !l.matched_payment_id ? { background: "rgba(245,158,11,.06)" } : undefined}>
                   <td dir="ltr">{l.value_date}</td>
                   <td>{l.description}</td>
                   <td className="num">{money(l.amount)}</td>
-                  <td>{l.matched_payment_id ? `#${l.matched_payment_id}${l.matched_payment_reference ? ` · ${l.matched_payment_reference}` : ""}` : "—"}</td>
-                  <td><button className="btn btn-sm" onClick={() => match(l)}>{l.matched_payment_id ? "فك/تعديل" : "مطابقة"}</button></td>
+                  <td>{l.posted_in_entry_id ? `قيد تسوية #${l.posted_in_entry_id}` : l.matched_payment_id ? `#${l.matched_payment_id}${l.matched_payment_reference ? ` · ${l.matched_payment_reference}` : ""}` : "—"}</td>
+                  <td>{!l.posted_in_entry_id && <button className="btn btn-sm" onClick={() => match(l)}>{l.matched_payment_id ? "فك/تعديل" : "مطابقة"}</button>}</td>
                 </tr>
               ))}
             </tbody>

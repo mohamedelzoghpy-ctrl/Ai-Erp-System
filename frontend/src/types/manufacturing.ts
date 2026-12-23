@@ -334,6 +334,8 @@ export interface MaterialsAvailability {
 }
 
 export interface WorkCenterPerfOut {
+  loads?: { work_center_id: number; name: string; day: string | null; order_codes: string[];
+    remaining_minutes: number; unknown_durations: number; active: boolean }[];
   rows: WorkCenterPerfRow[];
   total_planned_minutes: number;
   total_actual_minutes: number;

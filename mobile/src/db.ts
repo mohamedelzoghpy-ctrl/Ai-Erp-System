@@ -70,16 +70,14 @@ export function upsertProducts(rows: (ProductRow & { updated_at: string })[]) {
   }
 }
 
-export function upsertStock(rows: { product_id: number; quantity: number }[]) {
-  // الكميات تصل كاملة كل مزامنة — تُحدَّث للأصناف الموجودة محليًا فقط
-  for (let i = 0; i < rows.length; i += UPSERT_BATCH) {
-    const batch = rows.slice(i, i + UPSERT_BATCH);
-    db.withTransactionSync(() => {
-      for (const s of batch) {
-        db.runSync("UPDATE products SET stock = ? WHERE id = ?", [String(s.quantity), s.product_id]);
-      }
-    });
-  }
+export function replaceStock(rows: { product_id: number; quantity: number }[], warehouse: number | null) {
+  db.withTransactionSync(() => {
+    db.runSync("UPDATE products SET stock = ?", [warehouse === null ? null : "0"]);
+    for (const s of rows) {
+      db.runSync("UPDATE products SET stock = ? WHERE id = ?", [String(s.quantity), s.product_id]);
+    }
+    setMeta("default_warehouse_id", warehouse === null ? "" : String(warehouse));
+  });
 }
 
 export function upsertCustomers(rows: any[]) {
@@ -100,8 +98,9 @@ export function upsertCustomers(rows: any[]) {
   }
 }
 
-export function upsertPriceListItems(items: any[]) {
+export function replacePriceListItems(items: any[]) {
   db.withTransactionSync(() => {
+    db.runSync("DELETE FROM price_list_items");
     for (const it of items) {
       db.runSync(
         `INSERT INTO price_list_items (price_list_id, product_id, unit_price) VALUES (?,?,?)
@@ -276,12 +275,12 @@ export function queueCrmStage(leadId: number, status: string, lostReason?: strin
   db.runSync("INSERT OR REPLACE INTO pending_crm_stages (lead_id, status, lost_reason) VALUES (?,?,?)", [leadId, status, lostReason ?? null]);
 }
 
-export function listPendingCrmStages(): { lead_id: number; status: string; lost_reason: string | null }[] {
-  return db.getAllSync("SELECT lead_id, status, lost_reason FROM pending_crm_stages");
+export function listPendingCrmStages(): { id: number; lead_id: number; status: string; lost_reason: string | null }[] {
+  return db.getAllSync("SELECT id, lead_id, status, lost_reason FROM pending_crm_stages ORDER BY id");
 }
 
-export function removePendingCrmStage(leadId: number) {
-  db.runSync("DELETE FROM pending_crm_stages WHERE lead_id = ?", [leadId]);
+export function removePendingCrmStage(id: number) {
+  db.runSync("DELETE FROM pending_crm_stages WHERE id = ?", [id]);
 }
 
 export function countPendingCrm(): number {

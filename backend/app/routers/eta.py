@@ -33,7 +33,21 @@ def _company(db: Session) -> models.Company:
 
 
 def _masked(company: models.Company) -> dict:
+    checks = [
+        ("تفعيل الفاتورة", company.eta_enabled),
+        ("الرقم الضريبي", company.eta_tin),
+        ("مفتاح التوقيع", company.eta_private_key),
+    ]
+    if company.eta_env != "mock":
+        checks.extend([
+            ("معرّف العميل", company.eta_client_id),
+            ("سر العميل", company.eta_client_secret),
+            ("المحافظة", company.eta_governate),
+            ("المدينة", company.eta_region_city),
+            ("الشارع", company.eta_street),
+        ])
     return {
+        "missing_setup": [label for label, value in checks if not value],
         "enabled": bool(company.eta_enabled),
         "env": company.eta_env,
         "tin": company.eta_tin,
@@ -890,7 +904,7 @@ def test_connection(db: Session = Depends(get_db), user: models.User = Depends(g
     return {
         "ok": True,
         "env": company.eta_env,
-        "token_prefix": token[:12] + "…",
+        "authenticated": bool(token),
         "signature_works": bool(sig),
         "hash_b64": __import__("base64").b64encode(__import__("hashlib").sha256(probe).digest()).decode()[:12] + "…",
     }

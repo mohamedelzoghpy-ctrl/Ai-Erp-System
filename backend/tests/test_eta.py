@@ -226,7 +226,7 @@ def test_submit_pending_batch(api):
 
 
 # ================================================== 10) العنوان بوبابة الجاهزية
-def test_address_gate_in_non_mock_env(api):
+def test_address_gate_in_non_mock_env(api, monkeypatch):
     c = api
     _confirmed_order(c)
     ok(c.put("/eta/config", json={"enabled": True, "env": "sandbox", "tin": "300000000000003",
@@ -235,14 +235,18 @@ def test_address_gate_in_non_mock_env(api):
     cfg = ok(c.get("/eta/config"))
     # _configure_mock أعاد env=mock — أعيدها sandbox بعد التوليد
     ok(c.put("/eta/config", json={"env": "sandbox"}))
+    assert set(ok(c.get("/eta/config"))["missing_setup"]) == {"المحافظة", "المدينة", "الشارع"}
     # بلا عنوان → 409
     r = c.post("/eta/config/test-connection")
     assert r.status_code == 409 and "عنوان" in r.json()["detail"]
     # بعد إكمال العنوان → يمر الجاهزية ويفشل التوكن فقط (بلا شبكة في الاختبار) لكن ليس بعنوان
     ok(c.put("/eta/config", json={"address": {"governate": "القاهرة", "region_city": "مدينة نصر", "street": "شارع عباس", "building_number": "12"}}))
-    # test-connection سيحاول توكن حقيقي ويفشل شبكةً — لذلك نتحقق فقط أن رسالة الخطأ لم تعد «عنوان»
-    r2 = c.post("/eta/config/test-connection")
-    assert "عنوان" not in str(r2.json().get("detail", ""))
+    from app.eta import EtaClient
+    monkeypatch.setattr(EtaClient, "_get_token", lambda self: "offline-test-token")
+    assert ok(c.get("/eta/config"))["missing_setup"] == []
+    probe = ok(c.post("/eta/config/test-connection"))
+    assert probe["authenticated"] and probe["signature_works"]
+    assert "token_prefix" not in probe and "offline-test" not in str(probe)
 
 
 # ================================================== 11) QR/UUID على PDF الفاتورة

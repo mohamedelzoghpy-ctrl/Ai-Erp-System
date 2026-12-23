@@ -421,7 +421,18 @@ class WorkCenterPerfRow(BaseModel):
     utilization: float = 0  # الفعلي ÷ المخطط %
 
 
+class WorkCenterLoad(BaseModel):
+    work_center_id: int
+    name: str
+    day: Optional[date]
+    order_codes: List[str]
+    remaining_minutes: float
+    unknown_durations: int
+    active: bool
+
+
 class WorkCenterPerfOut(BaseModel):
+    loads: List[WorkCenterLoad] = []
     date_from: Optional[date] = None
     date_to: Optional[date] = None
     rows: List[WorkCenterPerfRow] = []

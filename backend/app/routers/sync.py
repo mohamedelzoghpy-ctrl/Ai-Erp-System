@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from .. import models, schemas
 from ..database import get_db
 from ..deps import get_current_user
-from ..routers.orders import create_sales_order
+from .orders.sales_orders import save_sales_order
 
 router = APIRouter(prefix="/sync", tags=["sync"])
 
@@ -137,7 +137,7 @@ def bootstrap(
     }
     default_warehouse_id = next(
         (w.id for w in active_warehouses if w.id in allowed_ids),
-        active_warehouses[0].id if active_warehouses else None,
+        active_warehouses[0].id if active_warehouses and not allowed_ids else None,
     )
     # كميات المتاح بمخزن المندوب — تُرسل كاملة كل مزامنة (المخزون يتغير باستمرار بأي قناة)
     stock_rows: List[dict] = []
@@ -148,7 +148,7 @@ def bootstrap(
                 models.ProductStock.product_id,
                 func.coalesce(func.sum(models.ProductStock.quantity), 0),
             )
-            .filter(models.ProductStock.warehouse_id == default_warehouse_id)
+            .filter(models.ProductStock.company_id == company_id, models.ProductStock.warehouse_id == default_warehouse_id)
             .group_by(models.ProductStock.product_id)
             .all()
         ]
@@ -202,11 +202,15 @@ def push_orders(
 
     results = []
     for order_in in payload.orders:
+        # The unique index permits NULL reps. Serialize retries per company on PostgreSQL.
+        if db.get_bind().dialect.name == "postgresql":
+            db.query(models.Company.id).filter(models.Company.id == company_id).with_for_update().one()
         existing = (
             db.query(models.SalesOrder)
             .filter(
                 models.SalesOrder.company_id == company_id,  # type: ignore[attr-defined]
                 models.SalesOrder.client_ref == order_in.client_ref,
+                models.SalesOrder.rep_id == (rep.id if rep else None),
             )
             .one_or_none()
         )
@@ -214,7 +218,7 @@ def push_orders(
             results.append({"client_ref": order_in.client_ref, "order_id": existing.id, "status": "duplicate", "error": None})
             continue
         try:
-            created = create_sales_order(
+            created = save_sales_order(
                 schemas.SalesOrderCreate(
                     customer_id=order_in.customer_id,
                     warehouse_id=order_in.warehouse_id,
@@ -229,13 +233,12 @@ def push_orders(
                 request,
                 db,
                 user,
+                client_ref=order_in.client_ref,
             )
-            created.client_ref = order_in.client_ref  # type: ignore[assignment]
-            db.commit()
             results.append({"client_ref": order_in.client_ref, "order_id": created.id, "status": "created", "error": None})
         except Exception as exc:  # عنصر فاشل لا يُسقط الدفعة
             db.rollback()
-            detail = getattr(exc, "detail", None) or str(exc)
+            detail = getattr(exc, "detail", None) or "تعذر حفظ الطلب، أعد المحاولة"
             results.append({"client_ref": order_in.client_ref, "order_id": None, "status": "failed", "error": str(detail)[:300]})
     return {"results": results}
 

@@ -677,3 +677,18 @@ def test_bank_auto_match_unique_and_ambiguous(api):
     matched_line = [l for l in lines if Decimal(str(l["amount"])) == Decimal("200.00")][0]
     after = {l["id"]: l for l in ok(c.get(f"/banks/{bank['id']}/statements"))}
     assert after[matched_line["id"]]["matched_payment_id"] is not None
+
+
+def test_bank_match_requires_unique_direction_in_both_directions(api):
+    bank = _bank(api)
+    cust = ok(api.post("/customers", json={"name": "Bank test"}), 201)
+    path = f"/banks/{bank['id']}/statements"
+    for n in (75, 80, 90):
+        receipt = ok(api.post("/payments", json={"customer_id": cust["id"], "bank_id": bank["id"],
+                                                 "amount": str(n), "method": "bank"}), 201)
+    content = "date,description,amount,reference\n" + "".join(
+        f"{date.today().isoformat()},row{i},{amount},ref{i}\n" for i, amount in enumerate((75, 75, 80, -90)))
+    ok(api.post(path + "/import", files={"file": ("lines.csv", content.encode(), "text/csv")}))
+    assert ok(api.post(path + "/auto-match")) == {"matched": 1, "ambiguous": 2, "unmatched_left": 1}
+    out = next(x for x in ok(api.get(path)) if float(x["amount"]) < 0)
+    assert api.post(f"{path}/{out['id']}/match", json={"payment_id": receipt["id"]}).status_code == 422

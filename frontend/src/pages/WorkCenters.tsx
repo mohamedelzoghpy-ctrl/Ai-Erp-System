@@ -29,6 +29,7 @@ export default function WorkCenters() {
   const [showForm, setShowForm] = useState(false);
 
   const [name, setName] = useState("");
+  const [hours, setHours] = useState("8");
   const [capacity, setCapacity] = useState("");
   const [hourlyCost, setHourlyCost] = useState("");
   const [notes, setNotes] = useState("");
@@ -98,6 +99,29 @@ export default function WorkCenters() {
         </button>
       </PageHeader>
 
+      {perf.error && <Alert kind="error">{perf.error}</Alert>}
+      {!!perf.data?.loads?.length && <section className="card card-pad">
+        <h3>حمل التشغيل المتبقي حسب يوم الجدولة</h3>
+        <label>ساعات العمل المتاحة يوميًا لكل مركز{" "}
+          <input type="number" min="1" max="24" value={hours} onChange={e => setHours(e.target.value)} />
+        </label>
+        <p className="muted">تقدير للأوامر المفتوحة على أساس زمن العملية. تغيير الساعات هنا لا يعدّل الجدول.</p>
+        <div className="table-wrap"><table>
+          <thead><tr><th>المركز</th><th>التاريخ</th><th>الأوامر</th><th>ساعات مطلوبة</th><th>حالة الطاقة</th></tr></thead>
+          <tbody>{perf.data.loads.map(row => {
+            const excess = row.remaining_minutes / 60 - Number(hours);
+            const state = !row.active ? "مركز متوقف" : !row.day ? "يلزم تحديد موعد"
+              : !(Number(hours) >= 1 && Number(hours) <= 24) ? "راجع الساعات"
+              : excess > 0 ? "عجز " + num(excess) + " ساعة"
+              : row.unknown_durations ? "زمن غير مكتمل" : "ضمن الطاقة";
+            return <tr key={row.work_center_id + ":" + row.day}>
+              <td>{row.name}</td><td>{row.day ?? "غير مجدول"}</td><td>{row.order_codes.join("، ")}</td>
+              <td>{num(row.remaining_minutes / 60)}{row.unknown_durations > 0 && " + " + row.unknown_durations + " عمليات بلا زمن"}</td>
+              <td>{state}</td>
+            </tr>;
+          })}</tbody>
+        </table></div>
+      </section>}
       {msg && <Alert kind="info">{msg}</Alert>}
       {error && <Alert kind="error">{error}</Alert>}
       {centers.loading && <Loading />}

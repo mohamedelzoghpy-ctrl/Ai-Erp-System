@@ -166,6 +166,13 @@ def test_bank_post_unmatched_lines(api):
     assert posted == 2
     again = client.post(f"/banks/{bank['id']}/statements/post-unmatched").json()
     assert again["posted"] == 0
+    path = f"/banks/{bank['id']}/statements"
+    lines = client.get(path).json()
+    assert all(row["posted_in_entry_id"] for row in lines)
+    assert client.get(path + "?unmatched_only=true").json() == []
+    assert client.get(path + "/summary").json()["unmatched_count"] == 0
+    assert client.delete(f"{path}/{lines[0]['id']}").status_code == 409
+    assert client.post(f"{path}/{lines[0]['id']}/match", json={"payment_id": None}).status_code == 409
 
     # قيود التسوية موجودة بمرجع BNKREC
     entries = [e for e in client.get("/journal-entries").json() if str(e.get("reference", "")).startswith("BNKREC-")]

@@ -60,6 +60,11 @@ def apply_sale_stock(db: Session, order, allow_expired: bool = False) -> None:
 
 @sales.post("", response_model=schemas.SalesOrderOut, status_code=status.HTTP_201_CREATED)
 def create_sales_order(payload: schemas.SalesOrderCreate, request: Request, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
+    return save_sales_order(payload, request, db, user)
+
+
+def save_sales_order(payload, request, db, user, *, client_ref=None):
+    """Persist any offline reference in the same transaction as the draft."""
     customer = _require(db, models.Customer, payload.customer_id, "Customer")
     _require(db, models.Warehouse, payload.warehouse_id, "Warehouse")
     # خريطة أسعار قائمة العميل (مرة واحدة للأمر كله)
@@ -70,6 +75,7 @@ def create_sales_order(payload: schemas.SalesOrderCreate, request: Request, db: 
     price_edit_locked = perms is not None and "*" not in perms
     doc_type = getattr(payload, "document_type", "order") or "order"
     order = models.SalesOrder(
+        client_ref=client_ref,
         status="quotation" if doc_type == "quotation" else "draft",
         customer_id=payload.customer_id, warehouse_id=payload.warehouse_id, notes=payload.notes, created_by=user.id,  # type: ignore
         rep_id=payload.rep_id if payload.rep_id and db.get(models.SalesRep, payload.rep_id) else None,

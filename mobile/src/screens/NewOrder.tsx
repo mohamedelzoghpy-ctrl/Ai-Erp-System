@@ -30,7 +30,11 @@ export default function NewOrderScreen({ navigation }: any) {
       return;
     }
     const clientRef = newClientRef();
-    const warehouseId = Number(getMeta("default_warehouse_id") ?? "1") || 1;
+    const warehouseId = Number(getMeta("default_warehouse_id"));
+    if (!Number.isSafeInteger(warehouseId) || warehouseId <= 0) {
+      setError("لا يوجد مخزن متاح. راجع صلاحيات المخزن وأعد المزامنة.");
+      return;
+    }
     const payload = {
       client_ref: clientRef,
       customer_id: selectedCustomer.id,

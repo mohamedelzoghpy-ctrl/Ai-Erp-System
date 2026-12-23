@@ -192,6 +192,12 @@ export function BackupsPanel({ platform }: { platform: boolean }) {
                           <button className="btn btn-sm" disabled={dl.busy} onClick={() => void dl.run(() => api.download(`/admin/backups/${b.name}/download`, b.name))}>
                             ⬇️ تنزيل
                           </button>{" "}
+                          {b.valid?.ok && b.name.endsWith(".json.gz") &&
+                            <button className="btn btn-sm" disabled={dl.busy}
+                              title="مطابقة مخزون الشركة الحالية وقت حفظ النسخة دون استعادة"
+                              onClick={() => void dl.run(() => api.download(
+                                `/admin/backups/${b.name}/inventory.xlsx`, `inventory-${b.name.slice(0, -8)}.xlsx`
+                              ))}>مخزون اللقطة Excel</button>}
                           {kind !== "sql_auto" && (
                             <>
                               <button className="btn btn-sm" style={{ color: "#b42318", borderColor: "#b42318" }} onClick={() => setDelBk(b)}>

@@ -156,3 +156,21 @@ def test_backup_attachment_formats():
     for malformed in ("base64:??", "b'abc'junk'", "None"):
         with pytest.raises(ValueError):
             _decode_blob(malformed)
+
+
+def test_inventory_export_is_historical_and_read_only(env):
+    import io
+    from openpyxl import load_workbook
+    from tests.test_warehouse_stock import make_product, make_warehouses
+    client, _, _ = env
+    warehouse, _ = make_warehouses(client)
+    product = make_product(client, "SNAP", 7, warehouse["id"])
+    name = ok(client.post("/admin/backups"), 201)["name"]
+    ok(client.patch(f"/products/{product['id']}", json={"name": "after backup"}))
+    response = client.get(f"/admin/backups/{name}/inventory.xlsx")
+    assert response.status_code == 200
+    book = load_workbook(io.BytesIO(response.content))
+    assert book.worksheets[1]["C5"].value == 7
+    assert book.worksheets[1]["B5"].value == product["name"]
+    assert book.worksheets[0]["B9"].value == 0
+    assert ok(client.get(f"/products/{product['id']}"))["name"] == "after backup"

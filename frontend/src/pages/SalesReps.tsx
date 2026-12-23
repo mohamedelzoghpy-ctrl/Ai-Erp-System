@@ -17,6 +17,7 @@ function normCommission(v: string): string {
 export default function SalesReps() {
   const { t } = useI18n();
   const reps = useFetch(() => api.get<SalesRep[]>("/reps"), "reps-list");
+  const [salesTarget, setSalesTarget] = useState("");
   const comm = useFetch(() => api.get<any[]>("/reports/reps-commissions?days=30"), "reps-comm");
   const credits = useFetch(() => api.get<any[]>("/reports/customer-credits"), "cust-credits");
   const dl = useAction();
@@ -329,11 +330,14 @@ export default function SalesReps() {
           <h3 style={{ margin: 0 }}>💰 عمولات المندوبين (آخر 30 يومًا)</h3>
           <button className="btn btn-sm" disabled={comm.loading} onClick={() => void dl.run(() => api.download("/reports/reps-commissions/xlsx", "reps-commissions.xlsx"))}>⬇️ Excel</button>
         </div>
+        <label>هدف صافي البيع لكل مندوب خلال 30 يومًا (للمقارنة فقط){" "}
+          <input type="number" min="0" value={salesTarget} onChange={e => setSalesTarget(e.target.value)} />
+        </label>
         <Alert>{comm.error}</Alert>
         {comm.loading ? <Loading /> : (comm.data ?? []).length ? (
           <div className="table-wrap">
             <table>
-              <thead><tr><th>المندوب</th><th className="num">النسبة</th><th className="num">المبيعات</th><th className="num">المرتجعات</th><th className="num">الصافي</th><th className="num">العمولة المستحقة</th></tr></thead>
+              <thead><tr><th>المندوب</th><th className="num">النسبة</th><th className="num">المبيعات</th><th className="num">المرتجعات</th><th className="num">الصافي</th><th className="num">العمولة المستحقة</th><th>تحقيق الهدف</th></tr></thead>
               <tbody>
                 {(comm.data ?? []).map((r: any) => (
                   <tr key={r.rep_id}>
@@ -343,6 +347,7 @@ export default function SalesReps() {
                     <td className="num">{money(r.returns)}</td>
                     <td className="num">{money(r.net_sales)}</td>
                     <td className="num" style={{ fontWeight: 800, color: "#15803d" }}>{money(r.commission_amount)}</td>
+                    <td>{Number(salesTarget) > 0 ? (Number(r.net_sales) * 100 / Number(salesTarget)).toFixed(1) + "%" : "—"}</td>
                   </tr>
                 ))}
               </tbody>

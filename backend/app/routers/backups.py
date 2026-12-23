@@ -385,3 +385,23 @@ def restore_backup(
         db.rollback()
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "فشلت الاستعادة. راجع توافق النسخة وسلامة الحقول") from exc
     return {"restored": True, "tables": sum(1 for v in tables.values() if v), "rows": sum(len(v) for v in tables.values())}
+
+@router.get("/{name}/inventory.xlsx")
+def backup_inventory(name: str, user: models.User = Depends(require_platform_admin)):
+    """Export only the active company's inventory, without restoring any rows."""
+    from decimal import InvalidOperation
+    from ..snapshot_inventory import snapshot_xlsx
+    from ..exports import XLSX_MIME
+    if not (_SAFE_NAME.fullmatch(name) or _JSON_AUTO_NAME.fullmatch(name)):
+        raise HTTPException(422, "اختر نسخة JSON")
+    path = _backup_dir() / name
+    if path.is_symlink() or not path.is_file():
+        raise HTTPException(404, "النسخة غير موجودة")
+    try:
+        with gzip.open(path, "rt", encoding="utf-8") as stream:
+            content = snapshot_xlsx(json.load(stream), user.active_company_id)
+    except (OSError, EOFError, ValueError, KeyError, TypeError, InvalidOperation, AttributeError) as exc:
+        raise HTTPException(422, "بيانات الشركة أو المخزون غير مكتملة في هذه النسخة") from exc
+    return Response(content=content, media_type=XLSX_MIME, headers={
+        "Cache-Control": "no-store", "Content-Disposition": 'attachment; filename="snapshot.xlsx"',
+    })
