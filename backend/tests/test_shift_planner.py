@@ -88,3 +88,69 @@ def test_downtime_and_cross_week_booking(api):
     ok(api.post(BASE + "apply", json=dict(request, revision=data["revision"])))
     assert len(ok(api.get(BASE + "week", params={"start": str(day + timedelta(days=1))}))) == 1
     assert ok(api.post(BASE + "preview", json=request))["proposed"] == []
+
+
+def test_night_load_and_manual_conflicts(api):
+    w, raw, fin, bom = setup_cycle(api)
+    wc = ok(api.post("/work-centers", json={"name": "Night", "capacity_per_hour": 2}), 201)
+    ok(api.patch(f"/boms/{bom['id']}", json={
+        "product_id": fin["id"], "version": "v1", "output_qty": 1, "is_active": True,
+        "items": [{"component_id": raw["id"], "qty_per_output": 1}],
+        "operations": [{"seq": 1, "name": "Cut", "work_center_id": wc["id"], "run_minutes_per_unit": 0}],
+    }))
+    make_order(api, fin["id"], 8, w["id"], w["id"])
+    request = calendar(shifts=[{"name": "night", "start": "22:00", "end": "02:00"}])
+    preview = ok(api.post(BASE + "preview", json=request))
+    ok(api.post(BASE + "apply", json=dict(request, revision=preview["revision"])))
+    path = "/production-orders/reports/work-centers"
+    loads = ok(api.get(path))["loads"]
+    assert [row["remaining_minutes"] for row in loads] == [120, 120]
+    second = date.fromisoformat(request["start"]) + timedelta(days=1)
+    assert ok(api.get(f"{path}?date_from={second}&date_to={second}"))["loads"] == loads[1:]
+    other = make_order(api, fin["id"], 1, w["id"], w["id"])
+    schedule = f"/production-orders/{other['id']}/schedule"
+    assert api.put(schedule, json={"scheduled_date": second.isoformat()}).status_code == 409
+    ok(api.put(schedule, json={"scheduled_date": (second + timedelta(days=1)).isoformat()}))
+
+
+def test_manual_line_respects_midnight_boundary(api):
+    w, _, p, _ = setup_cycle(api)
+    lid = line(api)
+    make_order(api, p["id"], 2, w["id"], w["id"])
+    req = calendar(line_ids=[lid], shifts=[{"name": "late", "start": "22:00", "end": "00:00"}])
+    plan = ok(api.post(BASE + "preview", json=req))
+    ok(api.post(BASE + "apply", json=dict(req, revision=plan["revision"])))
+    other = make_order(api, p["id"], 1, w["id"], w["id"])
+    path = f"/production-orders/{other['id']}/schedule"
+    data = {"scheduled_date": req["start"], "production_line_id": lid}
+    assert api.put(path, json=data).status_code == 409
+    data["scheduled_date"] = (date.fromisoformat(req["start"]) + timedelta(days=1)).isoformat()
+    ok(api.put(path, json=data))
+
+
+def test_scoped_planner_sees_only_permitted_orders_but_respects_other_bookings(api):
+    from tests.test_warehouse_stock import give_section
+    from tests.test_mfg_upgrades import make_warehouse
+
+    w, _, product, _ = setup_cycle(api)
+    other = make_warehouse(api, "Other", "W2")
+    lid = line(api)
+    private = make_order(api, product["id"], 2, w["id"], w["id"])
+    req = calendar(line_ids=[lid])
+    preview = ok(api.post(BASE + "preview", json=req))
+    ok(api.post(BASE + "apply", json=dict(req, revision=preview["revision"])))
+    own = make_order(api, product["id"], 1, other["id"], other["id"])
+    staff = ok(api.post("/company/employees", json={
+        "username": "planner", "password": "planner-test-password-123", "role": "staff",
+        "warehouse_ids": [other["id"]]}), 201)
+    give_section(api, staff["id"], ["manufacturing.order.view", "manufacturing.order.schedule"])
+    token = ok(api.post("/auth/login", data={"username": "planner", "password": "planner-test-password-123"}))
+    api.headers["Authorization"] = "Bearer " + token["access_token"]
+    assert [o["id"] for o in ok(api.get("/production-orders"))] == [own["id"]]
+    url = f"/production-orders/{private['id']}"
+    assert api.get(url).status_code == 404
+    assert api.put(url + "/schedule", json={"scheduled_date": None}).status_code == 404
+    assert ok(api.get(BASE + "week?start=" + req["start"])) == []
+    proposed = ok(api.post(BASE + "preview", json=req))["proposed"]
+    assert [o["id"] for o in proposed] == [own["id"]]
+    assert proposed[0]["slots"][0]["start"] == preview["proposed"][0]["slots"][0]["end"]

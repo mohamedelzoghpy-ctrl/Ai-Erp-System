@@ -73,10 +73,19 @@ def _stamped(items: list, po: models.ProductionOrder) -> list:
     return [{**it, "cost_center_id": po.cost_center_id} for it in items]
 
 
+def visible_orders(db: Session, query):
+    """Restrict both sides of a production movement for warehouse-scoped users."""
+    if db.info.get("company_role") in ("admin", "manager") or db.info.get("is_platform_admin"):
+        return query
+    allowed = db.info.get("warehouse_ids") or ()
+    order = models.ProductionOrder
+    return query.filter(order.raw_warehouse_id.in_(allowed), order.output_warehouse_id.in_(allowed))
+
+
 def _locked_po_or_404(db: Session, order_id: int) -> models.ProductionOrder:
     """أمر التصنيع مع قفل صفه (SELECT FOR UPDATE) — على Postgres يمنع سباق الصرف/الإنتاج المزدوج؛ يُتجاهل على SQLite."""
     po = (
-        db.query(models.ProductionOrder)
+        visible_orders(db, db.query(models.ProductionOrder))
         .filter(
             models.ProductionOrder.id == order_id,
             models.ProductionOrder.company_id == db.info["company_id"],

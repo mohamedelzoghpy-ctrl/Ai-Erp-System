@@ -2,6 +2,7 @@
 
 
 
+from ..shared import visible_orders
 from .common import (
 
     AccountingEngine,
@@ -86,7 +87,7 @@ def production_variances(
     والقيمة المتبقية تُعرض منفصلة. الأجور/الأعباء بلا معيارية في v1 — تُعرض كمصروف.
     """
     po = (
-        db.query(models.ProductionOrder)
+        visible_orders(db, db.query(models.ProductionOrder))
         .filter(
             models.ProductionOrder.id == order_id,
             models.ProductionOrder.company_id == db.info["company_id"],
@@ -309,7 +310,7 @@ def scrape_production_order(
 @production_orders.get("/reports/wip", response_model=List[schemas.WipOrderOut])
 def wip_report(db: Session = Depends(get_db), _: models.User = Depends(get_current_user)):
     """الأوامر قيد التنفيذ: قيمة WIP الحالية والمتبقي للتشغيل."""
-    rows = db.query(models.ProductionOrder).filter(
+    rows = visible_orders(db, db.query(models.ProductionOrder)).filter(
         models.ProductionOrder.company_id == db.info["company_id"],
         models.ProductionOrder.status == "in_progress",
     ).order_by(models.ProductionOrder.id).all()
@@ -334,7 +335,7 @@ def wip_report(db: Session = Depends(get_db), _: models.User = Depends(get_curre
 
 @production_orders.get("/{order_id}/children", response_model=List[schemas.ProductionOrderOut])
 def list_child_orders(order_id: int, db: Session = Depends(get_db), _: models.User = Depends(get_current_user)):
-    rows = db.query(models.ProductionOrder).filter(
+    rows = visible_orders(db, db.query(models.ProductionOrder)).filter(
         models.ProductionOrder.company_id == db.info["company_id"],
         models.ProductionOrder.parent_order_id == order_id,
     ).order_by(models.ProductionOrder.id).all()
@@ -455,7 +456,7 @@ def materials_availability(order_id: int, db: Session = Depends(get_db), _: mode
     يشمل الخامات المرحلية (تُصرف عند مرحلتها)؛ المكوّنات التي تُنتج بأوامر فرعية مستثناة
     لأنها لا تُصرف من المخزن عند بدء التشغيل.
     """
-    po = db.get(models.ProductionOrder, order_id)
+    po = visible_orders(db, db.query(models.ProductionOrder)).filter_by(id=order_id).first()
     if po is None or po.company_id != db.info["company_id"]:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Production order {order_id} not found")
     if po.status not in ("draft", "in_progress"):

@@ -73,7 +73,7 @@ def windows(calendar, now):
 def allocate(periods, busy, tasks, line, earliest):
     """Try a complete order on a private timeline; never reserve a partial route."""
     slots = []
-    for label, center, minutes in tasks:
+    for label, center, minutes, operation_id in tasks:
         keys = ([("line", line.id)] if line else []) + ([("center", center.id)] if center else [])
         blocks = sorted(interval for key in keys for interval in busy[key])
         for start, end, shift in periods:
@@ -87,7 +87,7 @@ def allocate(periods, busy, tasks, line, earliest):
                 if space > 0:
                     used = min(minutes, space)
                     finish = cursor + timedelta(minutes=used)
-                    slots.append(dict(operation=label, center_id=center.id if center else None,
+                    slots.append(dict(operation=label, operation_id=operation_id, center_id=center.id if center else None,
                                       resource=center.name if center else line.name, shift=shift,
                                       start=_stamp(cursor), end=_stamp(finish), minutes=used))
                     earliest = finish
@@ -115,7 +115,7 @@ def _tasks(order, centers, line):
     if not order.operations:
         if not line or not line.capacity_per_hour or line.capacity_per_hour <= 0:
             return []
-        return [("إنتاج", None, ceil(order.qty_planned * 60 / line.capacity_per_hour))]
+        return [("إنتاج", None, ceil(order.qty_planned * 60 / line.capacity_per_hour), None)]
     result = []
     for op in order.operations:
         center = centers.get(op.work_center_id)
@@ -128,7 +128,7 @@ def _tasks(order, centers, line):
             minutes = ceil(order.qty_planned * 60 / center.capacity_per_hour)
         else:
             return []
-        result.append((op.name, center, minutes))
+        result.append((op.name, center, minutes, op.id))
     return result
 
 

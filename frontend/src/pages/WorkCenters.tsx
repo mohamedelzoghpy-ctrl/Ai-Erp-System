@@ -84,10 +84,19 @@ export default function WorkCenters() {
       await api.del(`/work-centers/${deleting.id}`);
       setMsg(`🗑️ ${t("تم حذف مركز العمل")}`);
       setDeleting(null);
+      perf.reload();
       centers.reload();
     });
   };
 
+  const [issuesOnly, setIssuesOnly] = useState(false);
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const validHours = Number(hours) >= 1 && Number(hours) <= 24;
+  const loads = (perf.data?.loads ?? []).filter(row =>
+    (!from || (row.day && row.day >= from)) && (!to || (row.day && row.day <= to)) &&
+    (!issuesOnly || !row.active || !row.day || row.unknown_durations || !validHours || row.remaining_minutes > Number(hours) * 60)
+  );
   const perfRow = (id: number) => (perf.data?.rows ?? []).find((r) => r.work_center_id === id);
   const centersList = centers.data ?? [];
 
@@ -105,13 +114,21 @@ export default function WorkCenters() {
         <label>ساعات العمل المتاحة يوميًا لكل مركز{" "}
           <input type="number" min="1" max="24" value={hours} onChange={e => setHours(e.target.value)} />
         </label>
-        <p className="muted">تقدير للأوامر المفتوحة على أساس زمن العملية. تغيير الساعات هنا لا يعدّل الجدول.</p>
+        <div style={{display:"flex",gap:12,flexWrap:"wrap",alignItems:"center"}}>
+          <label>من تاريخ <input type="date" value={from} onChange={e => setFrom(e.target.value)} /></label>
+          <label>إلى تاريخ <input type="date" value={to} onChange={e => setTo(e.target.value)} /></label>
+          <label><input type="checkbox" checked={issuesOnly} onChange={e => setIssuesOnly(e.target.checked)} /> الحالات التي تحتاج مراجعة فقط</label>
+          <button className="btn" onClick={() => {setFrom("");setTo("");setIssuesOnly(false);}}>مسح التصفية</button>
+        </div>
+        <p className="muted">تُوزّع الورديات المعتمدة على أيام التشغيل بتوقيت المصنع. تُقدّر بقية الأوامر بزمن العملية أو سعة الماكينة. تغيير الساعات هنا لا يعدّل الجدول.</p>
+        {from && to && from > to && <Alert kind="error">تاريخ البداية بعد تاريخ النهاية</Alert>}
         <div className="table-wrap"><table>
           <thead><tr><th>المركز</th><th>التاريخ</th><th>الأوامر</th><th>ساعات مطلوبة</th><th>حالة الطاقة</th></tr></thead>
-          <tbody>{perf.data.loads.map(row => {
+          <tbody>{!loads.length && <tr><td colSpan={5}>لا توجد أحمال مطابقة للتصفية</td></tr>}
+          {loads.map(row => {
             const excess = row.remaining_minutes / 60 - Number(hours);
             const state = !row.active ? "مركز متوقف" : !row.day ? "يلزم تحديد موعد"
-              : !(Number(hours) >= 1 && Number(hours) <= 24) ? "راجع الساعات"
+              : !validHours ? "راجع الساعات"
               : excess > 0 ? "عجز " + num(excess) + " ساعة"
               : row.unknown_durations ? "زمن غير مكتمل" : "ضمن الطاقة";
             return <tr key={row.work_center_id + ":" + row.day}>

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { escapeHtml } from "../html";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import { num } from "../format";
@@ -26,7 +27,21 @@ export default function Mrp() {
   const [error, setError] = useState<string | null>(null);
   const [printing, setPrinting] = useState(false);
 
+  const [action, setAction] = useState("all");
+  const [search, setSearch] = useState("");
+  const query = search.trim().toLowerCase();
+  const visible = (report?.rows ?? []).filter(row =>
+    (action === "all" || row.action === action) &&
+    [row.name, row.sku, row.supplier_name].some(value => (value ?? "").toLowerCase().includes(query))
+  );
+  const basis = demandBasis === "confirmed" ? t("مؤكدة غير مسلّمة")
+    : demandBasis === "draft" ? t("أوامر بيع مسودات") : t("كل الطلب المفتوح");
+  const selection = action === "purchase" ? t("شراء") : action === "produce" ? t("تصنيع") : t("الكل");
+
   const load = async () => {
+    setReport(null);
+    setAction("all");
+    setSearch("");
     setLoading(true);
     setError(null);
     try {
@@ -43,7 +58,7 @@ export default function Mrp() {
     setPrinting(true);
     try {
       const f = document.createElement("iframe"); f.style.cssText = "position:fixed;right:0;bottom:0;border:0;width:0;height:0;"; document.body.appendChild(f); const w = f.contentWindow;
-      if (!w) return;
+      if (!w) { f.remove(); return; }
       const title = t("تخطيط احتياجات المواد (MRP)");
       w.document.write(`<!doctype html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"><title>${title}</title>
         <style>
@@ -57,23 +72,24 @@ export default function Mrp() {
         </style></head><body>
         <h1>${title}</h1>
         <h2>${t("تاريخ التوليد")}: ${new Date(report.generated_at).toLocaleString("ar-EG")} · ${report.include_safety ? t("مع احتساب الأمان") : t("بدون احتساب الأمان")}</h2>
-        <h3>${t("الملخص")}</h3>
+        <h2>${t("أساس الطلب")} · ${basis}</h2>
+        <h3>${t("ملخص كامل قبل التصفية")}</h3>
         <table><tbody>
           <tr><th>${t("أصناف بنقص مباشر")}</th><td>${num(report.summary.direct_shortages)}</td></tr>
           <tr><th>${t("مكونات ناقصة")}</th><td>${num(report.summary.component_shortages)}</td></tr>
           <tr><th>${t("أوامر إنتاج مقترحة")}</th><td>${num(report.summary.produce_count)}</td></tr>
           <tr><th>${t("أوامر شراء مقترحة")}</th><td>${num(report.summary.purchase_count)}</td></tr>
         </tbody></table>
-        <h3>${t("التفاصيل")}</h3>
+        <h3>${t("التفاصيل")} · ${selection} · ${escapeHtml(search)} (${visible.length})</h3>
         <table><thead><tr>
           <th>${t("الصنف")}</th><th>${t("المستوى")}</th><th>${t("المطلوب")}</th><th>${t("المتاح")}</th><th>${t("النقص")}</th><th>${t("الإجراء المقترح")}</th><th>${t("المورد")}</th>
         </tr></thead>
-        <tbody>${report.rows.map((r) => `<tr>
-          <td>${r.name} <span dir="ltr">(${r.sku})</span></td>
+        <tbody>${visible.map((r) => `<tr>
+          <td>${escapeHtml(r.name)} <span dir="ltr">(${escapeHtml(r.sku)})</span></td>
           <td>${r.level === 0 ? t("مباشر") : r.level}</td>
           <td>${num(r.gross)}</td><td>${num(r.on_hand)}</td><td>${num(r.net)}</td>
           <td>${r.action === "produce" ? t("أمر إنتاج مقترح") + " — " + num(r.suggested_qty) : r.action === "purchase" ? t("أمر شراء مقترح") + " — " + num(r.suggested_qty) : "—"}</td>
-          <td>${r.supplier_name ?? "—"}</td>
+          <td>${escapeHtml(r.supplier_name ?? "—")}</td>
         </tr>`).join("") || `<tr><td colspan="7">—</td></tr>`}</tbody></table>
         </body></html>`);
       w.document.close(); w.focus(); setTimeout(() => { try { w.print(); } catch { /* ignore */ } }, 400); w.addEventListener("afterprint", () => setTimeout(() => f.remove(), 500)); setTimeout(() => f.remove(), 120000);
@@ -96,7 +112,7 @@ export default function Mrp() {
             <p>{t("الطلب حسب الأساس المختار − المتاح، مع تفجير قوائم المواد متعدد المستويات.")}</p>
           </div>
           <label className="check mrp-safety">
-            <input type="checkbox" checked={includeSafety} onChange={(e) => setIncludeSafety(e.target.checked)} />
+            <input type="checkbox" disabled={loading} checked={includeSafety} onChange={(e) => { setReport(null); setIncludeSafety(e.target.checked); }} />
             <span>{t("احتساب حد إعادة الطلب كأمان إضافي")}</span>
           </label>
         </div>
@@ -112,7 +128,8 @@ export default function Mrp() {
               role="radio"
               aria-checked={demandBasis === key}
               className={demandBasis === key ? "active" : ""}
-              onClick={() => setDemandBasis(key)}
+              disabled={loading}
+              onClick={() => { if (key !== demandBasis) setReport(null); setDemandBasis(key); }}
             >
               <span>{label}</span>
               {suffix && <small>{suffix}</small>}
@@ -141,6 +158,16 @@ export default function Mrp() {
             <MrpKpi label={t("أوامر إنتاج مقترحة")} value={num(report.summary.produce_count)} />
             <MrpKpi label={t("أوامر شراء مقترحة")} value={num(report.summary.purchase_count)} />
           </div>
+          <div className="card card-pad" style={{display:"flex",flexWrap:"wrap",gap:12,alignItems:"center"}}>
+            <label>{t("نوع المقترح")} <select value={action} onChange={e => setAction(e.target.value)}>
+              <option value="all">{t("الكل")}</option>
+              <option value="purchase">{t("شراء")}</option>
+              <option value="produce">{t("تصنيع")}</option>
+            </select></label>
+            <label>{t("بحث بالصنف أو الكود أو المورد")} <input type="search" value={search} onChange={e => setSearch(e.target.value)} /></label>
+            <span>{t("الصفوف المعروضة")} {visible.length} / {report.rows.length}</span>
+            <button className="btn" onClick={() => { setSearch(""); setAction("all"); }}>{t("مسح التصفية")}</button>
+          </div>
           <div className="card table-wrap mrp-table-card">
             <table className="mrp-table">
               <thead>
@@ -155,7 +182,7 @@ export default function Mrp() {
                 </tr>
               </thead>
               <tbody>
-                {report.rows.map((r) => (
+                {visible.map((r) => (
                   <tr key={`${r.product_id}-${r.level}`} className={r.net > 0 ? "mrp-row-shortage" : undefined}>
                     <td>
                       {r.name} <span className="muted" dir="ltr">({r.sku})</span>
@@ -176,6 +203,9 @@ export default function Mrp() {
                     <td>{r.supplier_name ?? "—"}</td>
                   </tr>
                 ))}
+                {visible.length === 0 && report.rows.length > 0 && (
+                  <tr><td colSpan={7}>{t("لا توجد نتائج مطابقة للتصفية")}</td></tr>
+                )}
                 {report.rows.length === 0 && (
                   <tr><td colSpan={7}><Empty>{t("لا نقص — كل الاحتياجات مغطاة من المتاح الحالي ✅")}</Empty></td></tr>
                 )}

@@ -2,6 +2,8 @@
 
 
 
+from ....exports import LOCAL_TZ
+from ..shared import visible_orders
 from .common import (
 
     Decimal,
@@ -53,6 +55,7 @@ def trace_batch(batch_no: str, db: Session = Depends(get_db), _: models.User = D
     batch = (
         db.query(models.ProductionBatch)
         .join(models.ProductionOrder, models.ProductionBatch.order_id == models.ProductionOrder.id)
+        .filter(models.ProductionOrder.id.in_(visible_orders(db, db.query(models.ProductionOrder.id))))
         .filter(
             models.ProductionOrder.company_id == db.info["company_id"],
             models.ProductionBatch.batch_no == batch_no.strip(),
@@ -63,7 +66,7 @@ def trace_batch(batch_no: str, db: Session = Depends(get_db), _: models.User = D
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"لا توجد دفعة بالرقم {batch_no}")
     po = batch.order
     _consumptions_out(po)
-    children = db.query(models.ProductionOrder).filter(
+    children = visible_orders(db, db.query(models.ProductionOrder)).filter(
         models.ProductionOrder.company_id == db.info["company_id"],
         models.ProductionOrder.parent_order_id == po.id,
     ).order_by(models.ProductionOrder.id).all()
@@ -93,6 +96,7 @@ def trace_forward_lot(lot_id: int, db: Session = Depends(get_db), _: models.User
     consumptions = (
         db.query(models.ConsumptionLot)
         .join(models.ProductionOrder, models.ConsumptionLot.order_id == models.ProductionOrder.id)
+        .filter(models.ProductionOrder.id.in_(visible_orders(db, db.query(models.ProductionOrder.id))))
         .filter(models.ConsumptionLot.lot_id == lot_id, models.ProductionOrder.company_id == company_id)
         .order_by(models.ConsumptionLot.order_id)
         .all()
@@ -148,6 +152,7 @@ def subcontract_custody_report(
     rows = (
         db.query(models.SubcontractCustody, models.ProductionOrder)
         .join(models.ProductionOrder, models.SubcontractCustody.order_id == models.ProductionOrder.id)
+        .filter(models.ProductionOrder.id.in_(visible_orders(db, db.query(models.ProductionOrder.id))))
         .filter(models.SubcontractCustody.company_id == company_id)
         .order_by(models.SubcontractCustody.updated_at.desc())
         .all()
@@ -201,7 +206,7 @@ def work_centers_performance(
         q = q.filter(models.ProductionOrder.created_at >= date_from)
     if date_to is not None:
         q = q.filter(models.ProductionOrder.created_at < date_to + timedelta(days=1))
-    perf_rows = q.group_by(models.ProductionOrderOperation.work_center_id).all()
+    perf_rows = visible_orders(db, q).group_by(models.ProductionOrderOperation.work_center_id).all()
     perf = {r.work_center_id: r for r in perf_rows}
     centers = (
         db.query(models.WorkCenter)
@@ -228,41 +233,68 @@ def work_centers_performance(
         )
     # Group the remaining work by the planned day, not the order creation day.
     op, order = models.ProductionOrderOperation, models.ProductionOrder
-    operations = (db.query(op.work_center_id, op.qty_done, op.qty_scrapped, op.run_minutes_per_unit,
+    operations = (db.query(op.id, op.name, order.shift_plan, op.work_center_id, op.qty_done, op.qty_scrapped, op.run_minutes_per_unit,
                            order.code, order.scheduled_date, order.qty_planned)
                   .join(order, order.id == op.order_id)
                   .filter(op.company_id == company_id, order.company_id == company_id,
                           order.status.in_(("draft", "in_progress")), op.status != "done",
                           op.work_center_id.isnot(None)))
     if date_from:
-        operations = operations.filter(order.scheduled_date >= date_from)
+        operations = operations.filter((order.scheduled_date >= date_from) | order.shift_plan.isnot(None))
     if date_to:
         operations = operations.filter(order.scheduled_date <= date_to)
     centers_by_id = {c.id: c for c in centers}
     loads = {}
-    for item in operations.order_by(order.scheduled_date, op.work_center_id, order.code):
+
+    def add(center, code, day, minutes):
+        if (date_from and (not day or day < date_from)) or (date_to and (not day or day > date_to)):
+            return
+        bucket = loads.setdefault((center.id, day), dict(
+            work_center_id=center.id, name=center.name, active=center.is_active,
+            day=day, remaining_minutes=0, unknown_durations=0, order_codes=[]))
+        if code not in bucket["order_codes"]:
+            bucket["order_codes"].append(code)
+        if minutes is None:
+            bucket["unknown_durations"] += 1
+        else:
+            bucket["remaining_minutes"] += minutes
+
+    for item in visible_orders(db, operations).order_by(order.scheduled_date, op.work_center_id, order.code):
         center = centers_by_id.get(item.work_center_id)
         remaining = item.qty_planned - item.qty_done - item.qty_scrapped
         if not center or remaining <= 0:
             continue
-        key = (item.work_center_id, item.scheduled_date)
-        if key not in loads:
-            loads[key] = dict(work_center_id=center.id, name=center.name, active=center.is_active,
-                              day=item.scheduled_date, remaining_minutes=0, unknown_durations=0, order_codes=[])
-        bucket = loads[key]
-        if not bucket["order_codes"] or bucket["order_codes"][-1] != item.code:
-            bucket["order_codes"].append(item.code)
-        if item.run_minutes_per_unit > 0:
-            bucket["remaining_minutes"] += remaining * item.run_minutes_per_unit
-        else:
-            bucket["unknown_durations"] += 1
+        slots = [s for s in item.shift_plan or [] if s["center_id"] == center.id and
+                 (s.get("operation_id") == item.id or
+                  ("operation_id" not in s and s["operation"] == item.name))]
+        if not slots:
+            minutes = remaining * item.run_minutes_per_unit if item.run_minutes_per_unit else None
+            if minutes is None and center.capacity_per_hour and center.capacity_per_hour > 0:
+                minutes = remaining * 60 / center.capacity_per_hour
+            add(center, item.code, item.scheduled_date, minutes)
+            continue
+        # Consume completed quantities from the earliest slots. Split nights at local midnight.
+        consumed = sum(s["minutes"] for s in slots) * (item.qty_planned - remaining) / item.qty_planned
+        for slot in slots:
+            cursor = datetime.fromisoformat(slot["start"]).astimezone(timezone.utc)
+            end = datetime.fromisoformat(slot["end"]).astimezone(timezone.utc)
+            while cursor < end:
+                day = cursor.astimezone(LOCAL_TZ).date()
+                midnight = datetime.combine(day + timedelta(days=1), datetime.min.time(), LOCAL_TZ)
+                stop = min(end, midnight.astimezone(timezone.utc))
+                duration = int((stop - cursor).total_seconds() // 60)
+                if duration > consumed:
+                    add(center, item.code, day, duration - consumed)
+                consumed = max(0, consumed - duration)
+                cursor = stop
+    loads = dict(sorted(loads.items(), key=lambda pair: (pair[0][1] or date.max, pair[0][0])))
     return schemas.WorkCenterPerfOut(date_from=date_from, date_to=date_to, rows=out, loads=list(loads.values()))
 
 
 @production_orders.get("/{order_id}/lots", response_model=List[schemas.ConsumptionLotRow])
 def order_consumption_lots(order_id: int, db: Session = Depends(get_db), _: models.User = Depends(get_current_user)):
     """التتبع العكسي: اللوطات التي استهلكها أمر التصنيع (من الدفعة إلى طبيب الاستلام)."""
-    po = db.get(models.ProductionOrder, order_id)
+    po = visible_orders(db, db.query(models.ProductionOrder)).filter_by(id=order_id).first()
     if po is None or po.company_id != db.info["company_id"]:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "أمر التصنيع غير موجود")
     rows = (

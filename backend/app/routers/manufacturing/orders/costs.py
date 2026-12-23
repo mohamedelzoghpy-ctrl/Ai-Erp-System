@@ -2,6 +2,7 @@
 
 
 
+from ..shared import visible_orders
 from .common import (
 
     AccountingEngine,
@@ -64,7 +65,7 @@ from .common import (
 @production_orders.get("/{order_id}/print-card", response_class=Response)
 def print_production_card(order_id: int, db: Session = Depends(get_db), _: models.User = Depends(get_current_user)):
     """بطاقة أمر التصنيع للطباعة (HTML بالعربية RTL): بيانات الأمر + الخامات + المراحل + الدفعات."""
-    po = db.get(models.ProductionOrder, order_id)
+    po = visible_orders(db, db.query(models.ProductionOrder)).filter_by(id=order_id).first()
     if po is None or po.company_id != db.info["company_id"]:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Production order {order_id} not found")
     _consumptions_out(po)
@@ -241,7 +242,7 @@ def delete_production_order(
     db: Session = Depends(get_db),
     user: models.User = Depends(require_manager),
 ):
-    po = db.get(models.ProductionOrder, order_id)
+    po = visible_orders(db, db.query(models.ProductionOrder)).filter_by(id=order_id).first()
     if po is None or po.company_id != db.info["company_id"]:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Production order {order_id} not found")
     if po.status != "draft":

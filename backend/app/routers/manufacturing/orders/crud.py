@@ -2,6 +2,7 @@
 
 
 
+from ..shared import visible_orders
 from .common import (
 
     Decimal,
@@ -92,7 +93,7 @@ def list_production_orders(
     db: Session = Depends(get_db),
     _: models.User = Depends(get_current_user),
 ):
-    q = db.query(models.ProductionOrder).filter(models.ProductionOrder.company_id == db.info["company_id"])
+    q = visible_orders(db, db.query(models.ProductionOrder)).filter(models.ProductionOrder.company_id == db.info["company_id"])
     if product_id is not None:
         q = q.filter(models.ProductionOrder.product_id == product_id)
     if status_filter:
@@ -175,6 +176,8 @@ def schedule_production_order(
     user: models.User = Depends(get_current_user),
 ):
     """جدولة أمر تصنيع: تاريخ التشغيل + خط الإنتاج — أساس لوحة الجدولة الأسبوعية."""
+    # Same lock order as the automatic planner, including simultaneous approvals.
+    db.query(models.Company.id).filter_by(id=db.info["company_id"]).with_for_update().one()
     po = _locked_po_or_404(db, order_id)
     if po.status in ("completed", "cancelled"):
         raise HTTPException(status.HTTP_409_CONFLICT, "لا يمكن جدولة أمر مكتمل أو ملغى")
@@ -186,6 +189,21 @@ def schedule_production_order(
         raise HTTPException(409, "ألغِ الجدولة الآلية أولًا قبل تغيير الموعد")
     if po.shift_plan and po.status != "draft":
         raise HTTPException(409, "لا يمكن إلغاء ورديات أمر بدأ تنفيذه")
+    if payload.scheduled_date:
+        centers = {op.work_center_id for op in po.operations if op.work_center_id}
+        day = payload.scheduled_date.isoformat()
+        order = models.ProductionOrder
+        reservations = db.query(order.production_line_id, order.shift_plan).filter(
+            order.company_id == db.info["company_id"], order.id != po.id,
+            order.status.in_(("draft", "in_progress")), order.shift_plan.isnot(None),
+            order.scheduled_date <= payload.scheduled_date)
+        for line_id, slots in reservations:
+            same_line = line_id is not None and line_id == payload.production_line_id
+            for slot in slots or []:
+                if (same_line or slot["center_id"] in centers) and (
+                    slot["start"][:10] <= day and slot["end"][:16] > day + "T00:00"
+                ):
+                    raise HTTPException(409, "الخط أو الماكينة محجوز في وردية معتمدة بهذا اليوم")
     if po.shift_plan:
         payload.production_line_id = po.shift_plan[0].get("original_line_id")
         po.shift_plan = None
@@ -273,11 +291,11 @@ def create_production_order(
 
 @production_orders.get("/{order_id}", response_model=schemas.ProductionOrderOut)
 def get_production_order(order_id: int, db: Session = Depends(get_db), _: models.User = Depends(get_current_user)):
-    po = db.get(models.ProductionOrder, order_id)
+    po = visible_orders(db, db.query(models.ProductionOrder)).filter_by(id=order_id).first()
     if po is None or po.company_id != db.info["company_id"]:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Production order {order_id} not found")
     po.batches  # load
-    po.children = db.query(models.ProductionOrder).filter(
+    po.children = visible_orders(db, db.query(models.ProductionOrder)).filter(
         models.ProductionOrder.company_id == db.info["company_id"],
         models.ProductionOrder.parent_order_id == po.id,
     ).order_by(models.ProductionOrder.id).all()
@@ -295,7 +313,7 @@ def manufacturing_report(
 ):
     """تقرير التصنيع: الأوامر المكتملة في الفترة بتكاليفها الفعلية وانحرافاتها + إجمالي الإنتاج لكل منتج."""
     company_id = db.info["company_id"]
-    q = db.query(models.ProductionOrder).filter(
+    q = visible_orders(db, db.query(models.ProductionOrder)).filter(
         models.ProductionOrder.company_id == company_id,
         models.ProductionOrder.status == "completed",
     )
