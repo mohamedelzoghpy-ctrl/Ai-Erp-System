@@ -29,7 +29,7 @@
     "react-native-screens": "~4.31.0"
   },
   "devDependencies": {
-    "@babel/core": "^7.24.0",
+    "@babel/core": "^8.1.9",
     "@react-native/jest-preset": "0.88.2",
     "@types/jest": "^30.0.0",
     "@types/react": "^19.2.2",
