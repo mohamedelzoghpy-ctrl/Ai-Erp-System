@@ -36,7 +36,7 @@
     "babel-preset-expo": "^58.0.0",
     "jest": "^30.2.0",
     "jest-expo": "~58.0.18",
-    "typescript": "~6.0.3"
+    "typescript": "~7.1.2"
   },
   "jest": {
     "preset": "jest-expo",
